@@ -14,6 +14,10 @@ def generate(board):
     dsc = panel['dsc']
     power = panel['power']
     on = panel['on_commands']
+    post_on = panel.get('post_on_commands', [])
+    has_bias = 'vsp_gpio' in power and 'vsn_gpio' in power
+    vsp_gpio = power.get('vsp_gpio', power['reset_gpio'])
+    vsn_gpio = power.get('vsn_gpio', power['reset_gpio'])
     hidpi = display['hidpi']
     gop = tomllib.loads(board.with_name('gop.toml').read_text())['arm-io']['gop-display']
     geometry = gop['u32']
@@ -66,7 +70,8 @@ def generate(board):
         f'constexpr uint32_t kSlicesPerLink = {dsc["slices_per_link"]}u;',
         f'constexpr bool kDscBlockPrediction = {"true" if dsc["block_prediction"] else "false"};',
         f'constexpr char kPanelVddio[] = {json.dumps(power["vddio"])};',
-        f'constexpr unsigned kPanelVspGpio = {power["vsp_gpio"]}, kPanelVsnGpio = {power["vsn_gpio"]}, '
+        f'constexpr bool kPanelHasBias = {"true" if has_bias else "false"};',
+        f'constexpr unsigned kPanelVspGpio = {vsp_gpio}, kPanelVsnGpio = {vsn_gpio}, '
         f'kPanelResetGpio = {power["reset_gpio"]};',
         'constexpr uint32_t kPanelOnMs[3] = {' + ', '.join(map(str, power['on_ms'])) + '};',
         'constexpr uint32_t kPanelResetMs[3] = {' + ', '.join(map(str, power['reset_ms'])) + '};',
@@ -78,6 +83,11 @@ def generate(board):
         f'constexpr unsigned kPanelOnCount = {len(on)};',
         'constexpr uint8_t kPanelOn[] = {',
         *('  ' + ', '.join(f'{b:#04x}' for b in [len(c), *c]) + ',' for c in on),
+        '};',
+        '// The post-on commands: sent after sleep-out and its delay, before display-on.',
+        f'constexpr unsigned kPanelPostOnCount = {len(post_on)};',
+        'constexpr uint8_t kPanelPostOn[] = {',
+        *(('  ' + ', '.join(f'{b:#04x}' for b in [len(c), *c]) + ',' for c in post_on) if post_on else ['  0,']),
         '};',
         'struct Mode { unsigned hz, hfp, hsync, hbp, vfp, vsync, vbp; };',
         'constexpr Mode kModes[] = {',

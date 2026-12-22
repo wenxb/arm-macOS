@@ -243,6 +243,7 @@ constexpr unsigned kDpuUbwcWords = 3;   // kDpu.off[0..2]: MDSS top, written wit
 
 // The panel's pins (TLMM: CFG +0 function 5:2, output enable bit 9; IN_OUT +4 bit 1 the output).
 constexpr unsigned kPins[3] = {kPanelResetGpio, kPanelVspGpio, kPanelVsnGpio};
+constexpr unsigned kPinCount = kPanelHasBias ? 3 : 1;
 constexpr uint64_t pinCfg(unsigned gpio) { return kTlmm + uint64_t(kTlmmStride) * gpio; }
 constexpr uint64_t pinIo(unsigned gpio) { return pinCfg(gpio) + 4; }
 constexpr uint32_t kPinFunc = 0xfu << 2, kPinOe = 1u << 9, kPinOut = 1u << 1;
@@ -328,7 +329,7 @@ bool capture(Io &io, unsigned depth, Snapshot &s, const char **why)
 {
   s = Snapshot();
   s.depth = depth;
-  for (unsigned i = 0; i < 3; ++i) {
+  for (unsigned i = 0; i < kPinCount; ++i) {
     s.pinCfg[i] = io.rd(pinCfg(kPins[i]));
     if ((s.pinCfg[i] & (kPinFunc | kPinOe)) != kPinOe) return *why = "a panel pin (reset, VSP or VSN) is not a GPIO output", false;
   }
@@ -528,9 +529,9 @@ struct Run {
     r.reached = kPanel;
     pin(kPanelResetGpio, false);
     ms(kPanelOffMs[0]);
-    pin(kPanelVsnGpio, false);
+    if (kPanelHasBias) pin(kPanelVsnGpio, false);
     ms(kPanelOffMs[1]);
-    pin(kPanelVspGpio, false);
+    if (kPanelHasBias) pin(kPanelVspGpio, false);
     ms(kPanelOffMs[2]);
     if (!io.vddio(false)) return fail("the vddio vote (off) did not complete");
     return r.ok;
@@ -542,9 +543,9 @@ struct Run {
     at("panel power on");
     if (!io.vddio(true)) return fail("the vddio vote (on) did not complete");
     ms(kPanelOnMs[0]);
-    pin(kPanelVspGpio, true);
+    if (kPanelHasBias) pin(kPanelVspGpio, true);
     ms(kPanelOnMs[1]);
-    pin(kPanelVsnGpio, true);
+    if (kPanelHasBias) pin(kPanelVsnGpio, true);
     ms(kPanelOnMs[2]);
     pin(kPanelResetGpio, true);
     ms(kPanelResetMs[0]);
@@ -561,6 +562,10 @@ struct Run {
     at("sleep-out");
     if (!dcs1(panel::kDcsSleepOut)) return fail("sleep-out was not sent");
     ms(kPanelSleepOutMs);
+    at("post-on-commands");
+    b = kPanelPostOn;
+    for (unsigned c = 0; c < kPanelPostOnCount; ++c, b += 1 + b[0])
+      if (!dcs(b + 1, b[0])) return fail("a post-on command was not sent");
     at("display-on");
     if (!dcs1(panel::kDcsDisplayOn)) return fail("display-on was not sent");
     ms(kPanelDisplayOnMs);

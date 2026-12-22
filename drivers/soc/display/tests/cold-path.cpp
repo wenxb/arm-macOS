@@ -416,6 +416,8 @@ static std::vector<Bytes> expectedOn()
   const uint8_t *b = kPanelOn;
   for (unsigned c = 0; c < kPanelOnCount; ++c, b += 1 + b[0]) v.push_back(Bytes(b + 1, b + 1 + b[0]));
   v.push_back({panel::kDcsSleepOut});
+  const uint8_t *q = kPanelPostOn;
+  for (unsigned c = 0; c < kPanelPostOnCount; ++c, q += 1 + q[0]) v.push_back(Bytes(q + 1, q + 1 + q[0]));
   v.push_back({panel::kDcsDisplayOn});
   return v;
 }
@@ -438,8 +440,10 @@ static void packets()
   uint8_t seventeen[17];
   for (unsigned i = 0; i < 17; ++i) seventeen[i] = uint8_t(0x91 + i);
   CHECK(panel::dcsWrite(seventeen, 17, &p) && p.count == 6 && p.bytes == 24 && p.words[5] == 0xffffffa1u);
-  uint8_t big[29] = {};
-  CHECK(!panel::dcsWrite(big, 29, &p) && !panel::dcsWrite(big, 0, &p));
+  uint8_t big[125] = {};
+  CHECK(!panel::dcsWrite(big, 125, &p) && !panel::dcsWrite(big, 0, &p));
+  uint8_t hundred[100] = {};
+  CHECK(panel::dcsWrite(hundred, 100, &p) && p.count == 26 && p.bytes == 104 && p.words[0] == 0xc0390064u);
   // The light sleep's guard is unchanged: only its four commands.
   Model m;
   CHECK(!panel::sendDcs(m, 0x51, panel::Options()).ok && m.reg.empty());
@@ -480,7 +484,7 @@ static void cycle(unsigned depth, uint32_t ahbCfg = kAhbOnXo)
   for (auto &d : m.dcs) d.clear();
   const size_t first = m.events.size();
   const Report on = powerOn(m, s, depth);
-  CHECK(on.ok && !on.refused && on.dcsSent == kPanelOnCount + 2 && !on.dcsFailed);
+  CHECK(on.ok && !on.refused && on.dcsSent == kPanelOnCount + kPanelPostOnCount + 2 && !on.dcsFailed);
   interruptsOn(m, s);
   for (unsigned l = 0; l < 2; ++l) CHECK(m.dcs[l] == expectedOn());
   CHECK(m.vddioOn && m.get(kDsi[0] + kDsiCtrl) == kCtrlVideo && m.get(kDsi[1] + kDsiCtrl) == kCtrlVideo);

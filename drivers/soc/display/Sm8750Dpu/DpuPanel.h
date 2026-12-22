@@ -85,7 +85,7 @@ inline bool dcsAllowed(uint8_t c) { return c == kDcsDisplayOff || c == kDcsSleep
 // byte 2 << 8 | header byte 1 (a short write: the command and its parameter; a long write: the word count), the long payload
 // after it with 0xff to the word, the DMA length that many bytes; an odd word count padded with a zero word for the FIFO.
 struct Packet {
-  static constexpr unsigned kMaxWords = 8;   // a long write of up to 24 bytes
+  static constexpr unsigned kMaxWords = 32;  // a long write of up to 124 bytes (OnePlus 13 AA569 has 100-byte commands)
   uint32_t words[kMaxWords] = {};
   unsigned count = 0;
   uint32_t bytes = 0;
