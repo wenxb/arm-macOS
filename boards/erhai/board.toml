@@ -761,6 +761,15 @@ path = "opd2415/bdwlan.elf"
 size = 125264
 sha256 = "8d7fd146170a4307b1b1c1aaac8acbf2316e740567e6e276ae8a88a470a6f79d"
 
+# OnePlus 13 (PJZ110) stock GPT, read from the tablet on PJZ110_16.0.3.502(CN01): the fourteen protected
+# partitions match the OnePlus SM8750 layout, super ends at 4117955 and the 512 GB disk has 124178432 sectors.
+[[variants]]
+name = "pjz110"
+product = "OnePlus 13"
+project_ids = ["23821"]
+super_last_lba = 4117955
+disk_sectors = 124178432
+
 [boot.stage0]
 # First 4 KiB page of the 7 MiB cvp carveout (0x9cb00000, Linux sm8750-erhai.dts),
 # mapped uncached in UEFI PIL_Reserved: +0x40 same-boot Stage 0 -> UEFI handoff only.

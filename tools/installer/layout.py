@@ -20,6 +20,17 @@ GIB = 1024 ** 3
 ALIGN = CFG['alignment_bytes'] // SECTOR
 MIN_DISK_SECTORS = 180 * GIB // SECTOR
 DISK_PRESETS = {256: 60817408, 512: CFG['disk_sectors']}
+
+
+def sectors_for(model, disk_gib=512):
+    """The default sector count for MODEL's SKU, using a variant's exact geometry when it differs."""
+    need(model in VARIANTS, f'Unknown model {model}; known: {", ".join(VARIANTS)}')
+    variant = VARIANTS[model]
+    if disk_gib == 512 and 'disk_sectors' in variant:
+        return variant['disk_sectors']
+    return DISK_PRESETS[disk_gib]
+
+
 APFS = '7C3457EF-0000-11AA-AA11-00306543ECAC'
 EFI = 'C12A7328-F81F-11D2-BA4B-00A0C93EC93B'
 LINUX = '0FC63DAF-8483-4772-8E79-3D69D8477DE4'
@@ -273,8 +284,8 @@ def mkfs_esp(first, device):
 def macos_bytes(layout, *, model=DEFAULT_MODEL, disk_sectors=None, last_usable_lba=None, android_gib=None, linux_gib=None):
     """The size of the macos partition an install layout gives MODEL with a disk of DISK_SECTORS, in bytes."""
     need(model in VARIANTS, f'Unknown model {model}; known: {", ".join(VARIANTS)}')
-    sectors = CFG['disk_sectors'] if disk_sectors is None else disk_sectors
-    last = (CFG['last_usable_lba'] if disk_sectors is None else sectors - 6) if last_usable_lba is None else last_usable_lba
+    sectors = sectors_for(model) if disk_sectors is None else disk_sectors
+    last = sectors - 6 if last_usable_lba is None else last_usable_lba
     parts = [Partition(p['number'], p['first'], p['last'], p['name'], p['type'], '') for p in protected(model)]
     parts.append(Partition(15, parts[-1].last + 1, last, 'userdata', ANDROID, ''))
     table = Table(sectors, last, '', parts)

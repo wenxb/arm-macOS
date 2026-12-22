@@ -15,7 +15,7 @@ import sys
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools/installer'))
 from main import UPDATE_FORMAT, digest, update_files
-from layout import (DEFAULT_MODEL, DISK_PRESETS, GIB, LAYOUT_SYSTEMS, LAYOUTS, MIB, SECTOR, VARIANTS, need, disk_capacity_mib,
+from layout import (DEFAULT_MODEL, DISK_PRESETS, GIB, LAYOUT_SYSTEMS, LAYOUTS, MIB, SECTOR, VARIANTS, need, disk_capacity_mib, sectors_for,
                     macos_bytes)
 sys.path.insert(0, str(REPO / 'boot/menu'))
 import config as menu_config
@@ -78,7 +78,7 @@ def main():
     p.add_argument('--print-disk-size-mib', action='store_true',
                    help='Print the system disk size for --layout, without packaging')
     args = p.parse_args()
-    sizes = dict(model=args.model, disk_sectors=args.disk_sectors or DISK_PRESETS[args.disk_gib],
+    sizes = dict(model=args.model, disk_sectors=args.disk_sectors or sectors_for(args.model, args.disk_gib),
                  android_gib=args.android_gib, linux_gib=args.linux_gib)
     capacity = disk_capacity_mib(args.layout, **sizes)
     if args.print_disk_size_mib:

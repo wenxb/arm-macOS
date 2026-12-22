@@ -181,7 +181,8 @@ class Installer:
     def read_tablet(self, raw):
         model = re.search(r'^MODEL=(.*)$', raw, re.M)
         cmdline = re.search(r'^CMDLINE=(.*)$', raw, re.M)
-        need(model and (model[1] == 'OnePlus Pad 2 Pro' or ',erhai-' in model[1]), 'Wrong tablet model')
+        known = {v['product'] for v in VARIANTS.values()}
+        need(model and (model[1] in known or ',erhai-' in model[1] or ',dodge-' in model[1]), 'Wrong tablet model')
         need(cmdline is not None, 'Missing bootloader identity')
         words = cmdline[1].split()
         projects = self.boot_identity(words)

@@ -1661,8 +1661,8 @@ def bundle(output, inputs, layout, recipe=None, esp_files=None, dry_run=False, d
     else:
         step('XNU kernel update', python, __file__, 'kernel-update', '--inputs', inputs, '--output', output)
     step('RAM installer', python, REPO / 'tools/installer-build', '--inputs', inputs, '--output', installer)
-    sectors = disk_sectors or _layout_names()['DISK_PRESETS'][disk_gib]
     model = model or _layout_names()['DEFAULT_MODEL']
+    sectors = disk_sectors or _layout_names()['sectors_for'](model, disk_gib)
     size_args = (['--model', model, '--disk-sectors', str(sectors)] +
                  (['--android-gib', str(android_gib)] if android_gib is not None else []) +
                  (['--linux-gib', str(linux_gib)] if linux_gib is not None else []))
@@ -1809,7 +1809,7 @@ def main():
         parser.error('prebuilt requires --dist DIR')
     if args.target != 'bundle' and (args.esp_files or args.dry_run):
         parser.error('--esp-files and --dry-run require bundle')
-    sectors = args.disk_sectors or layout_mod['DISK_PRESETS'][args.disk_gib]
+    sectors = args.disk_sectors or layout_mod['sectors_for'](args.model, args.disk_gib)
     data_size = (disk_capacity(args.layout, args.model, disk_sectors=sectors, android_gib=args.android_gib,
                                linux_gib=args.linux_gib) if args.layout else args.disk_size_mib or 102400)
     output = args.output.resolve()
