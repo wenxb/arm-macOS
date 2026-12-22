@@ -1,0 +1,4 @@
+SHA256: 3ea1a3aa89bd68e76491e3a2a55f46ba674cf4f96f11b1eb10a46c5fe853951e
+Origin: OnePlus 13 PJZ110_16.0.3.502(CN01) stock uefi_b.img, QUP4 SPI SEFW v1 embedded in stock UEFI module 7a32bd23-f735-4f57-aa1a-447d2fe3be0d at offset 0xc87c; identical bytes appear in CPH2653 16.0.1.304 UEFI.
+Format: raw SEFW v1, QUP core 0x40000000, protocol SPI (1), firmware 2818, configuration 9, 442 words, 69 configurations, 2141 bytes.
+Scope: Used only to program an idle empty QUP1 SE4 SPI engine; never modifies S3910 touch controller firmware.

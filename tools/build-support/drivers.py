@@ -347,7 +347,19 @@ def touch_driver():
     touch = DRIVERS / 'board/erhai/touch'
     stage_common_headers()
     run(sys.executable, touch / 'board-header.py', PROJECT / 'boards/erhai/board.toml', INCLUDE / 'TouchBoard.h')
-    compile_driver('ErhaiTouch', [touch / 'Nt36536.cpp'], [INCLUDE], common, touch / 'ErhaiTouch.json')
+    generated = OUTPUT / 'generated/S3910GeniFirmwareBlob.c'
+    generated.parent.mkdir(parents=True, exist_ok=True)
+    run(sys.executable, touch / 'geni-firmware.py',
+        PROJECT / 'firmware/vendor/oneplus13/S3910/stock-spi-sefw.bin', generated)
+    compile_driver('ErhaiTouch', [
+        touch / 'S3910Touch.cpp',
+        touch / 'S3910.c',
+        touch / 'GeniSpi.c',
+        touch / 'DodgeGeniFirmware.cpp',
+        touch / 'DodgeGeniTransfer.cpp',
+        touch / 'DodgeTouchClock.cpp',
+        generated,
+    ], [INCLUDE, touch], common, touch / 'ErhaiTouch.json')
 
 
 def extra_driver(name):
