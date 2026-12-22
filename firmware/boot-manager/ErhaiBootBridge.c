@@ -72,7 +72,11 @@ STATIC VOID MenuCheckpoint(CONST CHAR8 *Message)
 BOOLEAN ErhaiHasEmbeddedDarwinBundle(VOID)
 {
     struct handoff *Handoff = GetEntryHandoff();
-    return HANDOFF_HAS(Handoff, bundle) && Handoff->bundle != NULL;
+    if (!HANDOFF_HAS(Handoff, bundle) || Handoff->bundle == NULL) {
+        return FALSE;
+    }
+    CONST struct boot_bundle *Bundle = Handoff->bundle;
+    return Bundle->kernel_bytes != 0;
 }
 
 EFI_HANDLE ErhaiFindPartitionByName(CONST CHAR8 *Name)
