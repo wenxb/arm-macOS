@@ -14,6 +14,16 @@ ROOT = HERE.parents[3]
 
 def generate(board_path, destination):
     board = tomllib.loads(board_path.read_text())['display']['backlight']
+    if board.get('kind', 'ktz8868') == 'dcs':
+        lines = ['// Generated for the OnePlus 13 DCS 0x51 panel backlight.',
+                 '#include <stdint.h>',
+                 f'constexpr unsigned kMinLevel = {int(board.get("min_level", 0))};',
+                 f'constexpr unsigned kMaxLevel = {int(board["max_level"])};',
+                 f'constexpr unsigned kBootLevel = {int(board["default_level"])};',
+                 f'constexpr uint32_t kMaxNits = {int(board["max_nits"])};',
+                 '']
+        destination.write_text('\n'.join(lines))
+        return
     # The stock panel calibration and the OnePlus register map; their .license files name the sources.
     table = ET.fromstring((HERE / 'vendor/display_brightness_config_P_D.xml').read_bytes()).find('brightness_table')
     body = re.search(rb'backlight_map\s*\[[^\]]*\]\s*=\s*\{([^}]*)\}', (HERE / 'vendor/oplus_bl_ic_ktz8868.h').read_bytes(), re.S)

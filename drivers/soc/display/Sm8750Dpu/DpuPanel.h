@@ -280,6 +280,86 @@ Sent sendPacket(Io &io, const Packet &pk, uint8_t command, const Options &o, boo
   return s;
 }
 
+// One command on DSI0 alone, for a single-link command-mode panel (OnePlus 13 AA569).
+// The host must already be enabled in command mode; unlike sendPacket this never touches DSI1.
+template <class Io>
+Sent sendCommandOne(Io &io, const Packet &pk, uint8_t command, const Options &o)
+{
+  Sent s;
+  s.command = command;
+  auto wr = [&](uint64_t pa, uint32_t v) {
+    ++s.stores;
+    if (!io.wr(pa, v)) ++s.refused;
+  };
+  if (!pk.count || pk.count > Packet::kMaxWords || (pk.count & 1u) || !pk.bytes || pk.bytes > 4 * pk.count) {
+    s.why = "not a packet";
+    return s;
+  }
+  LinkSaved &k = s.before[0];
+  k.ctrl = io.rd(dsiReg(0, kDsiCtrl));
+  k.dma = io.rd(dsiReg(0, kDsiCmdDmaCtrl));
+  k.dma1 = io.rd(dsiReg(0, kDsiDmaCtrl1));
+  k.length = io.rd(dsiReg(0, kDsiDmaLength));
+  k.intr = io.rd(dsiReg(0, kDsiIntrCtrl));
+  k.tpg = io.rd(dsiReg(0, kDsiTpgCtrl));
+  k.trig = io.rd(dsiReg(0, kDsiTrigCtrl));
+  k.fifo = io.rd(dsiReg(0, kDsiFifoStatus));
+  k.ack = io.rd(dsiReg(0, kDsiAckErr));
+  k.lane = io.rd(dsiReg(0, kDsiLaneStatus));
+  k.clocks = io.rd(dsiReg(0, kDsiClkStatus));
+  s.ackBeforeMask = 1u;
+  if ((k.ctrl & (kCtrlEnable | kCtrlCommand)) != (kCtrlEnable | kCtrlCommand))
+    s.why = "DSI0 is not enabled in command mode";
+  else if (k.tpg)
+    s.why = "DSI0's test-pattern / command FIFO is in use";
+  else if ((k.trig & kTrigDmaMask) != kTrigDmaSw)
+    s.why = "DSI0's command DMA is not software-triggered (TRIG_CTRL)";
+  if (*s.why) return s;
+  const uint64_t busyStart = io.nowUs();
+  while ((k.status = io.rd(dsiReg(0, kDsiStatus0))) & (kStatusDmaBusy | kStatusVideoBusy)) {
+    if (io.nowUs() - busyStart >= kDmaBusyTimeoutUs) {
+      s.why = "DSI0 stayed busy for 20 ms (nothing written)";
+      return s;
+    }
+    io.delayUs(100);
+  }
+  wr(dsiReg(0, kDsiIntrCtrl), (k.intr & kIntEnables) | kIntDmaDone);
+  wr(dsiReg(0, kDsiCtrl), k.ctrl | kCtrlCommand);
+  wr(dsiReg(0, kDsiTpgCtrl), kTpgFifo);
+  for (unsigned w = 0; w < pk.count; ++w) wr(dsiReg(0, kDsiTpgFifo), pk.words[w]);
+  wr(dsiReg(0, kDsiCmdDmaCtrl),
+     (k.dma & ~(kDmaBroadcast | kDmaMaster | kDmaLowPower)) | kDmaFromBuffer | (o.lowPower ? kDmaLowPower : 0));
+  wr(dsiReg(0, kDsiDmaCtrl1), k.dma1 & ~kDmaCtrl1Bit);
+  wr(dsiReg(0, kDsiDmaLength), pk.bytes);
+  if (s.refused) {
+    s.why = "the store guard refused a store";
+    return s;
+  }
+  const uint64_t t0 = io.nowUs();
+  s.triggerAttempted = true;
+  wr(dsiReg(0, kDsiTrigDma), 1);
+  for (;;) {
+    s.intrPoll[0] = io.rd(dsiReg(0, kDsiIntrCtrl));
+    s.done[0] = (s.intrPoll[0] & kIntDmaDone) != 0;
+    if (s.done[0] || io.nowUs() - t0 >= kDmaDoneTimeoutUs) break;
+    io.sleepMs(1);
+  }
+  s.doneUs = uint32_t(io.nowUs() - t0);
+  if (s.done[0]) {
+    restoreDcsLink(io, 0, k, true, wr);
+    s.ackAfter[0] = io.rd(dsiReg(0, kDsiAckErr));
+    s.fifoAfter[0] = io.rd(dsiReg(0, kDsiFifoStatus));
+    s.ackAfterMask = 1u;
+  }
+  if (s.refused) s.why = "the store guard refused a store";
+  else if (!s.done[0]) s.why = "DSI0's command DMA did not finish within 50 ms";
+  else {
+    s.ok = true;
+    s.why = "ok";
+  }
+  return s;
+}
+
 // The light sleep's four commands only.
 template <class Io>
 Sent sendDcs(Io &io, uint8_t command, const Options &o, bool commandOnly = false)

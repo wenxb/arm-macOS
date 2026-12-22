@@ -238,6 +238,7 @@ bool premap()
 // --------------------------------------------------------------------------------------------- requests and state
 IOService *gService;
 IOLock *gLock;
+IOLock *gDcsLock;
 struct Shared {
   bool wake = false;
   pcc::State color;
@@ -1496,6 +1497,9 @@ void sleepScanoutPostResume()
 
 void dpuSlicesStart(IOService *dpu)
 {
+  if (!__atomic_load_n(&gDcsLock, __ATOMIC_ACQUIRE)) {
+    if (IOLock *lock = IOLockAlloc()) __atomic_store_n(&gDcsLock, lock, __ATOMIC_RELEASE);
+  }
   const bool wantSlices = dpuSlicesWanted() && gA.level && !gService;
   if (wantSlices && !__atomic_load_n(&gLock, __ATOMIC_ACQUIRE)) {
     if (IOLock *lock = IOLockAlloc()) __atomic_store_n(&gLock, lock, __ATOMIC_RELEASE);
@@ -1542,6 +1546,41 @@ bool dpuSlicesPlatformFunction(const OSSymbol *name, void *p1, void *p2, void *p
   if (name && name->isEqualTo("IOPlatformSleepAction")) { sleepScanoutPreSleep(); *result = kIOReturnSuccess; return true; }
   if (name && name->isEqualTo("IOPlatformWakeAction")) { sleepScanoutPostResume(); *result = kIOReturnSuccess; return true; }
   if (!name) return false;
+  if (name->isEqualTo("Sm8750DpuBacklight")) {
+    if (!gDcsLock) {
+      *result = kIOReturnNotReady;
+      return true;
+    }
+    const uint32_t code = uint32_t(uintptr_t(p1));
+    if (code > 0xffe) {
+      *result = kIOReturnBadArgument;
+      return true;
+    }
+    IOLockLock(gDcsLock);
+    panel::Packet pk;
+    const uint8_t bytes[3] = {0x51, uint8_t(code), uint8_t(code >> 8)};
+    panel::Options options;
+    options.lowPower = false;   // OnePlus 13 AA569 sends DCS 0x51 in high-speed mode.
+    panel::Sent sent;
+    if (panel::dcsWrite(bytes, sizeof bytes, &pk)) sent = panel::sendCommandOne(gIo, pk, 0x51, options);
+    else sent.why = "the brightness DCS packet could not be built";
+    static uint32_t calls, failures;
+    static int lastCode = -1;
+    ++calls;
+    if (!sent.ok) {
+      ++failures;
+      if (failures <= 8)
+        note("backlight: DCS 0x51 %#x failed: %s (done %u, ack %#x->%#x, intr %#x)",
+             code, sent.why, unsigned(sent.done[0]), sent.before[0].ack, sent.ackAfter[0], sent.intrPoll[0]);
+    } else if (lastCode < 0 || code == 0 || calls <= 4) {
+      note("backlight: DCS 0x51 %#x ok in %u us (ack %#x->%#x, ctrl %#x, trig %#x)",
+           code, sent.doneUs, sent.before[0].ack, sent.ackAfter[0], sent.before[0].ctrl, sent.before[0].trig);
+    }
+    lastCode = int(code);
+    IOLockUnlock(gDcsLock);
+    *result = sent.ok ? kIOReturnSuccess : kIOReturnIOError;
+    return true;
+  }
   if (!gLock) {
     if (!gA.panel || !name->isEqualTo("Sm8750DpuPanel")) return false;
     note("panel: %s refused: panel worker unavailable", p1 ? "wake" : "sleep");

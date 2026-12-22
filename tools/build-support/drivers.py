@@ -197,8 +197,10 @@ def compile_graphics(root):
 
 def backlight():
     panel = DRIVERS / 'board/erhai/backlight'
+    board = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())
     run(sys.executable, panel / 'generate.py', PROJECT / 'boards/erhai/board.toml', INCLUDE / 'ErhaiBacklightBoard.h')
-    compile_driver('ErhaiBacklight', [panel / 'Backlight.cpp'], [INCLUDE],
+    source = 'BacklightDcs.cpp' if board['display']['backlight'].get('kind', 'ktz8868') == 'dcs' else 'Backlight.cpp'
+    compile_driver('ErhaiBacklight', [panel / source], [INCLUDE],
                    descriptor=panel / 'ErhaiBacklight.json')
     display = DRIVERS / 'soc/display'
     adapter = display / 'dpu'

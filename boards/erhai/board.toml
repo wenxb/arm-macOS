@@ -390,12 +390,12 @@ connectors = [
 ]
 
 [display.backlight]
-# Erhai DT: i2c_hub_0 and i2c11, both with the primary and secondary lamps at 0x11.
-tlmm = 0x0f100000
-i2c_pins = [[64, 65], [12, 13]]
-address = 0x11
-led_sources = [0, 1, 2, 4, 5]
-default_level = 913
+# OnePlus 13 AA569: DCS 0x51, inverted-DBV little-endian payload (0 off .. 0xffe).
+kind = "dcs"
+min_level = 0
+max_level = 4094
+default_level = 3515
+max_nits = 1000
 
 [desktop]
 # Keyboard types written to /Library/Preferences/com.apple.keyboardtype.plist, keyed
