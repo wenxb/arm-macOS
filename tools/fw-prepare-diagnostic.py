@@ -18,6 +18,7 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--unixnu", type=Path, help="UniXNU repository checkout for package/UniXNUPkg")
     parser.add_argument("--ext4", type=Path, help="edk2-platforms checkout for Features/Ext4Pkg/Ext4Dxe")
+    parser.add_argument("--platform", default="erhai", help="uefi-sheng Platforms/OnePlus package name")
     args = parser.parse_args()
     pins = tomllib.loads((ROOT / "pins/firmware.lock.toml").read_text())
     # linux0922/UniXNU-erhai's board package (see NOTICE).
@@ -61,7 +62,7 @@ def main():
         if actual != ext4["sha256"]:
             sys.exit(f'Staged {ext4["directory"]} files do not match pins/firmware.lock.toml')
     subprocess.run([sys.executable, ROOT / "tools/fw-stage-profile.py", args.output, ROOT / "firmware/diagnostic",
-                    args.secpart], check=True)
+                    args.secpart, "--platform", args.platform], check=True)
 
 if __name__ == "__main__":
     main()

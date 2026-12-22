@@ -5,6 +5,11 @@ chip_id = "6050"
 unique_chip_id = "required"
 packed_data_ramdisk = true
 
+[firmware]
+# uefi-sheng already carries Platforms/OnePlus/dodgePkg for the OnePlus 13; the boot manager and Darwin loader are
+# staged into that package. The stock OnePlus 13 uefi_a/uefi_b layout is 0xA7000000 + 0x2A8000, as for erhai.
+platform = "dodge"
+
 [adt.root.string]
 model = "Mac17,11"
 target-type = "K114c"

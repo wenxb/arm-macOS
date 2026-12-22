@@ -77,7 +77,9 @@ def main():
             raise ValueError(f"Unexpected {label} source (expected 1 match for {old!r})")
         return text.replace(old, new)
 
-    board = firmware / "Platforms/OnePlus/erhaiPkg"
+    platform = board_cfg.get("firmware", {}).get("platform", "erhai")
+    package = f"{platform}Pkg"
+    board = firmware / "Platforms/OnePlus" / package
     driver = board / "DarwinLoader"
     driver.mkdir()
 
@@ -183,22 +185,22 @@ def main():
         "MdeModulePkg/Universal/DevicePathDxe/DevicePathDxe.inf",
         "SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf",
         "MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf",
-        "erhaiPkg/BootManager/ErhaiButtonsDxe.inf",
-        "erhaiPkg/BootManager/UniXNULaunchDxe.inf",
+        f"{package}/BootManager/ErhaiButtonsDxe.inf",
+        f"{package}/BootManager/UniXNULaunchDxe.inf",
     ]
     # The application links the Darwin loader as a NULL library. A RAM boot firmware carries it in its volume; the
     # ESP firmware does not (tools/uefi-ufs-stage.py drops it).
     app = "UniXNUPkg/Application/UniXNU/UniXNU.inf"
 
-    old = "erhaiPkg/Diagnostic/Banner.inf"
-    dsc = board / "erhai.dsc"
+    old = f"{package}/Diagnostic/Banner.inf"
+    dsc = board / f"{platform}.dsc"
     dsc_text = replace_exact(
         dsc.read_text(),
         "[Components]",
         "  UniXNULib|UniXNUPkg/Library/UniXNULib/UniXNULib.inf\n\n[Components]",
-        "erhai.dsc UniXNULib",
+        f"{platform}.dsc UniXNULib",
     )
-    app_component = app + " {\n    <LibraryClasses>\n      NULL|erhaiPkg/DarwinLoader/DarwinLoader.inf\n  }"
+    app_component = app + f" {{\n    <LibraryClasses>\n      NULL|{package}/DarwinLoader/DarwinLoader.inf\n  }}"
     rt_null_libs = (
         "    <LibraryClasses>\n"
         "      DebugLib|MdePkg/Library/BaseDebugLibNull/BaseDebugLibNull.inf\n"
@@ -210,19 +212,19 @@ def main():
             dsc_mods.append(m + " {\n" + rt_null_libs + "  }")
         elif m == "MdeModulePkg/Universal/ResetSystemRuntimeDxe/ResetSystemRuntimeDxe.inf":
             dsc_mods.append(m + " {\n" + rt_null_libs +
-                            "      NULL|erhaiPkg/RtPropertiesLib/RtPropertiesLib.inf\n  }")
+                            f"      NULL|{package}/RtPropertiesLib/RtPropertiesLib.inf\n  }}")
         else:
             dsc_mods.append(m)
-    dsc.write_text(replace_exact(dsc_text, old, "\n  ".join([*dsc_mods, app_component]), "erhai.dsc components"))
+    dsc.write_text(replace_exact(dsc_text, old, "\n  ".join([*dsc_mods, app_component]), f"{platform}.dsc components"))
 
-    fdf = board / "erhai.fdf"
+    fdf = board / f"{platform}.fdf"
     s = replace_exact(
         fdf.read_text(),
         "  APRIORI DXE {\n    INF " + old + "\n  }",
         "  APRIORI DXE {\n" + "".join("    INF " + m + "\n" for m in mods) + "  }",
-        "erhai.fdf APRIORI",
+        f"{platform}.fdf APRIORI",
     )
-    fdf.write_text(replace_exact(s, "  INF " + old, "\n".join("  INF " + m for m in [*mods, app]), "erhai.fdf INF"))
+    fdf.write_text(replace_exact(s, "  INF " + old, "\n".join("  INF " + m for m in [*mods, app]), f"{platform}.fdf INF"))
 
     memory = board / "Library/MemoryMapLib/MemoryMapLib.c"
     check_mailbox_mapping(memory.read_text(), board_cfg.get("boot", {}).get("stage0", {}).get("mailbox_base", 0))

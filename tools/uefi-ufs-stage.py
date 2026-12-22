@@ -26,8 +26,9 @@ REDFISH_DEC = """\
 """
 
 
-def stage(tree, esp_name, linux_rootfs_name):
-    board = tree / "Platforms/OnePlus/erhaiPkg"
+def stage(tree, esp_name, linux_rootfs_name, platform="erhai"):
+    package = f"{platform}Pkg"
+    board = tree / "Platforms/OnePlus" / package
     dest = board / "UfsEsp"
     dest.mkdir()
     common = ("EspVolume.c", "EspVolume.h", "Transport.c", "Transport.h", "Stream.cpp", "UfsEspDxe.c", "UfsEspDxe.inf")
@@ -61,34 +62,34 @@ def stage(tree, esp_name, linux_rootfs_name):
     drivers = ["MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf",
                "MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf",
                "FatPkg/EnhancedFatDxe/Fat.inf",
-               "erhaiPkg/UfsEsp/UfsEspDxe.inf"]
-    launcher = "erhaiPkg/BootManager/UniXNULaunchDxe.inf"
+               f"{package}/UfsEsp/UfsEspDxe.inf"]
+    launcher = f"{package}/BootManager/UniXNULaunchDxe.inf"
 
     def replace_exact(text, old, new, label):
         if text.count(old) != 1:
             raise ValueError(f'Unexpected {label} source (expected 1 match for {old!r})')
         return text.replace(old, new)
 
-    dsc = board / "erhai.dsc"
+    dsc = board / f"{platform}.dsc"
     dsc_text = replace_exact(
         dsc.read_text(),
         "[Components]",
         "  OrderedCollectionLib|MdePkg/Library/BaseOrderedCollectionRedBlackTreeLib/"
         "BaseOrderedCollectionRedBlackTreeLib.inf\n"
         "  BaseUcs2Utf8Lib|RedfishPkg/Library/BaseUcs2Utf8Lib/BaseUcs2Utf8Lib.inf\n\n[Components]",
-        "erhai.dsc Ext4Dxe libraries",
+        f"{platform}.dsc Ext4Dxe libraries",
     )
     dsc_text = replace_exact(dsc_text, "  " + launcher + "\n",
                              "".join("  " + d + "\n" for d in [*drivers, launcher, "Ext4Pkg/Ext4Dxe/Ext4Dxe.inf"]),
-                             "erhai.dsc")
+                             f"{platform}.dsc")
     dsc.write_text(dsc_text)
-    fdf = board / "erhai.fdf"
+    fdf = board / f"{platform}.fdf"
     text = fdf.read_text()
     text = replace_exact(text, "    INF " + launcher + "\n",
-                         "".join("    INF " + d + "\n" for d in [*drivers, launcher]), "erhai.fdf APRIORI")
+                         "".join("    INF " + d + "\n" for d in [*drivers, launcher]), f"{platform}.fdf APRIORI")
     text = replace_exact(text, "\n  INF " + launcher + "\n",
-                         "\n" + "".join("  INF " + d + "\n" for d in [*drivers, launcher]), "erhai.fdf INF")
-    fdf.write_text(replace_exact(text, "\n  INF UniXNUPkg/Application/UniXNU/UniXNU.inf\n", "\n", "erhai.fdf application"))
+                         "\n" + "".join("  INF " + d + "\n" for d in [*drivers, launcher]), f"{platform}.fdf INF")
+    fdf.write_text(replace_exact(text, "\n  INF UniXNUPkg/Application/UniXNU/UniXNU.inf\n", "\n", f"{platform}.fdf application"))
     memory = board / "Library/MemoryMapLib/MemoryMapLib.c"
     def number(name):
         line = next(v for v in registers if v.startswith("#define " + name + " "))
@@ -109,11 +110,12 @@ def main():
     parser.add_argument("--tree", type=Path, required=True)
     parser.add_argument("--esp-name", required=True)
     parser.add_argument("--linux-rootfs-name", required=True)
+    parser.add_argument("--platform", default="erhai")
     args = parser.parse_args()
     for label in (args.esp_name, args.linux_rootfs_name):
         if not re.fullmatch("[A-Za-z0-9_-]{1,35}", label):
             parser.error("Expected an ASCII GPT partition label")
-    stage(args.tree, args.esp_name, args.linux_rootfs_name)
+    stage(args.tree, args.esp_name, args.linux_rootfs_name, args.platform)
 
 
 if __name__ == "__main__":
