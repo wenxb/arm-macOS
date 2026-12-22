@@ -3900,7 +3900,7 @@ bool NativeGopDisplay::createDisplayAttributes()
         if (!(appendString(product, "ManufacturerID", "OPL") && appendNumber(product, "LegacyManufacturerID", 0x3e0c) &&
               appendNumber(product, "ProductID", productID, fBuiltin ? 64 : 32) &&
               appendNumber(product, "SerialNumber", width << 16 | height) &&
-              appendString(product, "ProductName", "OnePlus Pad 2 Pro") &&
+              appendString(product, "ProductName", "OnePlus 13") &&
               appendNumber(product, "WeekOfManufacture", 1) && appendNumber(product, "YearOfManufacture", 2025)))
             break;
         if (!(appendDictionary(chromaticity, "Red", point(sm8750dpu::kPanelRedX, sm8750dpu::kPanelRedY)) &&

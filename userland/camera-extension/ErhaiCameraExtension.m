@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// System-wide CoreMediaIO camera extension for OnePlus Pad 2 Pro (erhai).
+// System-wide CoreMediaIO camera extension for OnePlus 13.
 // Bridges Sm8750CameraUserClient ABI 2 live RAW10 frames directly into
 // IOSurface-backed BT.709 420v / BGRA CMSampleBuffers for macOS apps.
 
@@ -688,7 +688,7 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
 {
   (void)outError;
   CMIOExtensionDeviceProperties *p = [CMIOExtensionDeviceProperties devicePropertiesWithDictionary:@{}];
-  if ([properties containsObject:CMIOExtensionPropertyDeviceModel]) p.model = @"OnePlus Pad 2 Pro";
+  if ([properties containsObject:CMIOExtensionPropertyDeviceModel]) p.model = @"OnePlus 13";
   if ([properties containsObject:CMIOExtensionPropertyDeviceTransportType])
     p.transportType = @((uint32_t)kErhaiTransportBuiltIn);
   if ([properties containsObject:CMIOExtensionPropertyDeviceIsSuspended]) p.suspended = @NO;
@@ -762,7 +762,7 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
   (void)outError;
   CMIOExtensionProviderProperties *p = [CMIOExtensionProviderProperties providerPropertiesWithDictionary:@{}];
   if ([properties containsObject:CMIOExtensionPropertyProviderName]) p.name = @"Erhai Camera";
-  if ([properties containsObject:CMIOExtensionPropertyProviderManufacturer]) p.manufacturer = @"OnePlus Pad 2 Pro";
+  if ([properties containsObject:CMIOExtensionPropertyProviderManufacturer]) p.manufacturer = @"OnePlus 13";
   return p;
 }
 

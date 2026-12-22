@@ -414,7 +414,7 @@ public:
     // matches the Apple VID, PID and mouse usage on IOHIDInterface.
     OSString *newTransportString() const override {return OSString::withCString(trackpad?"USB":peer?"Virtual":"Serial");}
     OSString *newManufacturerString() const override {return OSString::withCString("OnePlus");}
-    OSString *newProductString() const override {return OSString::withCString(trackpad?"OnePlus Pad 2 Pro Keyboard Touchpad":"OnePlus Pad 2 Pro Keyboard");}
+    OSString *newProductString() const override {return OSString::withCString(trackpad?"OnePlus 13 Keyboard Touchpad":"OnePlus 13 Keyboard");}
     OSNumber *newVendorIDNumber() const override {return OSNumber::withNumber(trackpad?0x05ac:0x22d9,32);}
     OSNumber *newProductIDNumber() const override {return OSNumber::withNumber(trackpad?0x0265:0x3869,32);}
     OSNumber *newLocationIDNumber() const override {return OSNumber::withNumber(0x880000u+unsigned(trackpad),32);}

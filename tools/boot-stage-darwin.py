@@ -164,7 +164,7 @@ def main():
     cfg_c.write_text(
         replace_exact(
             cfg_c.read_text(),
-            '  "title = \\"OnePlus Pad 2 Pro\\"\\n"',
+            '  "title = \\"OnePlus 13\\"\\n"',
             f'  "title = \\"{json.dumps(product_name)[1:-1]}\\"\\n"',
             "Config.c built-in title",
         )

@@ -5,5 +5,5 @@
 # The product strings are set by boot/installer/init and by the development USB gadget.
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{product}=="Erhai RAM installer|erhai macOS debug|piano macOS debug", ENV{ID_MM_DEVICE_IGNORE}="1"
 SUBSYSTEM=="tty", ATTRS{product}=="Erhai RAM installer|erhai macOS debug|piano macOS debug", ENV{ID_MM_DEVICE_IGNORE}="1"
-# Lets the logged-in user open the RAM installer's USB serial port without root.
-SUBSYSTEM=="tty", ATTRS{product}=="Erhai RAM installer", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+# Lets the logged-in user open the RAM installer's and the development debug gadget's USB serial ports without root.
+SUBSYSTEM=="tty", ATTRS{product}=="Erhai RAM installer|erhai macOS debug", MODE="0660", GROUP="plugdev", TAG+="uaccess"

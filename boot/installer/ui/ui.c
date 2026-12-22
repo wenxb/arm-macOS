@@ -42,7 +42,7 @@ enum {
 };
 
 static const char *const STR[S_COUNT][2] = {
-    [S_HEADER] = { "一加平板 2 Pro · macOS 安装", "OnePlus Pad 2 Pro · macOS Installer" },
+    [S_HEADER] = { "一加 13 · macOS 安装", "OnePlus 13 · macOS Installer" },
     [S_FOOTER] = { "© yzddmr6 · " REPO_URL, "© yzddmr6 · " REPO_URL },
     [S_HERO] = { "在这台平板上安装 macOS", "Install macOS on this tablet" },
     [S_PROJECT_VERSION] = { "项目版本 %s", "Project version %s" },
@@ -50,7 +50,7 @@ static const char *const STR[S_COUNT][2] = {
     [S_OTHER_LANG] = { "English", "中文" },
     [S_THIS_TABLET] = { "这台平板", "This tablet" },
     [S_MODEL] = { "型号", "Model" },
-    [S_PRODUCT] = { "一加平板 2 Pro", "OnePlus Pad 2 Pro" },
+    [S_PRODUCT] = { "一加 13", "OnePlus 13" },
     [S_MEMORY] = { "内存与存储", "Memory and storage" },
     [S_SYSTEMS] = { "现有系统", "Installed systems" },
     [S_NONE] = { "无", "None" },

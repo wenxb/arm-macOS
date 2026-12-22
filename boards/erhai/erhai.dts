@@ -5,7 +5,7 @@
 /dts-v1/;
 /include/ "sm8750.dtsi"
 / {
-    model = "OnePlus Pad 2 Pro";
+    model = "OnePlus 13";
     compatible = "oneplus,erhai", "qcom,sm8750";
     memory@0 {
         device_type = "memory";

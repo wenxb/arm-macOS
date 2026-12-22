@@ -111,10 +111,10 @@ if [ ! -f "$dir/named" ]; then
                 suffix=$(/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice |
                     /usr/bin/sed -n 's/.*"IOPlatformUUID" = "\([0-9A-F]\{4\}\).*/\1/p' | /usr/bin/head -n 1)
             fi
-            if [ -n "$suffix" ] && /usr/sbin/scutil --set ComputerName "OnePlus Pad 2 Pro ($suffix)" &&
-                /usr/sbin/scutil --set LocalHostName "OnePlus-Pad-2-Pro-$suffix"; then
+            if [ -n "$suffix" ] && /usr/sbin/scutil --set ComputerName "OnePlus 13 ($suffix)" &&
+                /usr/sbin/scutil --set LocalHostName "OnePlus-13-$suffix"; then
                 /usr/bin/touch "$dir/named"
-                say "computer name OnePlus Pad 2 Pro ($suffix), local host name OnePlus-Pad-2-Pro-$suffix"
+                say "computer name OnePlus 13 ($suffix), local host name OnePlus-13-$suffix"
             fi
         fi
     fi

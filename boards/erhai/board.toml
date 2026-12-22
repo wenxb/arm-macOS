@@ -59,7 +59,7 @@ no-effaceable-storage = 1
 udid-version = 2
 
 [adt.product.string]
-product-name = "OnePlus Pad 2 Pro"
+product-name = "OnePlus 13"
 product-soc-name = "Snapdragon 8 Elite"
 fdr-product-type = "Mac17,11"
 # MobileGestalt_copy_productTypeDescForAnalytics_obj (apsd client-cert provisioning) and OSAnalytics modelCode read /product/sub-product-type.

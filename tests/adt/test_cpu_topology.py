@@ -42,7 +42,7 @@ def build_fdt(cpu_children):
     emit(
         '',
         [
-            ('model', b'OnePlus Pad 2 Pro\0'),
+            ('model', b'OnePlus 13\0'),
             ('compatible', b'oneplus,erhai\0qcom,sm8750\0'),
             ('#address-cells', pack_cells(2)),
             ('#size-cells', pack_cells(2)),

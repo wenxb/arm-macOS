@@ -114,7 +114,7 @@ index 59db487..6f19d9a 100644
 +  "fallback_timeout = 300\n"
    "[ui]\n"
 -  "title = \"UniXNU\"\n"
-+  "title = \"OnePlus Pad 2 Pro\"\n"
++  "title = \"OnePlus 13\"\n"
    "[[entry]]\n"
 -  "id = \"exit\"\n"
 -  "title = \"Return to firmware\"\n"

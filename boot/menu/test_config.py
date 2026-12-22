@@ -36,7 +36,7 @@ class MenuConfigTests(unittest.TestCase):
         self.assertEqual(doc["boot"]["default"], "macos")
         self.assertEqual(doc["boot"]["timeout"], 0)
         self.assertEqual(doc["boot"]["fallback_timeout"], DEFAULT_FALLBACK_TIMEOUT)
-        self.assertEqual(doc["ui"]["title"], "OnePlus Pad 2 Pro")
+        self.assertEqual(doc["ui"]["title"], "OnePlus 13")
         ids = [e["id"] for e in doc["entry"]]
         self.assertEqual(ids, ["macos", "reset", "shutdown", "fastboot"])
         mac = doc["entry"][0]
