@@ -18,6 +18,8 @@ def generate(board):
     has_bias = 'vsp_gpio' in power and 'vsn_gpio' in power
     vsp_gpio = power.get('vsp_gpio', power['reset_gpio'])
     vsn_gpio = power.get('vsn_gpio', power['reset_gpio'])
+    vci = power.get('vci', '')
+    gpio1_ppid = int(power.get('gpio1_ppid', 0))
     links = int(panel.get('links', 2))
     command_mode = panel.get('mode', 'video') == 'command'
     hidpi = display['hidpi']
@@ -74,6 +76,12 @@ def generate(board):
         f'constexpr uint32_t kSlicesPerLink = {dsc["slices_per_link"]}u;',
         f'constexpr bool kDscBlockPrediction = {"true" if dsc["block_prediction"] else "false"};',
         f'constexpr char kPanelVddio[] = {json.dumps(power["vddio"])};',
+        f'constexpr char kPanelVci[] = {json.dumps(vci)};',
+        f'constexpr bool kPanelHasVci = {"true" if vci else "false"};',
+        f'constexpr uint16_t kPanelGpio1Ppid = {gpio1_ppid:#x}u;',
+        f'constexpr bool kPanelHasGpio1 = {"true" if gpio1_ppid else "false"};',
+        f'constexpr uint32_t kPanelPreOnMs = {int(power.get("pre_on_ms", 0))}u;',
+        f'constexpr uint32_t kPanelPreOffMs = {int(power.get("pre_off_ms", 0))}u;',
         f'constexpr bool kPanelHasBias = {"true" if has_bias else "false"};',
         f'constexpr unsigned kPanelVspGpio = {vsp_gpio}, kPanelVsnGpio = {vsn_gpio}, '
         f'kPanelResetGpio = {power["reset_gpio"]};',

@@ -57,6 +57,7 @@
 #include "SleepScanout.h"
 #include "DpuCold.h"
 #include <Sm8750MmVotes.h>
+#include <Sm8750SpmiObserver.h>
 
 using namespace sm8750dpu;
 using namespace sm8750dpu::slices;
@@ -957,6 +958,21 @@ constexpr unsigned kCmdDbVrm = 4;              // cmd-db's slave id of a VRM res
 constexpr uint32_t kVrmEnable = 0x4;           // qcom-rpmh-regulator.c RPMH_REGULATOR_REG_ENABLE
 constexpr uint32_t kRpmhActive = 0, kRpmhSleep = 2;
 constexpr uint32_t kMmTagDisplay = 0x44495350u;   // "DISP"
+constexpr uint64_t kSpmiChnls = 0x0c500000, kSpmiChnlStride = 0x1000;
+constexpr uint32_t kSpmiChnlBytes = 0x20;
+constexpr uint8_t kPmicRegOutSrc = 0x44, kPmicOutLevel = 0x80;
+
+struct ColdGpio {
+  IOMemoryMap *chnlMap = nullptr;
+  uintptr_t chnl = 0;
+  int apid = -1;
+  uint8_t outSrc = 0;
+  bool ready = false;
+};
+struct ColdSpmi {
+  IOMemoryMap *coreMap = nullptr, *cnfgMap = nullptr, *obsMap = nullptr;
+  uintptr_t core = 0, cnfg = 0, obs = 0;
+};
 // NOM_L1, what MMCX is at for the boot's 575 MHz MDP clock (the level the other clients' display floor names).
 constexpr uint32_t kMmcxNeed = 0x140;
 
@@ -966,10 +982,12 @@ struct ColdRegion {
   IOMemoryMap *map;
   uintptr_t va;
 };
-// The panel's three pins, GCC's display branches, DISPCC, MDSS top through both DSI PHYs (0xae00000-0xae98000), VBIF.
+// The panel's pins, GCC's display branches, DISPCC, MDSS top through both DSI PHYs (0xae00000-0xae98000), VBIF.
 ColdRegion gColdRegions[] = {
-  {cold::pinCfg(kPanelResetGpio), 0x1000, nullptr, 0}, {cold::pinCfg(kPanelVspGpio), 0x1000, nullptr, 0},
-  {cold::pinCfg(kPanelVsnGpio), 0x1000, nullptr, 0},   {kGcc + 0x27000, 0x1000, nullptr, 0},
+  {cold::pinCfg(kPanelResetGpio), 0x1000, nullptr, 0},
+  {kPanelHasBias ? cold::pinCfg(kPanelVspGpio) : 0, kPanelHasBias ? 0x1000u : 0u, nullptr, 0},
+  {kPanelHasBias ? cold::pinCfg(kPanelVsnGpio) : 0, kPanelHasBias ? 0x1000u : 0u, nullptr, 0},
+  {kGcc + 0x27000, 0x1000, nullptr, 0},
   {kDispCc, 0x10000, nullptr, 0},                      {kMdss, 0x98000, nullptr, 0},
   {kVbif, 0x1000, nullptr, 0},
 };
@@ -978,7 +996,9 @@ bool gColdFailed;                       // a step failed: the cold path is off f
 bool gColdOff, gColdSleepVote;          // the display is off; MMCX's SLEEP vote is 0 for this sleep
 cold::Snapshot *gColdSnap;
 Sm8750MmArc gColdMmcx;
-uint32_t gColdLdo;                      // the panel's vddio VRM (board.toml [display.panel.power] vddio)
+uint32_t gColdLdo, gColdVci;            // the panel's vddio/vci VRM (board.toml [display.panel.power])
+ColdGpio gColdGpio;                     // the panel's PMIC enable (board.toml [display.panel.power] gpio1_ppid)
+ColdSpmi gColdSpmi;
 Sm8750MmVotes gColdVotes;
 uint32_t gColdMisses, gColdRefused;
 
@@ -1017,11 +1037,29 @@ struct ColdIo {
   uint64_t nowUs() { return ::nowUs(); }
   uintptr_t irqOff() { return uintptr_t(ml_set_interrupts_enabled(FALSE)); }
   void irqRestore(uintptr_t s) { ml_set_interrupts_enabled(boolean_t(s)); }
-  // The panel's vddio: its VRM's enable from apps DRV-2, completed (Linux's regulator_enable / _disable of the RPMh LDO).
+  // The panel's vddio/vci: their VRM enables from apps DRV-2, completed (Linux's regulator_enable / _disable of the RPMh LDO).
   bool vddio(bool on)
   {
     const sm8750_rpmh_cmd c = {gColdLdo + kVrmEnable, on ? 1u : 0u, 1u};
     return gColdLdo && sm8750_rpmh_write_batch(kRpmhActive, &c, 1) == 0;
+  }
+  bool vci(bool on)
+  {
+    const sm8750_rpmh_cmd c = {gColdVci + kVrmEnable, on ? 1u : 0u, 1u};
+    return gColdVci && sm8750_rpmh_write_batch(kRpmhActive, &c, 1) == 0;
+  }
+  // The panel's PMIC enable (GPIO): one owner-channel write of DIG_OUT_SOURCE_CTL's level bit, under the shared SPMI lock.
+  bool gpio1(bool on)
+  {
+    if (!gColdGpio.ready) return false;
+    const uint8_t value = uint8_t((gColdGpio.outSrc & uint8_t(~kPmicOutLevel)) | (on ? kPmicOutLevel : 0u));
+    const uintptr_t ch = gColdGpio.chnl;
+    uint32_t st = 0;
+    const sm8750spmi::Result r = sm8750spmi::write([ch](uint32_t off) { return rd32(ch + off); },
+                                                    [ch](uint32_t off, uint32_t v) { wr32(ch + off, v); },
+                                                    [](unsigned us) { IODelay(us); }, kPmicRegOutSrc, &value, 1, &st);
+    if (r != sm8750spmi::Result::ok) note("cold: panel gpio1 write %02x FAILED (status %08x)", value, st);
+    return r == sm8750spmi::Result::ok;
   }
 } gColdIo;
 
@@ -1106,6 +1144,80 @@ void registerColdDepthSysctl()
 }
 
 // At start, with interrupts on: the maps, cmd-db's two resources, the display's MMCX need (so DRV-2's vote is in the cache).
+bool mapColdSpmiWindow(uint64_t pa, uint32_t bytes, IOMemoryMap **map, uintptr_t *va)
+{
+  IODeviceMemory *m = IODeviceMemory::withRange(pa, bytes);
+  *map = m ? m->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+  if (m) m->release();
+  if (!*map) return false;
+  *va = uintptr_t((*map)->getVirtualAddress());
+  return true;
+}
+uint32_t coldSpmiRd(void *, sm8750spmi::Window w, uint32_t off)
+{
+  return rd32((w == sm8750spmi::Window::core ? gColdSpmi.core
+               : w == sm8750spmi::Window::cnfg ? gColdSpmi.cnfg
+                                               : gColdSpmi.obs) + off);
+}
+void coldSpmiWr(void *, sm8750spmi::Window w, uint32_t off, uint32_t value)
+{
+  wr32((w == sm8750spmi::Window::core ? gColdSpmi.core
+        : w == sm8750spmi::Window::cnfg ? gColdSpmi.cnfg
+                                        : gColdSpmi.obs) + off, value);
+}
+void coldSpmiDelay(void *, unsigned us) { IODelay(us); }
+
+// The panel's PMIC enable (board.toml [display.panel.power] gpio1_ppid): find the EE 0 APID and read its PGPIO registers.
+// Only OUT_SOURCE_CTL's level bit is ever written; the pin must already be an enabled digital output left by the boot chain.
+const char *initColdPanelGpio()
+{
+  if (!kPanelHasGpio1) return nullptr;
+  if (!mapColdSpmiWindow(sm8750spmi::kSpmiCore, sm8750spmi::kSpmiCoreBytes, &gColdSpmi.coreMap, &gColdSpmi.core) ||
+      !mapColdSpmiWindow(sm8750spmi::kSpmiCnfg, sm8750spmi::kSpmiCnfgBytes, &gColdSpmi.cnfgMap, &gColdSpmi.cnfg) ||
+      !mapColdSpmiWindow(sm8750spmi::kSpmiObsv, sm8750spmi::kSpmiObsvBytes, &gColdSpmi.obsMap, &gColdSpmi.obs))
+    return "the SPMI arbiter could not be mapped";
+  const sm8750spmi::Io io = {nullptr, coldSpmiRd, coldSpmiWr, coldSpmiDelay};
+  const sm8750spmi::Arbiter arb = sm8750spmi::spmiArbiter(io);
+  if (!arb.v7) return "not an SPMI arbiter v7";
+  int apid = -1;
+  unsigned matching = 0;
+  for (uint32_t i = 0; i < arb.count; ++i) {
+    const uint32_t map = sm8750spmi::spmiMap(io, i);
+    if (!map || sm8750spmi::spmiPpid(map) != kPanelGpio1Ppid) continue;
+    ++matching;
+    if (sm8750spmi::spmiOwner(io, i) != 0) continue;
+    if (apid >= 0) return "panel gpio1 has more than one EE 0 APID";
+    apid = int(i);
+  }
+  if (apid < 0) {
+    note("cold: panel gpio1 PPID %#x: %u matching APID(s), none owned by EE 0", unsigned(kPanelGpio1Ppid), matching);
+    return "panel gpio1 is not an EE 0 APID";
+  }
+  gColdGpio.apid = apid;
+  if (!mapColdSpmiWindow(kSpmiChnls + kSpmiChnlStride * uint32_t(apid), kSpmiChnlBytes, &gColdGpio.chnlMap, &gColdGpio.chnl))
+    return "panel gpio1 owner channel could not be mapped";
+  static constexpr uint8_t kOffsets[] = {0x04, 0x05, 0x40, 0x41, 0x42, 0x44, 0x45, 0x46};
+  uint8_t regs[8] = {};
+  for (unsigned i = 0; i < 8; ++i) {
+    const sm8750spmi::ReadResult r = sm8750spmi::spmiReadStable(io, apid, kOffsets[i], &regs[i], 1);
+    if (r != sm8750spmi::ReadResult::ok) {
+      note("cold: panel gpio1 PPID %#x APID %d: register %#04x read %s", unsigned(kPanelGpio1Ppid), apid, kOffsets[i],
+           sm8750spmi::resultName(r));
+      return "panel gpio1 registers could not be read";
+    }
+  }
+  note("cold: panel gpio1 PPID %#x APID %d EE0: type %02x subtype %02x mode %02x vin %02x pull %02x out_src %02x dig_out %02x en %02x",
+       unsigned(kPanelGpio1Ppid), apid, regs[0], regs[1], regs[2], regs[3], regs[4], regs[5], regs[6], regs[7]);
+  if (regs[0] != 0x10) return "panel gpio1 is not a GPIO peripheral";
+  if (regs[1] < 0x10 || regs[1] > 0x15) return "panel gpio1 has an unexpected subtype";
+  if ((regs[2] & 3u) != 1u) return "panel gpio1 is not configured as an output";
+  if (!(regs[7] & 0x80u)) return "panel gpio1 output is disabled";
+  if ((regs[5] & 0x0fu) != 0u) return "panel gpio1 is not in normal function";
+  gColdGpio.outSrc = regs[5];
+  gColdGpio.ready = true;
+  return nullptr;
+}
+
 void coldInit()
 {
   uint32_t n = cold::kMdssDepth;   // the panel, the DSI link and MDSS, MMCX let go
@@ -1114,6 +1226,7 @@ void coldInit()
   gColdConfigured = n > cold::kMdssDepth ? cold::kMdssDepth : n;
   const char *why = nullptr;
   for (ColdRegion &r : gColdRegions) {
+    if (!r.size) continue;
     IODeviceMemory *m = IODeviceMemory::withRange(r.pa, r.size);
     r.map = m ? m->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
     if (m) m->release();
@@ -1134,7 +1247,10 @@ void coldInit()
         memcpy(db + i, &w, 4);
       }
       map->release();
-      if (sm8750_mm_cmd_db(db, kCmdDbBytes, kPanelVddio, kCmdDbVrm, &gColdLdo, nullptr, nullptr)) why = "cmd-db has no panel vddio";
+      if (sm8750_mm_cmd_db(db, kCmdDbBytes, kPanelVddio, kCmdDbVrm, &gColdLdo, nullptr, nullptr))
+        why = "cmd-db has no panel vddio";
+      else if (kPanelHasVci && sm8750_mm_cmd_db(db, kCmdDbBytes, kPanelVci, kCmdDbVrm, &gColdVci, nullptr, nullptr))
+        why = "cmd-db has no panel vci";
       else if (gColdConfigured >= cold::kMdssDepth && sm8750_mm_cmd_db_arc(db, kCmdDbBytes, "mmcx.lvl", &gColdMmcx))
         why = "cmd-db has no mmcx.lvl";
     } else {
@@ -1142,6 +1258,7 @@ void coldInit()
     }
     if (db) IOFreeData(db, kCmdDbBytes);
   }
+  if (!why) why = initColdPanelGpio();
   if (!why && gColdConfigured >= cold::kMdssDepth) {
     gColdVotes.words = sm8750_mm_votes;
     gColdVotes.lock = &sm8750_mm_votes_owner;
@@ -1165,6 +1282,8 @@ void coldInit()
   registerColdDepthSysctl();
   note("cold: sm8750-dpu-cold=%u: vddio %s at %#x, mmcx.lvl at %#x (%u levels); a sleep with the internal display off powers it "
        "down to depth %u", gColdDepth, kPanelVddio, gColdLdo, gColdMmcx.addr, gColdMmcx.count, gColdDepth);
+  if (kPanelHasVci) note("cold: vci %s at %#x", kPanelVci, gColdVci);
+  if (kPanelHasGpio1) note("cold: panel gpio1 PPID %#x APID %d ready, out_src %02x", unsigned(kPanelGpio1Ppid), gColdGpio.apid, gColdGpio.outSrc);
   // The PLLs depth 3 stops and rebuilds, as the boot left them (loads only: DISPCC is in MMCX, up while the display runs).
   if (gColdDepth >= cold::kMdssDepth) {
     cold::readCcPlls(gColdIo, *gColdSnap);

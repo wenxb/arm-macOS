@@ -147,14 +147,17 @@ hz = 120
 horizontal = [64, 8, 50]
 vertical = [16, 4, 12]
 
-# OnePlus 13 panel power from the live DTB: vddio is PM Humu L12B (RPMh "ldob12"), vci is L13B ("ldob13"), the
-# enable pin is PM8550VE GPIO7, and reset is TLMM gpio98 (active low, shared with touch). The DTB order is:
-# on vddio 3 ms, gpio7 3 ms, vci 10 ms; off vci 3 ms, gpio7 3 ms, vddio 1 ms. DpuCold currently knows only the
-# vddio rail and TLMM reset/bias pins, so VCI and the PMIC enable are not yet switched here (the next bring-up step);
-# on_ms/off_ms carry the three step delays until then.
+# OnePlus 13 panel power from the live DTB (oplus,panel-power-on/off-sequence): pre-delay 1 ms, vddio is
+# PM Humu L12B (RPMh "ldob12"), enable is PM8550VE_F GPIO7 (SPMI SID 5, page 0x8e, PPID 0x58e), vci is L13B
+# ("ldob13"), and reset is TLMM gpio98 (active low, shared with touch). On: vddio 3 ms, gpio7 3 ms, vci 10 ms;
+# off: vci 3 ms, gpio7 3 ms, vddio 1 ms.
 [display.panel.power]
 vddio = "ldob12"
+vci = "ldob13"
+gpio1_ppid = 0x58e
 reset_gpio = 98
+pre_on_ms = 1
+pre_off_ms = 1
 on_ms = [3, 3, 10]
 reset_ms = [10, 5, 30]
 off_ms = [3, 3, 1]

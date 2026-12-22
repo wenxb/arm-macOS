@@ -42,7 +42,7 @@ constexpr uint32_t kDmaCmdOffset = 0x048, kDmaCmdOffsetBoot = 0xd3611000;
 struct Model {
   std::map<uint64_t, uint32_t> reg;
   uint64_t now = 0;
-  bool mmcx = true, vddioOn = true;
+  bool mmcx = true, vddioOn = true, vciOn = true, gpio1On = true;
   bool failDsiPll = false, failVbif = false, failDcs = false;
   uint32_t slaveAtStart[4] = {};   // the slave's OUTDIV_RATE, CLK_CFG0, CLK_CFG1 DSICLK_SEL, PERF_OPTIMIZE as the master PLL starts
   std::vector<std::string> violations;
@@ -127,6 +127,18 @@ struct Model {
   {
     events.push_back({now, -1, on});
     vddioOn = on;
+    return true;
+  }
+  bool vci(bool on)
+  {
+    events.push_back({now, -2, on});
+    vciOn = on;
+    return true;
+  }
+  bool gpio1(bool on)
+  {
+    events.push_back({now, -3, on});
+    gpio1On = on;
     return true;
   }
 
@@ -468,9 +480,24 @@ static void cycle(unsigned depth, uint32_t ahbCfg = kAhbOnXo)
   const char *why = "";
   CHECK(capture(m, depth, s, &why) && s.valid);
   if (depth >= kMdssDepth) CHECK(s.ccUse == (pll1 ? 3u : 1u) && s.ccRefused < 0);
+  const size_t beforeOff = m.events.size();
   const Report off = powerOff(m, s);
   CHECK(off.ok && off.reached == depth && !off.refused);
-  CHECK(!m.vddioOn);
+  CHECK(!m.vddioOn && !m.vciOn && !m.gpio1On);
+  if (kPanelHasGpio1 && kPanelHasVci) {
+    const std::vector<Model::Event> down(m.events.begin() + long(beforeOff), m.events.end());
+    int vciOff = -1, gpioOff = -1, vddioOff = -1;
+    for (int i = 0; i < int(down.size()); ++i) {
+      if (down[i].what == -2 && !down[i].on) vciOff = i;
+      if (down[i].what == -3 && !down[i].on) gpioOff = i;
+      if (down[i].what == -1 && !down[i].on) vddioOff = i;
+    }
+    CHECK(vciOff >= 0 && gpioOff > vciOff && vddioOff > gpioOff);
+    if (vciOff >= 0 && gpioOff > vciOff && vddioOff > gpioOff) {
+      CHECK(down[gpioOff].us - down[vciOff].us >= kPanelOffMs[0] * 1000u);
+      CHECK(down[vddioOff].us - down[gpioOff].us >= kPanelOffMs[1] * 1000u);
+    }
+  }
   for (unsigned g : kPins) CHECK(!(m.get(pinIo(g)) & kPinOut));
   if (depth >= kLink) CHECK(!(m.get(kDsiPll[0] + kPllStatusOne) & 1u) && m.get(kDsiPhy[0] + kPhyCtrl0) == 0 && !m.branchOn(kCcByte[0]));
   if (depth >= kMdssDepth) {
@@ -483,17 +510,28 @@ static void cycle(unsigned depth, uint32_t ahbCfg = kAhbOnXo)
   for (unsigned l = 0; l < 2; ++l) CHECK(m.dcs[l] == std::vector<Bytes>({{panel::kDcsDisplayOff}, {panel::kDcsSleepIn}}));
   for (auto &d : m.dcs) d.clear();
   const size_t first = m.events.size();
+  const uint64_t beforeOn = m.now;
   const Report on = powerOn(m, s, depth);
   CHECK(on.ok && !on.refused && on.dcsSent == kPanelOnCount + kPanelPostOnCount + 2 && !on.dcsFailed);
   interruptsOn(m, s);
   for (unsigned l = 0; l < 2; ++l) CHECK(m.dcs[l] == expectedOn());
-  CHECK(m.vddioOn && m.get(kDsi[0] + kDsiCtrl) == kCtrlVideo && m.get(kDsi[1] + kDsiCtrl) == kCtrlVideo);
+  CHECK(m.vddioOn && m.vciOn && m.gpio1On && m.get(kDsi[0] + kDsiCtrl) == kCtrlVideo && m.get(kDsi[1] + kDsiCtrl) == kCtrlVideo);
   CHECK(differences(m, b, true) == 0);
   CHECK(!(m.get(kDsi[0] + kDsiIntrCtrl) & kDsiIntrMasks) && !(m.get(kDsi[1] + kDsiIntrCtrl) & kDsiIntrMasks));
-  // OnePlus 13 has no VSP/VSN GPIOs: vddio, the summed on_ms delay, then reset high/low/high; erhai adds the two bias pins.
+  // OnePlus 13: vddio, gpio1 (PMIC enable), vci, then reset high/low/high; erhai replaces gpio1/vci with its VSP/VSN bias pins.
   const std::vector<Model::Event> up(m.events.begin() + long(first), m.events.end());
   if (kPanelHasBias) {
     CHECK(up.size() == 6 && up[0].what == -1 && up[1].what == int(kPanelVspGpio) && up[2].what == int(kPanelVsnGpio));
+    if (up.size() == 6) {
+      CHECK(up[1].us - up[0].us >= kPanelOnMs[0] * 1000u && up[2].us - up[1].us >= kPanelOnMs[1] * 1000u &&
+            up[3].us - up[2].us >= kPanelOnMs[2] * 1000u);
+      CHECK(up[3].what == int(kPanelResetGpio) && up[3].on && !up[4].on && up[5].on &&
+            up[4].us - up[3].us >= kPanelResetMs[0] * 1000u && up[5].us - up[4].us >= kPanelResetMs[1] * 1000u);
+    }
+  } else if (kPanelHasGpio1 && kPanelHasVci) {
+    CHECK(up.size() == 6 && up[0].what == -1 && up[1].what == -3 && up[2].what == -2 &&
+          up[0].on && up[1].on && up[2].on);
+    CHECK(up[0].us - beforeOn >= kPanelPreOnMs * 1000u);
     if (up.size() == 6) {
       CHECK(up[1].us - up[0].us >= kPanelOnMs[0] * 1000u && up[2].us - up[1].us >= kPanelOnMs[1] * 1000u &&
             up[3].us - up[2].us >= kPanelOnMs[2] * 1000u);

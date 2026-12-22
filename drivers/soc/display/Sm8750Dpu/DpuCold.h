@@ -4,8 +4,9 @@
 // Io; the caller stops both timing engines before the power-off and starts them after the power-on (dpu/SleepScanout.h).
 //
 // Depths, each adding to the one before:
-//   1 panel  off: the hosts disabled (msm_dsi_host_disable), display-off, sleep-in, reset asserted, LCD bias off, vddio off.
-//            On: vddio, bias, the reset pulse, the board's on-commands, sleep-out, display-on (csot_xn242_prepare). The DSI
+//   1 panel  off: the hosts disabled (msm_dsi_host_disable), display-off, sleep-in, reset asserted, LCD bias (or VCI and
+//            PMIC enable) off, vddio off. On: vddio, the board's bias or enable/rail step, the reset pulse, the board's
+//            on-commands, sleep-out, display-on. The DSI
 //            hosts, PHYs, clocks and the DPU keep their power.
 //   2 link   + off: both hosts' link clocks, the DSI PLL and both PHYs (msm_dsi_host_power_off, dsi_pll_7nm_vco_unprepare,
 //            dsi_7nm_phy_disable). On: both PHYs, the PLL, the link clocks, the hosts, the PHY retime FIFOs and the bonded
@@ -254,8 +255,8 @@ constexpr uint32_t kPinFunc = 0xfu << 2, kPinOe = 1u << 9, kPinOut = 1u << 1;
 inline bool storeAllowed(uint64_t pa)
 {
   if (pa & 3u) return false;
-  for (unsigned g : kPins)
-    if (pa == pinIo(g)) return true;
+  for (unsigned i = 0; i < kPinCount; ++i)
+    if (pa == pinIo(kPins[i])) return true;
   if (pa == kGcc + kGccDispHfAxi) return true;
   if (pa >= kDispCc && pa < kDispCc + 0x10000) {
     const uint32_t o = uint32_t(pa - kDispCc);
@@ -528,12 +529,28 @@ struct Run {
     at("panel power off");
     r.reached = kPanel;
     pin(kPanelResetGpio, false);
-    ms(kPanelOffMs[0]);
-    if (kPanelHasBias) pin(kPanelVsnGpio, false);
-    ms(kPanelOffMs[1]);
-    if (kPanelHasBias) pin(kPanelVspGpio, false);
-    ms(kPanelOffMs[2]);
-    if (!io.vddio(false)) return fail("the vddio vote (off) did not complete");
+    if (kPanelHasBias) {
+      ms(kPanelOffMs[0]);
+      pin(kPanelVsnGpio, false);
+      ms(kPanelOffMs[1]);
+      pin(kPanelVspGpio, false);
+      ms(kPanelOffMs[2]);
+      if (!io.vddio(false)) return fail("the vddio vote (off) did not complete");
+    } else if (kPanelHasGpio1 || kPanelHasVci) {
+      // OnePlus 13: pre-delay, vci off, gpio1 off, vddio off, each rail followed by its own delay.
+      ms(kPanelPreOffMs);
+      if (kPanelHasVci && !io.vci(false)) return fail("the vci vote (off) did not complete");
+      ms(kPanelOffMs[0]);
+      if (kPanelHasGpio1 && !io.gpio1(false)) return fail("the panel enable pin (off) did not complete");
+      ms(kPanelOffMs[1]);
+      if (!io.vddio(false)) return fail("the vddio vote (off) did not complete");
+      ms(kPanelOffMs[2]);
+    } else {
+      ms(kPanelOffMs[0]);
+      ms(kPanelOffMs[1]);
+      ms(kPanelOffMs[2]);
+      if (!io.vddio(false)) return fail("the vddio vote (off) did not complete");
+    }
     return r.ok;
   }
 
@@ -541,11 +558,14 @@ struct Run {
   bool panelOn()
   {
     at("panel power on");
+    ms(kPanelPreOnMs);
     if (!io.vddio(true)) return fail("the vddio vote (on) did not complete");
     ms(kPanelOnMs[0]);
     if (kPanelHasBias) pin(kPanelVspGpio, true);
+    else if (kPanelHasGpio1 && !io.gpio1(true)) return fail("the panel enable pin (on) did not complete");
     ms(kPanelOnMs[1]);
     if (kPanelHasBias) pin(kPanelVsnGpio, true);
+    else if (kPanelHasVci && !io.vci(true)) return fail("the vci vote (on) did not complete");
     ms(kPanelOnMs[2]);
     pin(kPanelResetGpio, true);
     ms(kPanelResetMs[0]);
