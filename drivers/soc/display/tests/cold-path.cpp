@@ -134,8 +134,8 @@ struct Model {
   void store(uint64_t pa, uint32_t v)
   {
     if (dispcc(pa)) return storeCc(uint32_t(pa - kDispCc), v);
-    for (unsigned g : kPins)
-      if (pa == pinIo(g)) events.push_back({now, int(g), (v & kPinOut) != 0});
+    for (unsigned i = 0; i < kPinCount; ++i)
+      if (pa == pinIo(kPins[i])) events.push_back({now, int(kPins[i]), (v & kPinOut) != 0});
     if (pa == kVbif + kVbifAxiHalt0) reg[kVbif + kVbifAxiHalt1] = failVbif ? 0 : v & 1u;
     for (unsigned l = 0; l < 2; ++l) {
       const uint64_t p = kDsiPhy[l];
@@ -490,13 +490,22 @@ static void cycle(unsigned depth, uint32_t ahbCfg = kAhbOnXo)
   CHECK(m.vddioOn && m.get(kDsi[0] + kDsiCtrl) == kCtrlVideo && m.get(kDsi[1] + kDsiCtrl) == kCtrlVideo);
   CHECK(differences(m, b, true) == 0);
   CHECK(!(m.get(kDsi[0] + kDsiIntrCtrl) & kDsiIntrMasks) && !(m.get(kDsi[1] + kDsiIntrCtrl) & kDsiIntrMasks));
-  // csot_xn242_power_on and _reset: vddio, 2 ms, VSP, 8 ms, VSN, 10 ms, reset high 10 ms, low 5 ms, high 10 ms, then commands.
+  // OnePlus 13 has no VSP/VSN GPIOs: vddio, the summed on_ms delay, then reset high/low/high; erhai adds the two bias pins.
   const std::vector<Model::Event> up(m.events.begin() + long(first), m.events.end());
-  CHECK(up.size() == 6 && up[0].what == -1 && up[1].what == int(kPanelVspGpio) && up[2].what == int(kPanelVsnGpio));
-  if (up.size() == 6) {
-    CHECK(up[1].us - up[0].us >= 2000 && up[2].us - up[1].us >= 8000 && up[3].us - up[2].us >= 10000);
-    CHECK(up[3].what == int(kPanelResetGpio) && up[3].on && !up[4].on && up[5].on && up[4].us - up[3].us >= 10000 &&
-          up[5].us - up[4].us >= 5000);
+  if (kPanelHasBias) {
+    CHECK(up.size() == 6 && up[0].what == -1 && up[1].what == int(kPanelVspGpio) && up[2].what == int(kPanelVsnGpio));
+    if (up.size() == 6) {
+      CHECK(up[1].us - up[0].us >= kPanelOnMs[0] * 1000u && up[2].us - up[1].us >= kPanelOnMs[1] * 1000u &&
+            up[3].us - up[2].us >= kPanelOnMs[2] * 1000u);
+      CHECK(up[3].what == int(kPanelResetGpio) && up[3].on && !up[4].on && up[5].on &&
+            up[4].us - up[3].us >= kPanelResetMs[0] * 1000u && up[5].us - up[4].us >= kPanelResetMs[1] * 1000u);
+    }
+  } else {
+    CHECK(up.size() == 4 && up[0].what == -1 && up[1].what == int(kPanelResetGpio) && up[1].on && !up[2].on && up[3].on);
+    if (up.size() == 4) {
+      CHECK(up[1].us - up[0].us >= (kPanelOnMs[0] + kPanelOnMs[1] + kPanelOnMs[2]) * 1000u);
+      CHECK(up[2].us - up[1].us >= kPanelResetMs[0] * 1000u && up[3].us - up[2].us >= kPanelResetMs[1] * 1000u);
+    }
   }
   // The rebuilt hosts: the power-on's TEST_PATTERN_GEN_CTRL and the boot chain's words it changed reported, every configuration
   // word back as the boot chain left it (the command engine's as the tablet's boot chain sets them), DMA_CMD_OFFSET left alone.

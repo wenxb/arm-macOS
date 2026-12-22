@@ -4,7 +4,7 @@
 //     MDP clock off; with the gate open, every load lies in GCC's two words, DISPCC, MDSS/DPU, the two DSI controllers or the
 //     DSI PHYs' common and lane words, never in VBIF, REGDMA or the DP controller, and a PLL's words only with that PLL powered;
 //   - the decoders: rect sizes, the source format and its memory byte order, splash origins, multirect, CTL paths, LM source
-//     selects, PCC S3.15 coefficients, INTF and DSI timing, the CSOT XN242 mode match (120/90), the refresh arithmetic;
+//     selects, PCC S3.15 coefficients, INTF and DSI timing, the OnePlus 13 AA569 mode match, the refresh arithmetic;
 //   - the path verdict on a modelled boot-loader state (two VIG pipes, CTL0, LM0/LM1, DSC, INTF1+INTF2) and its flip flush mask;
 //   - the SMMU scan (group match under a mask, the bank registers only at level 2, the route verdicts) and the level-3 walk.
 //   c++ -std=c++20 -Wall -Wextra -Werror -I.. dpu_host.cpp -o /tmp/dpu_host && /tmp/dpu_host
@@ -371,7 +371,7 @@ static void testPipes()
   PipeRegs p{};
   p.srcSize = 2136u << 16 | 1600;
   p.addr[0] = uint32_t(kSplash);
-  p.addr[1] = uint32_t(kSplash) + 6400;
+  p.addr[1] = uint32_t(kSplash) + kSplashStride + 400;
   p.ystride[0] = kSplashStride << 16 | kSplashStride;
   p.format = p.format1 = 0x000237ff;
   p.unpack = p.unpack1 = 0x03020001;
@@ -382,7 +382,7 @@ static void testPipes()
   v = viewPipe(p);
   CHECK(v.rect1 && !v.timeMux && v.fromSplash[0] && v.fromSplash[1]);
   CHECK(v.origin[0].valid && v.origin[0].x == 0 && v.origin[0].y == 0);
-  CHECK(v.origin[1].valid && v.origin[1].x == 1600 && v.origin[1].y == 0);
+  CHECK(v.origin[1].valid && v.origin[1].x == 100 && v.origin[1].y == 1);
   CHECK(v.stride[0] == kSplashStride && v.stride[1] == kSplashStride);
   p.multirect = 5;
   CHECK(viewPipe(p).timeMux);
@@ -465,9 +465,9 @@ static void testTiming()
   f.vsyncPeriod = 4620 * htotal;   // 60 Hz: the VFP doubled by a whole frame
   CHECK(viewIntf(f).vtotal == 4620 && viewIntf(f).vfp == 4620 - 2242);
 
-  // CSOT XN242 per-link 120 Hz timing (boards/erhai/board.toml, linux-sm8750 panel-novatek-nt36536.c csot_xn242_modes).
+  // BOE AA569 120 Hz timing (boards/erhai/board.toml): single DSI link, compressed active 384 in 506 clocks, vtotal 3200.
   Soc soc;
-  dsiTiming(soc, 0, 32, 64, 566, 50, 2, 230, 2400, 26);
+  dsiTiming(soc, 0, 8, 50, 384, 64, 4, 12, 3168, 16);
   DsiRegs d{};
   d.ctrl = soc.regs[kDsi[0] + kDsiCtrl];
   d.activeH = soc.regs[kDsi[0] + kDsiActiveH];
@@ -478,24 +478,16 @@ static void testTiming()
   d.compress = soc.regs[kDsi[0] + kDsiVidCompress];
   DsiTiming dt = viewDsi(d);
   CHECK(dt.enabled && dt.video && !dt.command && dt.lanes == 4 && dt.clockLane && dt.compression);
-  CHECK(dt.hfp == 50 && dt.hsync == 32 && dt.hbp == 64 && dt.hactive == 566 && dt.htotal == 712);
-  CHECK(dt.vfp == 26 && dt.vsync == 2 && dt.vbp == 230 && dt.vactive == 2400 && dt.vtotal == 2658);
-  CHECK(sizeof kModes / sizeof kModes[0] == 2);
-  CHECK(matchMode(dt, true) == 0 && kModes[0].hz == 120);
-  CHECK(matchMode(dt, false) == -1);   // a single link would be HFP 50, not the pair's 100
-  dt.hfp = 210;
-  dt.hsync = 80;
-  dt.hbp = 160;
-  dt.vbp = 52;
-  dt.vtotal = 2480;
-  CHECK(matchMode(dt, true) == 1 && kModes[1].hz == 90);
-  dt.hfp = 211;
-  CHECK(matchMode(dt, true) == -1);
-  // CSOT XN242 mode totals and pixel clocks (linux-sm8750 csot_xn242_modes): 3684x2658@120 Hz (1 175 048 kHz), 4292x2480@90 Hz (957 974 kHz).
-  CHECK(modeHtotal(kModes[0]) == 3684 && modeVtotal(kModes[0]) == 2658);
-  CHECK(uint64_t(modeHtotal(kModes[0])) * modeVtotal(kModes[0]) * 120 / 1000 == 1175048);
-  CHECK(modeHtotal(kModes[1]) == 4292 && modeVtotal(kModes[1]) == 2480);
-  CHECK(uint64_t(modeHtotal(kModes[1])) * modeVtotal(kModes[1]) * 90 / 1000 == 957974);
+  CHECK(dt.hfp == 64 && dt.hsync == 8 && dt.hbp == 50 && dt.hactive == 384 && dt.htotal == 506);
+  CHECK(dt.vfp == 16 && dt.vsync == 4 && dt.vbp == 12 && dt.vactive == 3168 && dt.vtotal == 3200);
+  CHECK(sizeof kModes / sizeof kModes[0] == 1);
+  CHECK(matchMode(dt, false) == 0 && kModes[0].hz == 120);
+  CHECK(matchMode(dt, true) == -1);   // bonding would double the porches
+  dt.hfp = 65;
+  CHECK(matchMode(dt, false) == -1);
+  // AA569 mode totals and pixel clock: 1562x3200@120 Hz (599 808 kHz).
+  CHECK(modeHtotal(kModes[0]) == 1562 && modeVtotal(kModes[0]) == 3200);
+  CHECK(uint64_t(modeHtotal(kModes[0])) * modeVtotal(kModes[0]) * 120 / 1000 == 599808);
 }
 
 static void testRefresh()

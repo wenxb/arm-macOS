@@ -19,7 +19,7 @@
 namespace sm8750dpu {
 namespace cold {
 
-constexpr unsigned kLinks = 2, kLanes = 4, kRgbBpp = 24;   // Linux csot_xn242_desc: two bonded links of four lanes, RGB888
+constexpr unsigned kLinks = kPanelLinks, kLanes = 4, kRgbBpp = 24;   // OnePlus 13: one link; erhai: two bonded links of four lanes, RGB888
 constexpr uint64_t kPllRefHz = 19200000, kPllMinHz = 600000000, kPllMaxHz = 5000000000;
 constexpr unsigned kPllFracBits = 18;
 constexpr uint32_t kDsiCompressedPixelStream = 0x0b;   // MIPI_DSI_COMPRESSED_PIXEL_STREAM

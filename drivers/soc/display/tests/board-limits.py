@@ -19,17 +19,17 @@ def main():
         lw = (pw * 100 + pct // 2) // pct
         lh = (ph * 100 + pct // 2) // pct
         modes.append((2 * lw, 2 * lh))
-    assert modes == [(4522, 3200), (3876, 2742), (3392, 2400), (3016, 2134), (2714, 1920)], modes
+    assert modes == [(1920, 4224), (1646, 3620), (1440, 3168), (1280, 2816), (1152, 2534)], modes
 
     max_w = (max(w for w, _ in modes) + 127) & ~127
     max_h = (max(h for _, h in modes) + 127) & ~127
-    assert (max_w, max_h) == (4608, 3200)
+    assert (max_w, max_h) == (1920, 4224)
 
     needed = max_w * max_h * 4 + 5 * 4096
     slot_bytes = 32 << 20
     while slot_bytes < needed:
         slot_bytes <<= 1
-    assert slot_bytes == 64 << 20
+    assert slot_bytes == 32 << 20
 
     product_ascii = int.from_bytes(('A' + str(hidpi['product_id'])).encode('ascii'), 'little')
     assert product_ascii == 0x303436343341
@@ -52,7 +52,7 @@ def main():
             key = f'kPanel{name}{axis}'
             assert abs(values[key] - component / sum(xyz) * 65536) <= 0.5, (key, values[key])
     print('panel chromaticities match Display P3 including D65: passed')
-    print('board-derived HiDPI limits, 64 MiB SMMU window and SkyLight ProductID: passed')
+    print('board-derived HiDPI limits, 32 MiB SMMU window and SkyLight ProductID: passed')
 
 
 if __name__ == '__main__':

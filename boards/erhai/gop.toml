@@ -6,11 +6,12 @@ framebuffer-format = "x8r8g8b8"
 
 [arm-io.gop-display.u32]
 native-gop-display = 1
-framebuffer-width = 3392
-framebuffer-height = 2400
-framebuffer-stride = 13568
-panel-width-mm = 274
-panel-height-mm = 193
+# Live OnePlus 13 ABL/UEFI console framebuffer: 1440x3168 row 5760, panel 71x158 mm (live DTB 0x47/0x9e).
+framebuffer-width = 1440
+framebuffer-height = 3168
+framebuffer-stride = 5760
+panel-width-mm = 71
+panel-height-mm = 158
 
 [arm-io.gop-display.u64]
 framebuffer-base = 0xfc800000

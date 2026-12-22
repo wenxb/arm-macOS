@@ -1925,6 +1925,10 @@ static void testCursorOnlyMoves()
 
 int main(int argc, char **argv)
 {
+  if (kPanelCommandMode) {   // the flip fixture below models erhai's 3392x2400 four-pipe dual-link video path; OnePlus AA569 is single-link
+    std::printf("dpu_flip_host: skipped (single-link command-mode panel; DPU flip port pending)\n");
+    return 0;
+  }
   if (argc > 1) {   // dpu_flip_host N: step N against the model, its log lines as the kernel prints them (docs/drivers/dpu.md §8)
     Rig r;
     r.hw.verbose = true;

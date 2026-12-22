@@ -18,6 +18,8 @@ def generate(board):
     has_bias = 'vsp_gpio' in power and 'vsn_gpio' in power
     vsp_gpio = power.get('vsp_gpio', power['reset_gpio'])
     vsn_gpio = power.get('vsn_gpio', power['reset_gpio'])
+    links = int(panel.get('links', 2))
+    command_mode = panel.get('mode', 'video') == 'command'
     hidpi = display['hidpi']
     gop = tomllib.loads(board.with_name('gop.toml').read_text())['arm-io']['gop-display']
     geometry = gop['u32']
@@ -62,6 +64,8 @@ def generate(board):
         f'constexpr uint32_t kSmmuSlotBytes = {slot_bytes:#x}u;',
         f'constexpr uint32_t kProductId = {product_id:#x}u;',
         f'constexpr uint64_t kBuiltinProductId = {builtin_product_id:#x}ULL;',
+        f'constexpr unsigned kPanelLinks = {links}u;',
+        f'constexpr bool kPanelCommandMode = {"true" if command_mode else "false"};',
         f'constexpr uint32_t kDscMinor = {dsc["version"][1]}u;',
         f'constexpr uint32_t kDscBpc = {dsc["bpc"]}u;',
         f'constexpr uint32_t kDscBpp = {dsc["bpp"]}u;',
@@ -93,8 +97,12 @@ def generate(board):
         'constexpr Mode kModes[] = {',
     ]
     for mode in panel['modes']:
-        hfp, hsync, hbp = mode['horizontal_per_link']
-        row = (mode['hz'], 2 * hfp, 2 * hsync, 2 * hbp, *mode['vertical'])
+        if 'horizontal' in mode:
+            hfp, hsync, hbp = mode['horizontal']
+            row = (mode['hz'], hfp, hsync, hbp, *mode['vertical'])
+        else:
+            hfp, hsync, hbp = mode['horizontal_per_link']
+            row = (mode['hz'], 2 * hfp, 2 * hsync, 2 * hbp, *mode['vertical'])
         lines.append('  {' + ', '.join(map(str, row)) + '},')
     return '\n'.join([*lines, '};', '} // namespace sm8750dpu', ''])
 

@@ -165,9 +165,9 @@ static void testDescriptor() {
         slots += (tip == 1 && x == 1);
     }
     CHECK(slots == kScreenSlots);
-    // Board.toml physical panel size: 274 x 193 mm (tenths of mm) over 3392 x 2400 active pixels.
-    CHECK(kPanelW == 3392 && kPanelH == 2400);
-    CHECK(kScreenPhysW == 2740 && kScreenPhysH == 1930);
+    // Board.toml physical panel size: 71 x 158 mm (tenths of mm) over 1440 x 3168 active pixels.
+    CHECK(kPanelW == 1440 && kPanelH == 3168);
+    CHECK(kScreenPhysW == 710 && kScreenPhysH == 1580);
 
     ScreenSlot sl[kScreenSlots] = {};
     sl[0] = ScreenSlot{uint8_t(kSlotTip | kSlotInRange | kSlotValid), 1, 0, uint16_t(kScreenMax)};
@@ -348,21 +348,22 @@ struct Rig {
 
 static void testTapAndDrag() {
     Rig rig;
-    for (int i = 0; i < 4; ++i) rig.frame({{1, false, 1696, 1200}});
+    const int tapX = kPanelW / 2, tapY = kPanelH / 2;
+    for (int i = 0; i < 4; ++i) rig.frame({{1, false, tapX, tapY}});
     rig.lift();
     CHECK(rig.r.downs == 1 && rig.r.ups == 1 && rig.r.cancels == 0 && nativeIdle(rig.r));
     const auto t = rig.transitions();
     CHECK(t.size() == 2 && t[0] == std::make_pair(1u, true) && t[1] == std::make_pair(1u, false));
     const Child &first = rig.events.front().children.front();
-    CHECK(first.finger && std::fabs(first.x - 1696.0 / (kPanelW - 1)) < 0.002 &&
-          std::fabs(first.y - 1200.0 / (kPanelH - 1)) < 0.002);
+    CHECK(first.finger && std::fabs(first.x - double(tapX) / (kPanelW - 1)) < 0.002 &&
+          std::fabs(first.y - double(tapY) / (kPanelH - 1)) < 0.002);
     const size_t afterLift = rig.reports.size();
     rig.lift(4);
     CHECK(rig.reports.size() == afterLift);
 
     // Drag monotonically across the panel.
     Rig drag;
-    for (int i = 0; i <= 40; ++i) drag.frame({{1, false, 600 + 40 * i, 1000}});
+    for (int i = 0; i <= 40; ++i) drag.frame({{1, false, 400 + 20 * i, 1000}});
     drag.lift();
     unsigned moves = 0;
     double lastX = -1;
@@ -373,7 +374,7 @@ static void testTapAndDrag() {
             if (ch.touch) { monotonic = monotonic && ch.x >= lastX; lastX = ch.x; }
         }
     }
-    CHECK(moves == 40 && monotonic && std::fabs(lastX - 2200.0 / (kPanelW - 1)) < 0.002);
+    CHECK(moves == 40 && monotonic && std::fabs(lastX - 1200.0 / (kPanelW - 1)) < 0.002);
     CHECK(drag.transitions().size() == 2 && drag.m.overloads == 0);
 }
 
@@ -489,14 +490,14 @@ static void testInjectParserAndPlayback() {
     InjectScript sc;
     // Empty or malformed scripts must be rejected with non-zero 1-based error offset.
     CHECK(injectParse("", 0, kPanelW, kPanelH, sc) != 0);
-    CHECK(injectParse("100:3392,100", 12, kPanelW, kPanelH, sc) != 0);   // x out of bounds
-    CHECK(injectParse("100:100,2400", 12, kPanelW, kPanelH, sc) != 0);   // y out of bounds
+    CHECK(injectParse("100:1440,100", 12, kPanelW, kPanelH, sc) != 0);   // x out of bounds
+    CHECK(injectParse("100:100,3168", 12, kPanelW, kPanelH, sc) != 0);   // y out of bounds
     CHECK(injectParse("100:-1,100", 10, kPanelW, kPanelH, sc) != 0);     // negative x
     CHECK(injectParse("10001:100,100", 13, kPanelW, kPanelH, sc) != 0);  // duration > max
     CHECK(injectParse("100:100,100,0", 13, kPanelW, kPanelH, sc) != 0);  // area < 1
 
     // Two-finger spread (pinch zoom) script with clean lift.
-    const char *pinch = "80:1400,1200;1992,1200 400:800,1200;2592,1200 80:";
+    const char *pinch = "80:520,1200;920,1200 400:220,1200;1220,1200 80:";
     CHECK(injectParse(pinch, unsigned(std::strlen(pinch)), kPanelW, kPanelH, sc) == 0);
     CHECK(sc.count == 3 && sc.totalMs == 560);
 
@@ -519,8 +520,8 @@ static void testInjectParserAndPlayback() {
             spread1 = s;
         }
     }
-    // 592 / 3391 (~0.174) -> 1792 / 3391 (~0.528)
-    CHECK(spread0 > 0.16 && spread0 < 0.19 && spread1 > 0.51 && spread1 < 0.54);
+    // 400 / 1439 (~0.278) -> 1000 / 1439 (~0.695)
+    CHECK(spread0 > 0.27 && spread0 < 0.29 && spread1 > 0.68 && spread1 < 0.71);
 
     // Palm injection via area >= kPalmAreaThreshold.
     const char *palm = "40:1000,1200;1400,1200 40:1000,1200;1400,1200,80 40:";
