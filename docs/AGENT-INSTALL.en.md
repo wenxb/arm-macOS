@@ -72,9 +72,8 @@ fastboot -s SERIAL getvar unlocked 2>&1
 
 | Output | Meaning | Next |
 | --- | --- | --- |
-| `is-userspace: no`, `current-slot: a`, `unlocked: yes` | Ready | Step 2 |
+| `is-userspace: no`, `unlocked: yes`, `current-slot: a` or `b` | Ready (the installer uses the active slot) | Step 2 |
 | `is-userspace: yes` | In fastbootd | `fastboot -s SERIAL reboot bootloader`, then check again |
-| `current-slot: b` | Slot B is active | Return to slot A as described under [Tablet](INSTALL.en.md#tablet); do not use `--set-active` |
 | `unlocked: no` | Locked | Have the user unlock the bootloader first |
 | `fastboot devices` prints nothing | The tablet is not in fastboot, or the cable or USB port is at fault | Have the user enter fastboot again |
 

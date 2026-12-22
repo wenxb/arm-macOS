@@ -382,9 +382,9 @@ On an error the output ends with a Python error; the useful part is the last lin
 | --- | --- |
 | `userdata`, `metadata` | Erased. `userdata` shrinks to 16 GiB or the size given with `--android-gib` |
 | The space after `userdata` | Repartitioned: with Linux, `linux_rootfs` (60 GiB) and `linux_data`; then `macos_esp` (1 GiB), `macos_nvram` (8 MiB) and `macos` |
-| `boot_a` | First the RAM installer environment; after the trial boot passes, the final boot image, read back in full |
-| `init_boot_a`, `vendor_boot_a` | Not written. Layouts with Android require them to be stock and refuse otherwise |
-| Stock bootloaders and firmware (xbl, abl, tz, hyp, aop, devcfg, uefi), Android system partitions, slot B, vbmeta, persist and calibration partitions, dtbo, recovery, misc | Not written |
+| `boot_a` or `boot_b` (the active slot) | First the RAM installer environment; after the trial boot passes, the final boot image, read back in full |
+| `init_boot_a`/`init_boot_b`, `vendor_boot_a`/`vendor_boot_b` (the active slot) | Not written. Layouts with Android require them to be stock and refuse otherwise |
+| Stock bootloaders and firmware (xbl, abl, tz, hyp, aop, devcfg, uefi), Android system partitions, the other slot, vbmeta, persist and calibration partitions, dtbo, recovery, misc | Not written |
 
 ### After installation
 
@@ -520,13 +520,13 @@ Nearly every recovery needs the backups the installer left on the computer. Find
 | Location in `--work` | Content | Use |
 | --- | --- | --- |
 | `backup/gpt.bin`, `backup/table.txt`, `backup/backup.json` | The partition table before installation and its record | Restoring the partition table when restoring Android |
-| `backup/current/` | Slot A's `boot_a.img`, `init_boot_a.img` and `vendor_boot_a.img` before installation | Returning to the previous system while the partition table is unchanged |
+| `backup/current/` | Active slot's `boot_<slot>.img`, `init_boot_<slot>.img` and `vendor_boot_<slot>.img` before installation | Returning to the previous system while the partition table is unchanged |
 | `backup/android/` | The three stock Android boot partitions | Restoring Android; `--android-backup` for later reinstallations of layouts without Linux |
 | `install-state.json` | How far the installation got | `resume` after an interruption |
 | `identity/IDENTITY.BIN` | The identity generated for this tablet | Record |
-| `update-backup/<time>/` | The ESP files before each upgrade, and a replaced `boot_a.img` | Going back after an upgrade |
+| `update-backup/<time>/` | The ESP files before each upgrade, and a replaced active-slot `boot_<slot>.img` | Going back after an upgrade |
 
-Keep the whole `--work` directory of every installation and upgrade, and the matching bundle (recovery uses its `installer.img`). These backups hold only the partition table and the boot partitions, not your files. Slot B is not a fallback.
+Keep the whole `--work` directory of every installation and upgrade, and the matching bundle (recovery uses its `installer.img`). These backups hold only the partition table and the boot partitions, not your files. The inactive slot is not a fallback.
 
 ### The tablet does not boot
 
@@ -637,7 +637,7 @@ When the installer fails after starting the RAM installer environment (a preview
 | `--execute applies to update and install --keep-android-linux; …`, `update erases nothing and executes with --execute`, `--keep-android-linux applies to install, …` | The wrong execute option | A fresh installation, `resume` and `restore-android` use `--erase-android`; `update` and reinstalling macOS only use `--execute` |
 | `--android-gib and --linux-gib apply to install`, `--linux-gib requires a Linux layout` | A size option in the wrong place | Give them to an installation (not `update`) only, and `--linux-gib` only with a Linux layout |
 | `--next-boot … is not in layout …` | The layout does not have that system | Pick a system of the layout |
-| `Only active slot A is supported` | Slot B is active | Return to slot A as described under [Tablet](INSTALL.en.md#tablet) |
+| `Unsupported active slot …` | The tablet reports an active slot other than A or B | Do not switch slots; record `fastboot getvar current-slot` and open an issue |
 | `Use bootloader fastboot, not fastbootd` | The tablet is in fastbootd | `fastboot -s SERIAL reboot bootloader` |
 | `Unlock the tablet before installation` | The bootloader is locked | Unlock it first |
 | `TimeoutExpired` (stopped at `HOST fastboot … getvar`) | The tablet is not in fastboot, or the serial number is wrong | Check `fastboot devices` |

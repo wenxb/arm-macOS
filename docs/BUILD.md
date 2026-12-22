@@ -382,9 +382,9 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-macos 
 | --- | --- |
 | `userdata`、`metadata` | 擦除。`userdata` 缩到 16 GiB 或 `--android-gib` 指定的大小 |
 | `userdata` 之后的空间 | 重新划分：含 Linux 时建 `linux_rootfs`（60 GiB）和 `linux_data`；然后是 `macos_esp`（1 GiB）、`macos_nvram`（8 MiB）和 `macos` |
-| `boot_a` | 先放 RAM 安装环境，试启动通过后写入最终的启动镜像，整分区读回核对 |
-| `init_boot_a`、`vendor_boot_a` | 不写。含 Android 的布局要求它们是原厂内容，否则拒绝安装 |
-| 原厂引导程序和固件（xbl、abl、tz、hyp、aop、devcfg、uefi）、Android 系统分区、B 槽、vbmeta、persist 和校准分区、dtbo、recovery、misc | 不写 |
+| `boot_a` 或 `boot_b`（当前活动槽） | 先放 RAM 安装环境，试启动通过后写入最终的启动镜像，整分区读回核对 |
+| `init_boot_a`/`init_boot_b`、`vendor_boot_a`/`vendor_boot_b`（当前活动槽） | 不写。含 Android 的布局要求它们是原厂内容，否则拒绝安装 |
+| 原厂引导程序和固件（xbl、abl、tz、hyp、aop、devcfg、uefi）、Android 系统分区、另一槽、vbmeta、persist 和校准分区、dtbo、recovery、misc | 不写 |
 
 ### 装好以后
 
@@ -520,13 +520,13 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-androi
 | `--work` 里的位置 | 内容 | 用途 |
 | --- | --- | --- |
 | `backup/gpt.bin`、`backup/table.txt`、`backup/backup.json` | 安装前的分区表和它的记录 | 恢复 Android 时还原分区表 |
-| `backup/current/` | 安装前 A 槽的 `boot_a.img`、`init_boot_a.img`、`vendor_boot_a.img` | 分区表还没改时回到原来的系统 |
+| `backup/current/` | 安装前活动槽的 `boot_<slot>.img`、`init_boot_<slot>.img`、`vendor_boot_<slot>.img` | 分区表还没改时回到原来的系统 |
 | `backup/android/` | 原厂 Android 的这三个启动分区 | 恢复 Android；以后在没有 Linux 的布局上重装时作 `--android-backup` |
 | `install-state.json` | 安装做到了哪一步 | 安装中断后 `resume` |
 | `identity/IDENTITY.BIN` | 安装时为这台平板生成的身份 | 记录 |
-| `update-backup/<时间>/` | 每次升级前的 ESP 文件，以及换过的 `boot_a.img` | 升级后出问题时回退 |
+| `update-backup/<时间>/` | 每次升级前的 ESP 文件，以及换过的活动槽 `boot_<slot>.img` | 升级后出问题时回退 |
 
-请保留每次安装和升级的整个 `--work` 目录，以及对应的安装包（恢复时要用其中的 `installer.img`）。这些备份只有分区表和启动分区，不含你的文件。B 槽不是回退方案。
+请保留每次安装和升级的整个 `--work` 目录，以及对应的安装包（恢复时要用其中的 `installer.img`）。这些备份只有分区表和启动分区，不含你的文件。非活动槽不是回退方案。
 
 ### 平板开不了机
 
@@ -637,7 +637,7 @@ python3 tools/install restore-android --serial SERIAL \
 | `--execute applies to update and install --keep-android-linux; …`、`update erases nothing and executes with --execute`、`--keep-android-linux applies to install, …` | 执行参数用错了 | 全新安装、`resume`、`restore-android` 用 `--erase-android`；`update` 和只重装 macOS 用 `--execute` |
 | `--android-gib and --linux-gib apply to install`、`--linux-gib requires a Linux layout` | 容量参数用错了地方 | 只在安装（不含 `update`）时给，`--linux-gib` 只用于含 Linux 的布局 |
 | `--next-boot … is not in layout …` | 这个布局里没有该系统 | 换一个布局里有的系统 |
-| `Only active slot A is supported` | 活动槽是 B | 按[平板](INSTALL.md#平板)里的办法回到 A 槽 |
+| `Unsupported active slot …` | 平板报告的活动槽不是 A 或 B | 不要改槽；记录 `fastboot getvar current-slot` 并提 Issue |
 | `Use bootloader fastboot, not fastbootd` | 平板在 fastbootd | `fastboot -s SERIAL reboot bootloader` |
 | `Unlock the tablet before installation` | Bootloader 没解锁 | 先解锁 |
 | `TimeoutExpired`（停在 `HOST fastboot … getvar`） | 平板不在 fastboot，或序列号写错 | 核对 `fastboot devices` |

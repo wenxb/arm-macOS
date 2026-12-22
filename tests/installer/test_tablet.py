@@ -38,9 +38,10 @@ UEFI = 'rdinit=/init erhai.installer=1 console=tty0'
 # The menu's copy of ABL's arguments (12-20, the tablet): oplusboot ones only, no androidboot.
 MENU_ABL = ('oplusboot.mode=normal oplusboot.prjname=24926 oplusboot.rpmb_enabled=1 oplusboot.secure_type=0 '
             'oplusboot.serialno=FIXTURE oplusboot.verifiedbootstate=orange')
-# boot_a and boot_b on the tablet: sde12 and sde48, GPT attributes as read there (boot_a active, boot_b unbootable).
+# boot_a and boot_b on the tablet: sde12 and sde48, GPT attributes as read there (only the active slot is bootable).
 BOOT_PARTN = {'boot_a': 12, 'boot_b': 48}
-BOOT_FLAGS = {12: '003F000000000000', 48: '0082000000000000'}
+BOOT_ACTIVE = '003F000000000000'
+BOOT_UNBOOTABLE = '0082000000000000'
 VERSION_PROPS = {'com.android.build.boot.os_version': '15.0.0', 'com.android.build.boot.security_patch': '2026-11-01'}
 RECORDING = os.environ.get('ERHAI_PROTOCOL_RECORDING')
 
@@ -53,11 +54,17 @@ class Tablet:
     """A tablet's storage and kernel interfaces as files under ROOT: partitions in dev/, their names in
     sys/class/block, each ESP's files in espfs/<device>, mounted by a symlink at tablet.ESP_MOUNT."""
 
-    def __init__(self, root, table, boot, aux):
+    def __init__(self, root, table, boot, aux, slot='a'):
         self.root = Path(root)
         self.table = table
         self.before = table
         self.events = []
+        self.slot = slot
+        self.boot_parts = main.slot_triplet(slot)
+        self.boot_flags = {
+            12: BOOT_ACTIVE if slot == 'a' else BOOT_UNBOOTABLE,
+            48: BOOT_ACTIVE if slot == 'b' else BOOT_UNBOOTABLE,
+        }
         for path in ('run', 'proc', 'sys/firmware', 'dev/disk/by-partlabel', 'espfs'):
             (self.root / path).mkdir(parents=True, exist_ok=True)
         (self.root / 'proc/cmdline').write_text(ABL + '\n')
@@ -66,7 +73,8 @@ class Tablet:
         (self.root / 'proc/meminfo').write_text('MemTotal:       11706016 kB\n')
         (self.root / 'sys/firmware/fdt').write_bytes(host.FDT_12)
         self.power(80, False)
-        for name, data in [('boot_a', boot), ('init_boot_a', aux[0]), ('vendor_boot_a', aux[1])]:
+        boot_name, init_boot, vendor_boot = self.boot_parts
+        for name, data in [(boot_name, boot), (init_boot, aux[0]), (vendor_boot, aux[1])]:
             (self.root / 'dev/disk/by-partlabel' / name).write_bytes(data)
         self.sysfs()
 
@@ -95,18 +103,20 @@ class Tablet:
             if p.name in ('macos_nvram', MACOS_NAME, 'linux_rootfs', 'linux_data'):
                 with device.open('ab') as stream:
                     stream.truncate(min(p.size, 64 << 20))
-        for name in main.TRIPLET:
+        for name in (*main.slot_triplet('a'), *main.slot_triplet('b')):
+            path = self.root / 'dev/disk/by-partlabel' / name
+            if not path.exists() and name not in ('boot_a', 'boot_b'):
+                continue
             node = block / name
             node.mkdir()
             number = BOOT_PARTN.get(name)
             dev = f'sde{number}' if number else f'disk/by-partlabel/{name}'
             (node / 'uevent').write_text(f'DEVNAME={dev}\n' + (f'PARTN={number}\n' if number else '') + f'PARTNAME={name}\n')
-            (node / 'size').write_text(f'{(self.root / "dev/disk/by-partlabel" / name).stat().st_size // 512}\n')
-            if number and not (self.root / 'dev' / dev).exists():
-                (self.root / 'dev' / dev).symlink_to(f'disk/by-partlabel/{name}')
-        node = block / 'boot_b'
-        node.mkdir()
-        (node / 'uevent').write_text(f'DEVNAME=sde{BOOT_PARTN["boot_b"]}\nPARTN={BOOT_PARTN["boot_b"]}\nPARTNAME=boot_b\n')
+            (node / 'size').write_text(f'{(path.stat().st_size if path.exists() else 0) // 512}\n')
+            if number:
+                device = self.root / 'dev' / dev
+                if not device.exists() and not device.is_symlink():
+                    device.symlink_to(f'disk/by-partlabel/{name}')
 
     def name(self, device):
         number = int(re.fullmatch(r'/dev/sda(\d+)', device)[1])
@@ -148,7 +158,7 @@ class FakeShell(LocalSerial):
                     '\nMOUNTS\nproc /proc proc rw 0 0\n' + mounted)
         if command == 'installer-device boot-info':
             return '\n'.join(f'{n} {len(self.read(n))}\n{host.sha(self.read(n))}  /dev/disk/by-partlabel/{n}'
-                             for n in main.TRIPLET)
+                             for n in self.tablet.boot_parts)
         if command == 'installer-device android-archive':
             raise RuntimeError('mount: mounting /dev/sda16 on /run/linux failed: Invalid argument')
         if command == 'installer-device sensors':
@@ -194,7 +204,7 @@ class FakeShell(LocalSerial):
             t.events.append(('format', t.name(words[-1]), words[words.index('-h') + 1]))
             return ''
         if words[0] == 'sgdisk' and words[1] == '-i' and words[3] == '/dev/sde':
-            return f"Partition GUID code: X\nAttribute flags: {BOOT_FLAGS[int(words[2])]}\n"
+            return f"Partition GUID code: X\nAttribute flags: {t.boot_flags[int(words[2])]}\n"
         if words[0] == 'sgdisk':
             if words[1].startswith('--backup='):
                 self.path(words[1].split('=', 1)[1]).write_bytes(host.captured(t.table).encode())
@@ -241,7 +251,7 @@ class FakeShell(LocalSerial):
 
     def read(self, name):
         name = name.removeprefix('/dev/disk/by-partlabel/')
-        if name in main.TRIPLET:
+        if name in self.tablet.boot_parts:
             return (self.root / 'dev/disk/by-partlabel' / name).read_bytes()
         return self.path(name).read_bytes()
 
@@ -339,8 +349,8 @@ class TabletFlows(unittest.TestCase):
         self.dir = Path(self.temp.name)
         self.log = io.StringIO()
 
-    def tablet(self, table=None, boot=None, name='tablet'):
-        t = Tablet(self.dir / name, table or host.stock_table(), boot or self.android_boot, self.aux)
+    def tablet(self, table=None, boot=None, name='tablet', slot='a'):
+        t = Tablet(self.dir / name, table or host.stock_table(), boot or self.android_boot, self.aux, slot=slot)
         t.assembly = FakeAssembly(self.dir / (name + '-assembly'), self.fx, t)
         return t
 
@@ -472,6 +482,38 @@ class TabletFlows(unittest.TestCase):
                     'mkfs.fat', '-F', '32', '-S', '4096', '-s', '1', '-g', '1/1',
                     '-h', str(esp.first), '-n', 'MACOS_ESP', f'/dev/sda{esp.number}',
                 ])
+
+    def test_install_uses_active_slot_b_without_touching_slot_a(self):
+        t = self.tablet(slot='b')
+        slot_a = {
+            'boot_a': host.sealed_boot(b'slot-a-boot', host.BOOT_BYTES),
+            'init_boot_a': host.sealed_boot(b'slot-a-init', host.AUX_BYTES),
+            'vendor_boot_a': host.sealed_boot(b'slot-a-vendor', host.AUX_BYTES),
+        }
+        for name, data in slot_a.items():
+            (t.root / 'dev/disk/by-partlabel' / name).write_bytes(data)
+        t, app = self.install('android-macos', t)
+        files = self.esp_files(t)
+        for rel in (tablet.BACKUP + '/android/boot_b.img', tablet.BACKUP + '/android/init_boot_b.img',
+                    tablet.BACKUP + '/android/vendor_boot_b.img'):
+            self.assertIn(rel, files)
+        self.assertNotIn(tablet.BACKUP + '/android/boot_a.img', files)
+        self.assertEqual(files[tablet.BACKUP + '/android/boot_b.img'], self.android_boot)
+        record = json.loads(files[tablet.BACKUP + '/backup.json'])
+        self.assertEqual(set(record['android']), {'boot_b', 'init_boot_b', 'vendor_boot_b'})
+        boot = (t.root / 'dev/disk/by-partlabel/boot_b').read_bytes()
+        hooked = HOOK['inspect_hooked_boot'](boot)
+        self.assertIsNotNone(hooked)
+        self.assertEqual(hooked['have_android'], 1)
+        props = HOOK['parse_avb_footer'](boot)['props']
+        for key, value in VERSION_PROPS.items():
+            self.assertEqual(props[key], value)
+        for name, data in slot_a.items():
+            self.assertEqual((t.root / 'dev/disk/by-partlabel' / name).read_bytes(), data)
+        self.assertEqual([e for e in t.events if e[0] == 'flash' and e[1].startswith(('boot_', 'init_boot_', 'vendor_boot_'))],
+                         [('flash', 'boot_b')])
+        self.assertEqual(app.model['name'], 'opd2413')
+        self.assertEqual(t.events[-1], ('reboot',))
 
     def test_region_sets_language_and_time_zone(self):
         t, _ = self.install('android-macos', self.tablet(), events=None)

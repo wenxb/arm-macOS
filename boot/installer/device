@@ -57,7 +57,7 @@ inspect)
     cat /proc/mounts
     ;;
 boot-info)
-    for name in boot_a init_boot_a vendor_boot_a; do
+    for name in boot_a init_boot_a vendor_boot_a boot_b init_boot_b vendor_boot_b; do
         path="/dev/disk/by-partlabel/$name"
         printf '%s ' "$name"; blockdev --getsize64 "$path"
         sha256sum "$path"
@@ -72,7 +72,9 @@ android-archive)
     cd /run/linux/var/lib/erhai/switch/android
     sha256sum -c SHA256SUMS
     for name in boot init_boot vendor_boot; do
-        test "$(stat -c %s "$name.img")" = "$(blockdev --getsize64 /dev/disk/by-partlabel/${name}_a)"
+        size="$(stat -c %s "$name.img")"
+        test "$size" = "$(blockdev --getsize64 /dev/disk/by-partlabel/${name}_a)" ||
+            test "$size" = "$(blockdev --getsize64 /dev/disk/by-partlabel/${name}_b)"
     done
     trap - EXIT
     ;;

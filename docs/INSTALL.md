@@ -19,13 +19,13 @@
 | 型号 | 一加平板 2 Pro，型号 OPD2413。刷了海外版 OxygenOS、项目号变为 24976 的同一台平板也可以。OPPO Pad 4 Pro（OPD2409）和 OnePlus Pad 3（OPD2415）由社区适配，维护者没有实机验证。安装器从分区表认出型号，不用另外选 |
 | 内存与存储 | 12 GB 或 16 GB 内存，256 GB 或 512 GB 存储。8 GB 内存的版本不支持 |
 | Bootloader | 已解锁 |
-| 活动槽 | A。`fastboot getvar current-slot` 显示 `a` |
+| 活动槽 | A 或 B 均可。安装器使用当前活动槽，不需要 `--set-active` |
 | 原厂系统 | 开发和测试用 ColorOS 16 `OPD2413_11.C.34_1340_202607031844`，随仓的原厂固件也取自这个更新包；在 ColorOS 15（`A.25`）上也装成过。不要升级到 ColorOS 17，原因见[不要接收 Android 的系统更新](#不要接收-android-的系统更新) |
 | 电量 | 不低于 30%，或接着充电器。电量低于 30% 又没接充电器时，安装器不开始写盘 |
 
 不需要先装 Ubuntu。解锁 Bootloader 本身会清空平板，请在解锁之前备份；本项目不讲解锁方法。已经升级到 ColorOS 17 的平板，先确认还能进入 bootloader fastboot（见[进入 fastboot](#进入-fastboot)）。
 
-活动槽是 B 时（接收过系统更新的平板常见），不要用 `fastboot --set-active=a` 切换：它不交换 vbmeta 分区的类型，安装器会拒绝，A 槽里也还是旧版 Android。请在 B 槽的原厂系统里，从“设置 → 软件更新 → 本地安装”安装同一版本的完整系统包，系统会写入 A 槽并从 A 槽重启。确认 `current-slot` 为 `a` 后再开始。
+无论当前活动槽是 A 还是 B，都不要用 `fastboot --set-active` 切换槽；安装器会在当前活动槽完成写入，另一槽和 vbmeta 都不动。
 
 ### 电脑、网络和充电器
 
@@ -107,11 +107,11 @@ macOS 一栏是系统盘的大小；另有 1 GiB 的 `macos_esp` 和 8 MiB 的 `
 | `macos_nvram` | 清零 |
 | `macos` | 在分区上直接组装系统盘 |
 | `linux_rootfs`、`linux_data` | 含 Linux 的布局：只建分区，不写内容 |
-| `boot_a` | 最后写入，写完整分区读回核对 |
-| `init_boot_a`、`vendor_boot_a` | 不写。含 Android 的布局要求它们是原厂内容，否则拒绝安装 |
-| 原厂引导程序和固件（xbl、abl、tz、hyp、aop、devcfg、uefi）、Android 系统分区、B 槽、vbmeta、persist 和校准分区、dtbo、recovery、misc | 不写 |
+| 活动槽的 `boot_<slot>`（`boot_a` 或 `boot_b`） | 最后写入，写完整分区读回核对 |
+| 活动槽的 `init_boot_<slot>`、`vendor_boot_<slot>` | 不写。含 Android 的布局要求它们是原厂内容，否则拒绝安装 |
+| 原厂引导程序和固件（xbl、abl、tz、hyp、aop、devcfg、uefi）、Android 系统分区、另一槽、vbmeta、persist 和校准分区、dtbo、recovery、misc | 不写 |
 
-写盘之前，安装器把分区表和 A 槽的 `boot_a`、`init_boot_a`、`vendor_boot_a` 备份到 ESP 的 `EFI/erhai-installer/backup/`，“恢复 Android”用它。以后再安装时保留第一次的备份。
+写盘之前，安装器把分区表和活动槽的 `boot_<slot>`、`init_boot_<slot>`、`vendor_boot_<slot>` 备份到 ESP 的 `EFI/erhai-installer/backup/`，“恢复 Android”用它。以后再安装时保留第一次的备份。
 
 ### 中途断电或复位
 
@@ -230,7 +230,7 @@ sudo boot-switch next linux
 - 去哪里提 Issue，ESP 已经建好时还写明日志文件 `EFI/erhai-installer/install.log`；
 - “重试”回到确认屏，再按住开始就从停下的地方接着做（需要联网而网络断了时回到 Wi‑Fi 屏）；“关机”关掉平板。
 
-网络和电量这类原因，处理后点“重试”即可。“检查设备”一步报 `Only active slot A is supported`、`Unlock the tablet before installation` 时，按[平板](#平板)的要求处理；报分区表认不出来时，什么都没写，不要自己改分区表，提 Issue。
+网络和电量这类原因，处理后点“重试”即可。“检查设备”一步报 `Unlock the tablet before installation` 时，按[平板](#平板)的要求处理；报分区表认不出来时，什么都没写，不要自己改分区表，提 Issue。
 
 ### 提 Issue
 

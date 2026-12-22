@@ -19,13 +19,13 @@ Developers who want to build a bundle on a computer and install from there, see 
 | Model | OnePlus Pad 2 Pro, model OPD2413. The same tablet flashed with the global OxygenOS, whose project ID becomes 24976, also works. The OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are community ports, not verified by the maintainer on a device. The installer recognises the model from the partition table; there is nothing to choose |
 | Memory and storage | 12 GB or 16 GB of RAM, 256 GB or 512 GB of storage. The 8 GB RAM version is not supported |
 | Bootloader | Unlocked |
-| Active slot | A: `fastboot getvar current-slot` shows `a` |
+| Active slot | Either A or B. The installer uses the active slot; no `--set-active` is needed |
 | Stock system | Development and testing use ColorOS 16 `OPD2413_11.C.34_1340_202607031844`, the update package the bundled stock firmware comes from; installation on ColorOS 15 (`A.25`) has also worked. Do not move to ColorOS 17, for the reason in [Do not take Android system updates](#do-not-take-android-system-updates) |
 | Battery | At least 30%, or a charger connected. Below 30% without a charger the installer does not start writing |
 
 Ubuntu does not need to be installed first. Unlocking the bootloader itself erases the tablet, so back up before unlocking; this project does not describe how to unlock. On a tablet already updated to ColorOS 17, first make sure it can still enter bootloader fastboot (see [Entering fastboot](#entering-fastboot)).
 
-If slot B is active (common on a tablet that has taken a system update), do not switch with `fastboot --set-active=a`: it does not swap the vbmeta partitions' types, so the installer refuses, and slot A still holds the older Android. Instead, in the stock system on slot B, install the full package of the same version from Settings → Software update → Local install; the system writes it to slot A and restarts from slot A. Start once `current-slot` reads `a`.
+Whichever slot is active (A or B), do not switch slots with `fastboot --set-active`; the installer writes the active slot and leaves the other slot and both vbmeta partitions untouched.
 
 ### Computer, network and charger
 
@@ -107,11 +107,11 @@ The macOS column is the size of the system disk; there is also a 1 GiB `macos_es
 | `macos_nvram` | Zeroed |
 | `macos` | The system disk is assembled directly on the partition |
 | `linux_rootfs`, `linux_data` | Layouts with Linux: created, nothing written into them |
-| `boot_a` | Written last, then the whole partition is read back and compared |
-| `init_boot_a`, `vendor_boot_a` | Not written. Layouts with Android require them to be stock, or the installation is refused |
-| Stock bootloaders and firmware (xbl, abl, tz, hyp, aop, devcfg, uefi), Android system partitions, slot B, vbmeta, persist and calibration partitions, dtbo, recovery, misc | Not written |
+| Active slot's `boot_<slot>` (`boot_a` or `boot_b`) | Written last, then the whole partition is read back and compared |
+| Active slot's `init_boot_<slot>`, `vendor_boot_<slot>` | Not written. Layouts with Android require them to be stock, or the installation is refused |
+| Stock bootloaders and firmware (xbl, abl, tz, hyp, aop, devcfg, uefi), Android system partitions, the other slot, vbmeta, persist and calibration partitions, dtbo, recovery, misc | Not written |
 
-Before writing, the installer backs up the partition table and slot A's `boot_a`, `init_boot_a` and `vendor_boot_a` to `EFI/erhai-installer/backup/` on the ESP; "Restore Android" uses it. Later installations keep the first backup.
+Before writing, the installer backs up the partition table and the active slot's `boot_<slot>`, `init_boot_<slot>` and `vendor_boot_<slot>` to `EFI/erhai-installer/backup/` on the ESP; "Restore Android" uses it. Later installations keep the first backup.
 
 ### Power loss or reset midway
 
@@ -230,7 +230,7 @@ The installer stops at an error and shows "Installation did not finish":
 - where to open an issue and, once the ESP exists, the log file `EFI/erhai-installer/install.log`;
 - "Try again" returns to the confirmation, and holding to start again carries on from where it stopped (to the Wi‑Fi screen when the network is needed and gone); "Power off" turns the tablet off.
 
-For network and battery reasons, fix the cause and tap "Try again". When the "Check the tablet" step reports `Only active slot A is supported` or `Unlock the tablet before installation`, meet the [tablet](#tablet) requirements; when it does not recognise the partition table, nothing has been written: do not change the partition table yourself, open an issue.
+For network and battery reasons, fix the cause and tap "Try again". When the "Check the tablet" step reports `Unlock the tablet before installation`, meet the [tablet](#tablet) requirements; when it does not recognise the partition table, nothing has been written: do not change the partition table yourself, open an issue.
 
 ### Opening an issue
 

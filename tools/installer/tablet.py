@@ -121,12 +121,13 @@ class TabletInstaller(main.Installer):
             next_boot=None, reinstall_system=False, keep_android_linux=mode == 'reinstall-macos',
             android_gib=None, linux_gib=None)
         super().__init__(args, fastboot, shell, board_toml=board_toml, gop_toml=gop_toml)
+        self.set_slot(fastboot.variable('current-slot'))
         self.work.mkdir(parents=True, exist_ok=True)
 
     # The local backend in place of the host's link and bundle.
 
     def connect(self, timeout=None):
-        need(self.fb.variable('current-slot') == 'a', 'Only active slot A is supported')
+        self.set_slot(self.fb.variable('current-slot'))
         need(self.fb.variable('unlocked') == 'yes', 'Unlock the tablet before installation')
         # This kernel's own arguments and ABL's identity arguments, which a boot menu start has only in a copy.
         words = self.path('/proc/cmdline').read_text().strip() + ' ' + self.path(ABL_CMDLINE).read_text().strip()
@@ -212,18 +213,18 @@ class TabletInstaller(main.Installer):
                 found['scan'] = (root / 'EFI/DARWIN/scan/disk.json').is_file()
                 if 'backup' in found:
                     android = root / BACKUP / 'android'
-                    found['android'] = all((android / (name + '.img')).is_file() for name in main.TRIPLET)
+                    found['android'] = all((android / (name + '.img')).is_file() for name in self.triplet)
                 return found
         except RuntimeError:
             return {}
 
     def installed_layout(self):
-        """The layout installed now, from the GPT and boot_a, or None when macOS is not installed."""
+        """The layout installed now, from the GPT and the active boot slot, or None when macOS is not installed."""
         if self.existing not in ('macos', 'linux-macos'):
             return None
-        boot = self.work / 'live-boot_a.img'
+        boot = self.work / ('live-' + self.boot_part + '.img')
         if not boot.is_file():
-            self.channel.download('/dev/disk/by-partlabel/boot_a', boot)
+            self.channel.download('/dev/disk/by-partlabel/' + self.boot_part, boot)
         hooked = runpy.run_path(str(main.HOOK_TOOL))['inspect_hooked_boot'](boot.read_bytes())
         android = bool(hooked and hooked['have_android'])
         return ('android-' if android else '') + ('linux-' if self.existing == 'linux-macos' else '') + 'macos'
@@ -300,7 +301,7 @@ class TabletInstaller(main.Installer):
             need((root / BACKUP / 'backup.json').is_file(), 'The ESP holds no backup of the original Android')
             shutil.copytree(root / BACKUP, target)
         record = json.loads((target / 'backup.json').read_text())
-        for name in main.TRIPLET:
+        for name in self.triplet:
             # A stock tablet's current triplet is its original one, kept once.
             current = target / 'current' / (name + '.img')
             if not current.is_file() and record['current'].get(name) == record['android'].get(name):
@@ -332,15 +333,15 @@ class TabletInstaller(main.Installer):
         return None
 
     def prepare_backup(self, esp):
-        """The host's backup, from the ESP's when an earlier installation left one, or from boot_a while it is not
-        hooked: nothing writes boot_a before the end, so an unhooked one is still the one the tablet came with."""
+        """The host's backup, from the ESP's when an earlier installation left one, or from the active boot slot while it is not
+        hooked: nothing writes that slot before the end, so an unhooked one is still the one the tablet came with."""
         if esp.get('android'):
             target, _ = self.load_backup()
             self.args.android_backup = target / 'android'
         elif self.existing != 'stock':
-            raw = self.work / 'unhooked/boot_a.img'
+            raw = self.work / 'unhooked' / (self.boot_part + '.img')
             raw.parent.mkdir(exist_ok=True)
-            for name in main.TRIPLET:
+            for name in self.triplet:
                 self.channel.download('/dev/disk/by-partlabel/' + name, raw.with_name(name + '.img'))
             if runpy.run_path(str(main.HOOK_TOOL))['inspect_hooked_boot'](raw.read_bytes()) is None:
                 self.check_original_boot(raw.read_bytes())
@@ -368,6 +369,7 @@ class TabletInstaller(main.Installer):
         table = Table(saved['sectors'], saved['last'], saved['guid'], [Partition(**p) for p in saved['parts']])
         need(table == self.table, 'The GPT differs from the one the stopped installation planned; restore Android or '
                                   'install anew')
+        need(state.get('slot', 'a') == self.slot, 'Active slot changed since the installation started')
         self.args.layout = state['layout']
         self.region = state.get('region', self.region)
         return state
@@ -404,9 +406,9 @@ class TabletInstaller(main.Installer):
             record = json.loads((backup_dir / 'backup.json').read_text())
             if 'android' in LAYOUT_SYSTEMS[self.args.layout] and record['android_source']:
                 self.check_aux_boot(record['current'], record)
-            self.state = dict(mode=self.mode, serial=self.args.serial, layout=self.args.layout, region=self.region,
-                              table=asdict(new), completed=[], esp=False, keep_android_linux=keep,
-                              debug_channel=bool(esp.get('debug')))
+            self.state = dict(mode=self.mode, serial=self.args.serial, slot=self.slot, layout=self.args.layout,
+                              region=self.region, table=asdict(new), completed=[], esp=False,
+                              keep_android_linux=keep, debug_channel=bool(esp.get('debug')))
         actions = [('partition', 'table', 'gpt')] if cmd else []
         actions.append(('partition', 'format', 'macos_esp'))
         if not keep:
@@ -416,7 +418,7 @@ class TabletInstaller(main.Installer):
                 actions += [('partition', 'erase', 'linux_rootfs'), ('partition', 'erase', 'linux_data')]
         actions += [('partition', 'flash', 'macos_nvram'), ('download', 'assemble', MACOS_NAME),
                     ('boot', 'files', 'macos_esp')]
-        actions.append(('boot', 'boot', 'boot_a'))
+        actions.append(('boot', 'boot', self.boot_part))
         original = self.table
         handlers = dict(
             table=lambda name: self.write_table(original, new, cmd),
@@ -501,22 +503,23 @@ class TabletInstaller(main.Installer):
                 self.outputs[role] = local
 
     def write_boot(self, keep):
-        """boot_a, last: the hooked image sealed with the boot version of the boot_a ABL accepts now."""
+        """Active boot slot, last: the hooked image sealed with the boot version that slot's ABL accepts now."""
         self.boot_inputs()
-        live = self.work / 'boot_a.img'
+        live = self.work / (self.boot_part + '.img')
         live.unlink(missing_ok=True)
-        self.channel.download('/dev/disk/by-partlabel/boot_a', live)
+        self.channel.download('/dev/disk/by-partlabel/' + self.boot_part, live)
         if keep and self.keeps_boot(live):
-            print('boot_a already carries this release\'s Stage 0 and UEFI; not written', flush=True)
+            print(f'{self.boot_part} already carries this release\'s Stage 0 and UEFI; not written', flush=True)
             return
-        backup = self.work / 'backup/android/boot_a.img'
-        if not backup.is_file() and (self.work / 'esp-backup/android/boot_a.img').is_file():
-            backup = self.work / 'esp-backup/android/boot_a.img'
+        backup = self.work / 'backup/android' / (self.boot_part + '.img')
+        if not backup.is_file() and (self.work / 'esp-backup/android' / (self.boot_part + '.img')).is_file():
+            backup = self.work / 'esp-backup/android' / (self.boot_part + '.img')
         if not backup.is_file() and self.has_esp():
             with self.esp() as root:
-                if (root / BACKUP / 'android/boot_a.img').is_file():
+                saved = root / BACKUP / 'android' / (self.boot_part + '.img')
+                if saved.is_file():
                     backup.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(root / BACKUP / 'android/boot_a.img', backup)
+                    shutil.copyfile(saved, backup)
         android = 'android' in LAYOUT_SYSTEMS[self.args.layout]
         hook = runpy.run_path(str(main.HOOK_TOOL))
         target = self.work / 'boot-target.img'
@@ -526,15 +529,15 @@ class TabletInstaller(main.Installer):
             board_path=self.board_toml, gop_path=self.gop_toml, avbtool_path=main.AVBTOOL)
         sealed = hook['seal_boot_version'](target, live, main.AVBTOOL, self.work / 'boot-sealed.img')
         need(Path(sealed).stat().st_size == live.stat().st_size,
-             f'Hooked boot_a image ({Path(sealed).stat().st_size} B) differs from boot_a ({live.stat().st_size} B)')
-        self.fb.flash('boot_a', sealed)
+             f'Hooked {self.boot_part} image ({Path(sealed).stat().st_size} B) differs from {self.boot_part} ({live.stat().st_size} B)')
+        self.fb.flash(self.boot_part, sealed)
         if self.args.next_boot:
             self.channel.run('installer-device set-next-boot ' + self.args.next_boot)
 
     def finish(self):
         with self.esp(write=True) as root:
             (root / STATE).unlink(missing_ok=True)
-        print('Installation written; boot_a written last and read back.', flush=True)
+        print(f'Installation written; {self.boot_part} written last and read back.', flush=True)
         self.fb.run('reboot')
 
     def update(self):
@@ -581,16 +584,16 @@ class TabletInstaller(main.Installer):
         return Same()
 
     def update_boot(self, boot_target, backup, backed_up, replace, has_toml, esp_device, expected_boot):
-        """boot_a re-hooked for this release, sealed with the boot version of the boot_a it replaces; on a failed write,
-        boot_a and the ESP files as they were."""
+        """Active boot slot re-hooked for this release, sealed with the boot version of the image it replaces; on a failed write,
+        that slot and the ESP files as they were."""
         sealed = runpy.run_path(str(main.HOOK_TOOL))['seal_boot_version'](
-            boot_target, backup / 'boot_a.img', main.AVBTOOL, self.work / 'boot-sealed.img')
+            boot_target, backup / (self.boot_part + '.img'), main.AVBTOOL, self.work / 'boot-sealed.img')
         try:
-            self.fb.flash('boot_a', sealed)
+            self.fb.flash(self.boot_part, sealed)
         except ValueError:
             if backed_up:
                 self.install_files(backed_up, esp_device)
-            self.fb.flash('boot_a', backup / 'boot_a.img')
+            self.fb.flash(self.boot_part, backup / (self.boot_part + '.img'))
             raise
 
     def restore_android(self):
@@ -607,12 +610,12 @@ class TabletInstaller(main.Installer):
         validate(original)
         need(original.parts[:14] == self.table.parts[:14], 'Protected partitions differ from backup')
         need(record.get('android_source'), 'The backup holds no original Android boot')
-        for name in main.TRIPLET:
+        for name in self.triplet:
             path = backup / 'android' / (name + '.img')
             need(path.stat().st_size == record['android'][name]['bytes'] and
                  main.digest(path) == record['android'][name]['sha256'], 'Original Android triplet backup differs')
         self.events.step('boot')
-        for name in ('init_boot_a', 'vendor_boot_a', 'boot_a'):
+        for name in (self.init_boot_part, self.vendor_boot_part, self.boot_part):
             self.fb.flash(name, backup / 'android' / (name + '.img'))
         self.events.step('partition')
         shutil.copyfile(backup / 'gpt.bin', self.path('/run/restore-gpt.bin'))

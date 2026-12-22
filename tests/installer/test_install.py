@@ -272,21 +272,23 @@ def esp_stat(path):
 
 
 class FakeSerial:
-    def __init__(self, table, android_boot, version=None, fail_backup=False):
+    def __init__(self, table, android_boot, version=None, fail_backup=False, slot='a'):
         self.table = table
         self.before = table
         self.commands = []
         self.files = {}
         self.version = version
         self.fail_backup = fail_backup
+        boot, init_boot, vendor_boot = main.slot_triplet(slot)
+        self.slot = slot
         self.live = {
-            'boot_a': android_boot,
-            'init_boot_a': sealed_boot(b'init_boot_a', AUX_BYTES),
-            'vendor_boot_a': sealed_boot(b'vendor_boot_a', AUX_BYTES),
+            boot: android_boot,
+            init_boot: sealed_boot(f'init_boot_{slot}'.encode(), AUX_BYTES),
+            vendor_boot: sealed_boot(f'vendor_boot_{slot}'.encode(), AUX_BYTES),
         }
-        for n in main.TRIPLET:
+        for n in (boot, init_boot, vendor_boot):
             self.files['/dev/disk/by-partlabel/' + n] = self.live[n]
-            self.files['/run/linux/var/lib/erhai/switch/android/' + n.removesuffix('_a') + '.img'] = self.live[n]
+            self.files['/run/linux/var/lib/erhai/switch/android/' + n.removesuffix('_' + slot) + '.img'] = self.live[n]
         self.files['/run/esp/EFI/DARWIN/BOOT.BIN'] = b'old payload'
         self.files['/run/esp/EFI/DARWIN/VERSION'] = json.dumps(version).encode()
         self.files['/run/esp/EFI/UniXNU/UniXNU.efi'] = b'old unixnu efi'
@@ -436,8 +438,9 @@ class FakeSystem:
 
 
 class FakeFastboot:
-    def __init__(self, serial):
+    def __init__(self, serial, slot='a'):
         self.channel = serial
+        self.slot = slot
         self.base = ['fake-fastboot', '-s', SERIAL]
         self.commands = []
         self.trial_boots = 0
@@ -447,15 +450,16 @@ class FakeFastboot:
         print('HOST ' + shlex.join([*self.base, *map(str, args)]))
         if args[:1] == ('getvar',):
             name = args[1]
-            value = {'current-slot': 'a', 'unlocked': 'yes', 'is-userspace': 'no'}.get(name)
-            if name == 'partition-size:boot_a':
-                value = hex(len(self.channel.live['boot_a']))
+            value = {'current-slot': self.slot, 'unlocked': 'yes', 'is-userspace': 'no'}.get(name)
+            if name.startswith('partition-size:') and name.split(':', 1)[1] in self.channel.live:
+                value = hex(len(self.channel.live[name.split(':', 1)[1]]))
             elif name.startswith('partition-size:'):
                 value = hex(self.channel.table.part(name.split(':', 1)[1]).size)
             return f'(bootloader) {name}: {value}\nOKAY'
         if args[:1] == ('boot',):
-            if abl_target(self.channel.live['boot_a']) == 'fastboot':
-                # This bootloader refuses `fastboot boot` while boot_a lacks an AVB footer.
+            boot_part = 'boot_' + self.slot
+            if abl_target(self.channel.live[boot_part]) == 'fastboot':
+                # This bootloader refuses `fastboot boot` while the active boot slot lacks an AVB footer.
                 raise subprocess.CalledProcessError(1, args, "FAILED (remote: 'Failed to load/authenticate boot image: Load Error')")
             booted = Path(args[1]).read_bytes()
             if main.STAGE0_META_MAGIC in booted:
@@ -486,8 +490,8 @@ class FakeFastboot:
                     self.channel.guard = None
                 elif mode == 'short_guard':
                     self.channel.guard = bytes(4)
-        if args == ('erase', 'boot_a'):
-            self.channel.live['boot_a'] = bytes(4096)
+        if args[:1] == ('erase',) and args[1] in self.channel.live:
+            self.channel.live[args[1]] = bytes(4096)
         if 'flash' in args and args[-2] in self.channel.live:
             self.channel.live[args[-2]] = Path(args[-1]).read_bytes()
         if 'flash' in args and args[-2] == 'macos_esp':
@@ -794,7 +798,8 @@ class Acceptance(unittest.TestCase):
         (bundle / 'install.json').write_text(json.dumps(manifest))
         return bundle
 
-    def app(self, action='install', apply=False, layout='macos', table=None, fail=False, bundle=None, next_boot=None):
+    def app(self, action='install', apply=False, layout='macos', table=None, fail=False, bundle=None, next_boot=None,
+            slot='a'):
         if bundle is None and layout != 'macos' and action in ('install', 'resume', 'update'):
             bundle_dir = self.root / f'bundle-{layout}'
             if not bundle_dir.exists():
@@ -818,8 +823,8 @@ class Acceptance(unittest.TestCase):
         )
         if action == 'update' and table is None:
             table = installed_table(layout)
-        serial = FakeSerial(table or original_table(), boot_img, version=version, fail_backup=fail)
-        fb = FakeFastboot(serial)
+        serial = FakeSerial(table or original_table(), boot_img, version=version, fail_backup=fail, slot=slot)
+        fb = FakeFastboot(serial, slot=slot)
         app = main.Installer(args, fb, serial, board_toml=self.board_toml, gop_toml=self.gop_toml)
         app.reconnect = app.connect
         app.wait_after_trial_boot = app.wait_ram_session
@@ -1203,6 +1208,38 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual(esp_toml, app.file('unixnu_toml').read_text(encoding='utf-8'))
                 if 'linux' in LAYOUT_SYSTEMS[layout]:
                     self.assertIn('NEXT Stage tools/boot-switch/linux/install', self.log.getvalue())
+
+    def test_install_uses_active_slot_b_without_touching_slot_a(self):
+        app = self.app(apply=True, layout='android-macos', table=stock_table(), slot='b')
+        slot_a = {
+            'boot_a': sealed_boot(b'slot-a-boot', BOOT_BYTES),
+            'init_boot_a': sealed_boot(b'slot-a-init', AUX_BYTES),
+            'vendor_boot_a': sealed_boot(b'slot-a-vendor', AUX_BYTES),
+        }
+        app.channel.live.update(slot_a)
+        app.args.work = app.work = self.root / 'full-slot-b'
+        self.run_app(app)
+        self.assertEqual(app.state['slot'], 'b')
+        self.assertIn('verify-boot:boot_b', app.state['completed'])
+        self.assertIn('flash-boot:boot_b', app.state['completed'])
+        self.assertTrue((app.work / 'backup/current/boot_b.img').is_file())
+        self.assertFalse((app.work / 'backup/current/boot_a.img').exists())
+        self.assertTrue((app.work / 'backup/android/boot_b.img').is_file())
+        self.assertFalse((app.work / 'backup/android/boot_a.img').exists())
+        backup = json.loads((app.work / 'backup/backup.json').read_text())
+        self.assertEqual(set(backup['current']), {'boot_b', 'init_boot_b', 'vendor_boot_b'})
+        self.assertEqual(set(backup['android']), {'boot_b', 'init_boot_b', 'vendor_boot_b'})
+        targets = [c[-2] for c in app.fb.commands if 'flash' in c]
+        self.assertEqual(targets, ['boot_b', 'macos_esp', 'macos_nvram', MACOS_NAME, MACOS_NAME, 'boot_b'])
+        self.assertEqual(app.fb.trial_boots, 1)
+        self.assertEqual(app.channel.live['boot_a'], slot_a['boot_a'])
+        self.assertEqual(app.channel.live['init_boot_a'], slot_a['init_boot_a'])
+        self.assertEqual(app.channel.live['vendor_boot_a'], slot_a['vendor_boot_a'])
+        written_boot = app.channel.live['boot_b']
+        self.assertEqual(len(written_boot), BOOT_BYTES)
+        self.assertIsNotNone(HOOK['parse_avb_footer'](written_boot))
+        self.assertIn(main.STAGE0_META_MAGIC, written_boot)
+        self.assertIn('boot_b verified by temporary boot', self.log.getvalue())
 
     def test_android_layout_refuses_modified_init_or_vendor_boot(self):
         for layout in ('android-macos', 'android-linux-macos'):
