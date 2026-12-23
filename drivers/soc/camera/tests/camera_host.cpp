@@ -1116,6 +1116,7 @@ struct TestOps {
     b.at[high ? Board::tRearReset : Board::tRearResetLow]=b.now;
     return ok;
   }
+  bool rearVana(bool) { return true; }   // camera_vana_wide_ldo on PM8550VE@8 GPIO7 (OnePlus main)
 
   explicit TestOps(Board &board) : b(board) {}
   Board &b;

@@ -450,17 +450,8 @@ class Session {
     u_.mclkWords[2] = ops.rd(rcg + kRcgN);
     u_.mclkWords[3] = ops.rd(rcg + kRcgD);
     u_.mclkRcg = true;
-    if (!rear_) {   // OnePlus front IMX615: MCLK4 = XO / 1 = 19.2 MHz (OnePlus live DT clock-rates 0x124f800)
-      if (!rcgSet(rcg, 0u, false, 0, 0, 0, "MCLK RCG CFG: XO / 1 (19.2 MHz)")) return fail(step, Failure::rcg);
-      r_.mclkHz = 19200000;
-    } else {
-      if (!pllOn()) return fail(step, Failure::pll);
-      // 24 MHz = 960 MHz / 10 x 1/4: source 3, half divider 19, dual-edge M/N with M 1, N 4 (N reg ~(N - M), D reg ~clamp(N, M, 2 (N - M))).
-      const uint32_t m = 1, nn = 4, mask = 0xff, nReg = ~(nn - m) & mask, dReg = ~nn & mask;
-      if (!rcgSet(rcg, 19u | 3u << 8 | 2u << 12, true, m, nReg, dReg, "MCLK RCG CFG: PLL0 / 10, M/N 1/4 (24 MHz)"))
-        return fail(step, Failure::rcg);
-      r_.mclkHz = 24000000;
-    }
+    if (!rcgSet(rcg, 0u, false, 0, 0, 0, "MCLK RCG CFG: XO / 1 (19.2 MHz)")) return fail(step, Failure::rcg);
+    r_.mclkHz = 19200000;
     u_.mclkBranch = true;
     if (!branchOn(kMclkCc + mclkBranch(n), "MCLK branch on")) {
       mclkReport(n, "its branch did not run");
@@ -714,6 +705,7 @@ class Session {
     Session *session;
     bool vote(erhaicamera::Rail rail, bool on) {
       auto &s = *session;
+      if (rail == erhaicamera::Rail::avdd && s.rear_) return s.ops.rearVana(on);
       unsigned i = 0;
       switch (rail) {
       case erhaicamera::Rail::dovdd: i=s.rear_ ? kRailRearVddio : kRailFrontVddio; break;

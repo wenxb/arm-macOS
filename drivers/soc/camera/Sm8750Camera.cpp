@@ -520,9 +520,9 @@ class Ops {
     bool held;
     explicit SmmuGuard(Ops &) : guard(kTag), held(guard.held) {}
   };
-  bool rearReset(bool high) {
+  bool pmicGpio(uint16_t ppid, bool high) {
     if (!mapSpmi()) return false;
-    auto a = sm8750spmi::spmiFindApid(gIo, gArbiter, ERHAI_CAMERA_REAR_RESET_PPID);
+    auto a = sm8750spmi::spmiFindApid(gIo, gArbiter, ppid);
     if (a.apid < 0 || a.owner != 0) return false;
     Region channel = {};
     if (!mapRegion(channel, 0x0c500000ull + uint64_t(a.apid)*0x1000, 0x20)) return false;
@@ -536,6 +536,8 @@ class Ops {
     unmapRegion(channel);
     return ok;
   }
+  bool rearReset(bool high) { return pmicGpio(ERHAI_CAMERA_REAR_RESET_PPID, high); }
+  bool rearVana(bool high) { return pmicGpio(0x88e, high); }   // PM8550VE@8 GPIO7, camera_vana_wide_ldo enable (active high)
   static bool managedPage(uint64_t pa) { return pmap_valid_address(pa) != 0; }
   uint32_t rd(uint64_t pa) { return load(pa); }
   void wr(uint64_t pa, uint32_t v, const char *what)

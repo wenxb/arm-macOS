@@ -12,6 +12,7 @@ static constexpr CameraTableMode kCameraTableModes[] = {
  {"sc820cs","1632x1224",1632,1224,1760,2500,2500,4},
  {"sc820cs","3264x2448",3264,2448,1760,2500,2500,4},
  {"imx615","3280x2464",3280,2464,3768,7642,7642,4},
+ {"lyt808","4096x3072",4096,3072,11344,6417,6417,4},
 };
 struct CsiphyLaneReg {
   uint16_t offset;
@@ -125,3 +126,4 @@ static const CsiphyLaneReg kCsiphyLaneRegs[103] = {
   {0x0e08, 0x19, 2, 0},
   {0x0e10, 0x52, 0, 0},
 };
+struct CsiphyCphyReg { uint16_t addr; uint8_t value; uint8_t delay = 0; };

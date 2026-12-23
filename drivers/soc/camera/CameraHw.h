@@ -248,10 +248,11 @@ struct SensorFacts {
   uint32_t mclkHz;               // what the sensor's driver programs
   unsigned csiphy, lanes;
   uint32_t linkHz;
+  bool cphy;
 };
 constexpr SensorFacts kSensors[2] = {
- {"rear", "SC1300CS", ERHAI_CAMERA_REAR_ADDRESS, 0x3107, 0xc658, 1, 0, ERHAI_CAMERA_REAR_MCLK, 24000000u, ERHAI_CAMERA_REAR_PHY, ERHAI_CAMERA_LANES, ERHAI_CAMERA_REAR_LINK_HZ},
- {"front", "IMX615", ERHAI_CAMERA_FRONT_ADDRESS, 0x0016, 0x0615, 1, 0, ERHAI_CAMERA_FRONT_MCLK, ERHAI_CAMERA_MCLK_HZ, ERHAI_CAMERA_FRONT_PHY, ERHAI_CAMERA_LANES, ERHAI_CAMERA_FRONT_LINK_HZ},
+ {"rear", "LYT808", ERHAI_CAMERA_REAR_ADDRESS, 0x0016, 0x9186, 1, 0, ERHAI_CAMERA_REAR_MCLK, 19200000u, ERHAI_CAMERA_REAR_PHY, 3, 731200000u, true},
+ {"front", "IMX615", ERHAI_CAMERA_FRONT_ADDRESS, 0x0016, 0x0615, 1, 0, ERHAI_CAMERA_FRONT_MCLK, ERHAI_CAMERA_MCLK_HZ, ERHAI_CAMERA_FRONT_PHY, ERHAI_CAMERA_LANES, ERHAI_CAMERA_FRONT_LINK_HZ, false},
 };
 constexpr erhaicamera::BoardSensor kSensorBoards[] = {
  {ERHAI_CAMERA_REAR_ADDRESS,ERHAI_CAMERA_REAR_MCLK,ERHAI_CAMERA_MCLK_HZ,ERHAI_CAMERA_REAR_PHY,ERHAI_CAMERA_REAR_LINK_HZ,ERHAI_CAMERA_LANES,ERHAI_CAMERA_REAR_SDA,ERHAI_CAMERA_REAR_SCL,0,ERHAI_CAMERA_REAR_RESET_PPID},
@@ -383,6 +384,8 @@ constexpr uint32_t kMipiRaw10 = 0x2b, kDecodePayloadOnly = 0xf;
 constexpr uint32_t kRdiCfg0Base = 1u << 5 | 1u << 6 | 1u << 8 | kDecodePayloadOnly << 12 | kMipiRaw10 << 16;   // VC 0, DT_ID 0
 constexpr uint32_t kRdiCfg0Enable = 1u << 31, kRdiCfg1Mipi = 1u << 15;
 inline uint32_t csidRxCfg0(unsigned lanes, unsigned phy) { return (lanes - 1) | 0x3210u << 4 | (phy + 1) << 20; }
+// SM8650/8750 C-PHY: 3 trios (lanes 0..2), lane map 0x210, PHY_TYPE_SEL bit 24.
+inline uint32_t csidRxCfg0Cphy(unsigned phy) { return 2u | 0x210u << 4 | (phy + 1) << 20 | 1u << 24; }
 
 // --- TFE-lite (VFE4; the lite bus at +0x200 on the 980 generation): CGC override +0x208 (0x7ffffff: no clock gating at the bus
 // input), the test bus +0x328, write master n at +0x700 + 0x100 n: CFG +0 (bit 0 enable, bit 16 frame-based mode), IMAGE_ADDR +4

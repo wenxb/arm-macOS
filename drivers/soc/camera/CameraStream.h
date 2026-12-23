@@ -7,6 +7,7 @@
 #include "CameraPower.h"
 #include "CameraSmmu.h"
 #include "CameraTables.h"   // generated from data/camera (tooling/camera/sensor-tables.py header)
+#include "CameraCphySm8750.h"
 
 namespace sm8750camera {
 
@@ -505,7 +506,7 @@ class Stream {
       r_.cleanOff = true;
       return r_;
     }
-    mode_ = tableMode(rear_ ? "sc1300cs" : "imx615", r_.width, r_.height);
+    mode_ = tableMode(rear_ ? "lyt808" : "imx615", r_.width, r_.height);
     if (!mode_) {
       fail(kStepL3Sensor2, StreamFailure::table, "the mode's parameters are missing");
       r_.cleanOff = true;
@@ -865,8 +866,9 @@ class Stream {
     if (stopHere(kStepL3Wm)) return false;
 
     u_.csid = true;
-    ops.step(kStepL3Csid, "CSID-lite0: RX (4 lanes, the PHY, lane map 3210), RDI0 RAW10 payload-only MIPI-packed, masks, AUP/RUP x2, start");
-    put(c + kCsidRxCfg0, csidRxCfg0(f_->lanes, f_->csiphy), "CSID RX_CFG0: lanes - 1, lane map, PHY + 1");
+    ops.step(kStepL3Csid, "CSID-lite0: RX (lanes, the PHY, lane map), RDI0 RAW10 payload-only MIPI-packed, masks, AUP/RUP x2, start");
+    put(c + kCsidRxCfg0, f_->cphy ? csidRxCfg0Cphy(f_->csiphy) : csidRxCfg0(f_->lanes, f_->csiphy),
+        "CSID RX_CFG0: lanes - 1, lane map, PHY + 1");
     put(c + kCsidRxCfg1, 1, "CSID RX_CFG1: ECC correction");
     put(c + kCsidRdiCfg0, kRdiCfg0Base, "CSID RDI0 CFG0: RAW10 (0x2b), payload only, VC 0, timestamps");
     if (opt.liveDiagnostics)
@@ -902,24 +904,51 @@ class Stream {
     r_.phyVersion = (ops.rd(status(12)) & 0xffu) | (ops.rd(status(13)) & 0xffu) << 8 | (ops.rd(status(14)) & 0xffu) << 16 |
                     (ops.rd(status(15)) & 0xffu) << 24;
     r_.settle = csiphySettle(f_->linkHz, kL3Rcgs[kL3RcgTimer].hz);
-    put(ctrl(5), csiphyLaneMask(f_->lanes), "CSIPHY CTRL5: clock enable, data lanes 0-3");
-    put(ctrl(6), kCsiphyPwrdnB, "CSIPHY CTRL6: COMMON_PWRDN_B");
-    put(ctrl(7), kCsiphyCtrl7, "CSIPHY CTRL7: 2");
-    put(ctrl(0), 0, "CSIPHY CTRL0: 0");
     const uint64_t phy = csiphyBase(f_->csiphy);
-    for (const CsiphyLaneReg &e : kCsiphyLaneRegs) {
-      if (e.kind == 4 || e.kind == 7) {   // dnp, skew calibration: not written (as the driver)
-        ++r_.phySkipped;
-        continue;
+    if (f_->cphy) {
+      // SM8750 CSIPHY 2.3.0: stock camera-kernel common + 3ph + datarate tables for
+      // the 731.2 MHz C-PHY link (1.5 Gsps trio table), then release reset.
+      put(ctrl(5), 0x2au, "CSIPHY CTRL5: C-PHY trio lanes 0..2");
+      put(ctrl(33), 0u, "CSIPHY CTRL33: 0");
+      put(ctrl(35), 0u, "CSIPHY CTRL35: 0");
+      put(ctrl(7), 0x7au, "CSIPHY CTRL7: C-PHY 0x7a");
+      put(ctrl(6), kCsiphyPwrdnB, "CSIPHY CTRL6: COMMON_PWRDN_B");
+      for (const CsiphyCphyReg &e : kCsiphyCphyCommon8750) {
+        putQuiet(phy + e.addr, e.value);
+        if (e.delay) ops.udelay(e.delay);
       }
-      if (!putQuiet(phy + e.offset, e.kind == 2 ? r_.settle : e.value)) return fail(kStepL3Phy, StreamFailure::allowlist);
-      ++r_.phyWritten;
-      if (e.delayUs) ops.udelay(e.delayUs);
+      for (const CsiphyCphyReg &e : kCsiphyCphy3ph8750) {
+        putQuiet(phy + e.addr, e.value);
+        if (e.delay) ops.udelay(e.delay);
+      }
+      for (const CsiphyCphyReg &e : kCsiphyCphyRate8750) {
+        putQuiet(phy + e.addr, e.value);
+        if (e.delay) ops.udelay(e.delay);
+      }
+      put(ctrl(0), 0x0eu, "CSIPHY CTRL0: C-PHY 0x0e");
+      ops.udelay(10);
+      for (unsigned n = 11; n <= 21; ++n) putQuiet(ctrl(n), 0);
+      ops.note("csiphy%u: version %08x; stock SM8750 C-PHY 2.3.0 common+3ph+1.5Gsps tables written, interrupts masked",
+               f_->csiphy, r_.phyVersion);
+    } else {
+      put(ctrl(5), csiphyLaneMask(f_->lanes), "CSIPHY CTRL5: clock enable, data lanes 0-3");
+      put(ctrl(6), kCsiphyPwrdnB, "CSIPHY CTRL6: COMMON_PWRDN_B");
+      put(ctrl(7), kCsiphyCtrl7, "CSIPHY CTRL7: 2");
+      put(ctrl(0), 0, "CSIPHY CTRL0: 0");
+      for (const CsiphyLaneReg &e : kCsiphyLaneRegs) {
+        if (e.kind == 4 || e.kind == 7) {   // dnp, skew calibration: not written (as the driver)
+          ++r_.phySkipped;
+          continue;
+        }
+        if (!putQuiet(phy + e.offset, e.kind == 2 ? r_.settle : e.value)) return fail(kStepL3Phy, StreamFailure::allowlist);
+        ++r_.phyWritten;
+        if (e.delayUs) ops.udelay(e.delayUs);
+      }
+      for (unsigned n = 11; n <= 21; ++n) putQuiet(ctrl(n), 0);
+      ops.note("csiphy%u: version %08x; the lane table: %u entries written (settle %u for %u Hz), %u skipped (skew calibration); "
+               "interrupts masked",
+               f_->csiphy, r_.phyVersion, r_.phyWritten, r_.settle, f_->linkHz, r_.phySkipped);
     }
-    for (unsigned n = 11; n <= 21; ++n) putQuiet(ctrl(n), 0);
-    ops.note("csiphy%u: version %08x; the lane table: %u entries written (settle %u for %u Hz), %u skipped (skew calibration); "
-             "interrupts masked",
-             f_->csiphy, r_.phyVersion, r_.phyWritten, r_.settle, f_->linkHz, r_.phySkipped);
     if (stopHere(kStepL3Phy)) return false;
 
     ops.step(kStepL3Sensor2, "SmartSens mode, exposure, gain and stream on");
