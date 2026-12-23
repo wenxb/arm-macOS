@@ -664,7 +664,8 @@ class Flipper {
             "enable off, underrun %s), mdss status %08x%s; intf1 frames %u -> %u%s",
             list, path.ctl, path.flushMask, cfg.flush ? " (sm8750-dpu-flush)" : "", path.alpha ? "on: cleared while a surface is shown" : "off",
             foundIntrEn, intrEn, status, rawLatch ? "latches" : "does NOT latch (underruns enabled to latch)",
-            (status & kUnderrunBits) ? "SET" : "clear", mdssBefore, mdssBefore ? " (another block holds the line: no interrupt)" : "",
+           (status & kUnderrunBits) ? "SET" : "clear", mdssBefore,
+           path.command ? " (command mode: no INTF1 video vsync interrupt)" : mdssBefore ? " (another block holds the line: no interrupt)" : "",
             f0, f1, path.counter ? "" : " (counter off)");
     if (cfg.underrun && (status & kUnderrunBits)) {
       hw.note("B1b: an underrun before any flip: the ladder's underrun check would mean nothing; stopped");
@@ -672,7 +673,7 @@ class Flipper {
     }
     return true;
   }
-  bool interruptWanted() const { return cfg.irq && !mdssBefore; }
+  bool interruptWanted() const { return cfg.irq && !mdssBefore && !path.command; }
 
   // ------------------------------------------------------------------------------------------------- the ladder steps
   // Step 1: the boot framebuffer's own addresses written again and flushed: latched, the frame counter moving, no underrun.

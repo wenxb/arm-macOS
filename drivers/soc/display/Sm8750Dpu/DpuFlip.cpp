@@ -693,7 +693,7 @@ bool vsyncFunction(const OSSymbol *name, void *request, IOReturn *result)
   gHw.withIntrLock([&] {
     const bool serving = __atomic_load_n(&gServing, __ATOMIC_ACQUIRE);
     const bool paused = __atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE);
-    const bool live = serving && !paused && gHw.irqLive();
+    const bool live = serving && !paused && !gFlipper.path.command && gHw.irqLive();
     switch (r->op) {
       case kSm8750DpuVsyncRegister:
         gVsyncCallback = r->callback;

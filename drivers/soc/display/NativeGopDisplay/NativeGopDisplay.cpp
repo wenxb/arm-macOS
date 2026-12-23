@@ -683,6 +683,7 @@ private:
     gopcompose::SwapSyncTable fSwapSync{};
     bool fSwapWaitStopping = false;
     uint32_t fSwapWaitActive = 0;
+    volatile uint32_t fSwapWaitVblankNeed = 0;
     uint32_t fSubmittingSwaps = 0;
     bool anySwapQueueActive() const;
     void finishSwap(uint32_t swapID);
@@ -1477,7 +1478,7 @@ IOReturn NativeGopDisplay::swap_begin_gated()
         fWakeLate = fWakeMaxNs = fVBLLate = fVBLLateMaxNs = 0;
         fCopies = fCopyNs = fCopyMaxNs = fPrepareNs = fReadNs = fConvertNs = fWriteNs = 0;
     }
-    const bool vsyncClients = vsyncClientsWanted();
+    const bool vsyncClients = vsyncClientsWanted() || __atomic_load_n(&fSwapWaitVblankNeed, __ATOMIC_ACQUIRE) != 0;
     const bool hasActivity = fFrames != frames ||
                              at<IOMFBSwapIORequest *>(this, kSwapQueueFirst) != nullptr ||
                              !fInFlight.empty() || fPipe.refreshLeft != 0 ||
@@ -1813,7 +1814,17 @@ IOReturn NativeGopDisplay::swap_wait(IOMobileFramebufferUserClient *client, unsi
         return kIOReturnOffline;
     }
     ++fSwapWaitActive;
+    const bool needSoftVblank = (options & gopswap::kSwapWaitNonBlocking) == 0 && swapID == 0 &&
+                                (options & gopswap::kSwapWaitModeMask) > gopswap::kSwapWaitPowerOff &&
+                                !__atomic_load_n(&fHwVsyncLive, __ATOMIC_ACQUIRE);
     const uint64_t entryVblanks = fSwapTimeline.vblankCount;
+    if (needSoftVblank) {
+        __atomic_add_fetch(&fSwapWaitVblankNeed, 1u, __ATOMIC_ACQ_REL);
+        IOLockUnlock(waitLock);
+        if (fJobDone)
+            fJobDone->interruptOccurred(nullptr, nullptr, 0);
+        IOLockLock(waitLock);
+    }
     uint64_t deadlineAbs = 0;   // timeout 0: none, as the family
     if (timeout)
         clock_interval_to_deadline(timeout, kMillisecondScale, &deadlineAbs);
@@ -1866,6 +1877,8 @@ IOReturn NativeGopDisplay::swap_wait(IOMobileFramebufferUserClient *client, unsi
             break;
         }
     }
+    if (needSoftVblank)
+        __atomic_sub_fetch(&fSwapWaitVblankNeed, 1u, __ATOMIC_ACQ_REL);
     --fSwapWaitActive;
     if (fSwapWaitStopping && fSwapWaitActive == 0)
         IOLockWakeup(waitLock, &fSwapWaitActive, true);
@@ -2449,7 +2462,7 @@ void NativeGopDisplay::jobDoneAction(OSObject *owner, IOInterruptEventSource *, 
         if (display->fBacklightCallout)
             display->backlightCallout(true);
     }
-    if (display->completeInFlight() || wake)
+    if (display->completeInFlight() || wake || __atomic_load_n(&display->fSwapWaitVblankNeed, __ATOMIC_ACQUIRE) != 0)
         display->swap_begin_gated();
 }
 

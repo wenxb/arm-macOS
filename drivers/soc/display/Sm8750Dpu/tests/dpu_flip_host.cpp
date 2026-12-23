@@ -976,6 +976,14 @@ static void testLadder()
     CHECK(r.f.ladder(r.s, r.m, false) && !r.f.interruptWanted() && !r.hw.attached && r.hw.handled == 0);
     CHECK(r.hw.said("another block holds the line"));
   }
+  {   // command mode (CTL_TOP bit 17): INTF1 video-mode VSYNC never asserts, so no MDSS IRQ is attached
+    Rig r;
+    r.s.ctls[0].top |= 1u << 17;
+    r.f.cfg.level = 1;
+    r.f.cfg.command = true;
+    CHECK(r.f.ladder(r.s, r.m, false) && r.f.path.command && !r.f.interruptWanted() && !r.hw.attached && r.hw.handled == 0);
+    CHECK(r.hw.said("command mode: no INTF1 video vsync interrupt"));
+  }
   {   // the status does not latch with its enable off: underruns enabled to latch
     Rig r;
     r.dpu.rawLatch = false;
