@@ -26,6 +26,7 @@ static CGColorSpaceRef erhaiCameraSrgbSpace(void) {
     ErhaiIspAwbState _awb;
 }
 @synthesize lastError = _lastError;
+@synthesize mirrorX = _mirrorX;
 - (BOOL)open {
     io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("Sm8750Camera"));
     if (!service) { _lastError = kIOReturnNotFound; return NO; }
@@ -64,8 +65,9 @@ static CGColorSpaceRef erhaiCameraSrgbSpace(void) {
             if (next) { _bgraBuf = next; _bgraCap = needBgra; }
         }
         if (_linBuf && _linCap >= needLin && _bgraBuf && _bgraCap >= needBgra &&
-            erhaiCameraRenderBgra(&f, (const uint8_t *)(uintptr_t)(_ring + offset), (size_t)(_length - offset),
-                                  _linBuf, _linCap, &_awb, _bgraBuf, (size_t)w * 4u, w, h) == 0) {
+            erhaiCameraRenderBgraEx(&f, (const uint8_t *)(uintptr_t)(_ring + offset), (size_t)(_length - offset),
+                                    _linBuf, _linCap, &_awb, _bgraBuf, (size_t)w * 4u, w, h,
+                                    self.mirrorX ? 2 : 0) == 0) {
             CFDataRef data = CFDataCreate(kCFAllocatorDefault, _bgraBuf, (CFIndex)needBgra);
             CGDataProviderRef provider = data ? CGDataProviderCreateWithCFData(data) : NULL;
             CGColorSpaceRef srgb = erhaiCameraSrgbSpace();

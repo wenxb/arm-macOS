@@ -239,8 +239,8 @@ static inline int erhaiIspCropRect(uint32_t srcW, uint32_t srcH, uint32_t dstW, 
 }
 
 // Unpack MIPI RAW10 (4 pixels in 5 bytes) into linear uint16_t minus black level.
-// When rotate180 is non-zero, output (dx, dy) receives source (srcW-1-dx, srcH-1-dy)
-// and the effective Bayer order flips by XOR 3 (BGGR <-> RGGB, GRBG <-> GBRG).
+// Orientation transform (rotate180 parameter):
+//   0 = identity, 1 = 180 deg (flipX+flipY, bayer^3), 2 = flipX only (bayer^1), 3 = flipY only (bayer^2).
 typedef struct {
   const uint8_t *raw;
   uint16_t *lin;
@@ -258,11 +258,13 @@ static inline void erhaiIspUnpackRows(const ErhaiIspUnpackJob *job, uint32_t y0,
   const uint32_t h = job->srcH;
   const uint32_t groups = w >> 2;
   const uint32_t blk = job->black;
+  const int flipX = (job->rotate180 == 1 || job->rotate180 == 2);
+  const int flipY = (job->rotate180 == 1 || job->rotate180 == 3);
   for (uint32_t dy = y0; dy < y1; ++dy) {
-    const uint32_t sy = job->rotate180 ? (h - 1u - dy) : dy;
+    const uint32_t sy = flipY ? (h - 1u - dy) : dy;
     const uint8_t *line = job->raw + (size_t)sy * job->stride;
     uint16_t *dst = job->lin + (size_t)dy * w;
-    if (!job->rotate180) {
+    if (!flipX) {
       for (uint32_t g = 0; g < groups; ++g) {
         uint32_t v[4];
         sm8750Raw10Group(line + (size_t)g * 5u, v);
@@ -952,7 +954,9 @@ static inline int erhaiIspRenderEx(const uint8_t *raw, size_t rawBytes,
   erhaiIspUnpackRows(&ujob, 0, srcH);
 #endif
 
-  const uint32_t effBayer = rotate180 ? (bayer ^ 3u) : bayer;
+  const uint32_t flipX = (rotate180 == 1 || rotate180 == 2) ? 1u : 0u;
+  const uint32_t flipY = (rotate180 == 1 || rotate180 == 3) ? 2u : 0u;
+  const uint32_t effBayer = bayer ^ flipX ^ flipY;
   erhaiIspUpdateAwb(lin, srcW, srcH, effBayer, black, sensorGain, awb);
 
   // Map effective total gain (analogue * digital) into noiseLevel [0..256].

@@ -33,7 +33,24 @@ static inline int erhaiCameraDefaultSize(const Sm8750CameraLiveFrame *f, uint32_
 }
 
 // Validate a live frame description and render its MIPI RAW10 payload into 32BGRA using the
-// single shared ErhaiCameraIsp.h pipeline with the same parameters as ErhaiCameraExtension.
+// single shared ErhaiCameraIsp.h pipeline (transform: 0=none, 1=rot180, 2=flipX, 3=flipY).
+static inline int erhaiCameraRenderBgraEx(const Sm8750CameraLiveFrame *f,
+                                          const uint8_t *raw, size_t rawAvail,
+                                          uint16_t *lin, size_t linCap,
+                                          ErhaiIspAwbState *awb,
+                                          uint8_t *bgra, size_t bgraStride,
+                                          uint32_t dstW, uint32_t dstH,
+                                          int transform)
+{
+  if (!raw || !lin || !awb || !bgra || !erhaiCameraFrameValid(f, rawAvail)) return -1;
+  if (dstW < 4u || dstH < 4u || (dstW & 1u) != 0u || (dstH & 1u) != 0u) return -1;
+  if (bgraStride < (uint64_t)dstW * 4u) return -1;
+  const float sensorGain = erhaiIspSensorGain(f->gain, f->gainUnit);
+  return erhaiIspRenderEx(raw, f->bytes, f->width, f->height, f->stride, f->bayer, f->black,
+                          transform, lin, linCap, awb, sensorGain, NULL,
+                          0 /* BGRA */, bgra, bgraStride, NULL, 0, dstW, dstH);
+}
+
 static inline int erhaiCameraRenderBgra(const Sm8750CameraLiveFrame *f,
                                         const uint8_t *raw, size_t rawAvail,
                                         uint16_t *lin, size_t linCap,
@@ -41,11 +58,5 @@ static inline int erhaiCameraRenderBgra(const Sm8750CameraLiveFrame *f,
                                         uint8_t *bgra, size_t bgraStride,
                                         uint32_t dstW, uint32_t dstH)
 {
-  if (!raw || !lin || !awb || !bgra || !erhaiCameraFrameValid(f, rawAvail)) return -1;
-  if (dstW < 4u || dstH < 4u || (dstW & 1u) != 0u || (dstH & 1u) != 0u) return -1;
-  if (bgraStride < (uint64_t)dstW * 4u) return -1;
-  const float sensorGain = erhaiIspSensorGain(f->gain, f->gainUnit);
-  return erhaiIspRenderEx(raw, f->bytes, f->width, f->height, f->stride, f->bayer, f->black,
-                          0 /* rotate180 */, lin, linCap, awb, sensorGain, NULL,
-                          0 /* BGRA */, bgra, bgraStride, NULL, 0, dstW, dstH);
+  return erhaiCameraRenderBgraEx(f, raw, rawAvail, lin, linCap, awb, bgra, bgraStride, dstW, dstH, 0);
 }

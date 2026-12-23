@@ -505,7 +505,8 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
               const uint8_t *rawPtr = (const uint8_t *)(uintptr_t)(ringAddr + offset);
               const float sensorGain = erhaiIspSensorGain(f.gain, f.gainUnit);
               int ispRc = erhaiIspRenderEx(rawPtr, f.bytes, f.width, f.height, f.stride, f.bayer, f.black,
-                                           0 /* rotate180 */, linBuf, linCap, &awb, sensorGain, &denoiseBuf,
+                                           2 /* flipX: cancels Photo Booth live-preview mirror */,
+                                           linBuf, linCap, &awb, sensorGain, &denoiseBuf,
                                            spec->is420v, p0, s0, p1, s1, spec->width, spec->height);
               CVPixelBufferUnlockBaseAddress(pb, 0);
 
@@ -726,13 +727,13 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
     const char *strUuid;
     uint32_t sensor;
   } kDevices[] = {
-      {"Front Camera", "E4A10001-5C82-40C5-9001-000000000001", "E4A10001-5C82-40C5-9002-000000000001",
+      {"前置摄像头", "E4A10001-5C82-40C5-9001-000000000001", "E4A10001-5C82-40C5-9002-000000000001",
        kSm8750CameraFront},
-      {"Rear Camera", "E4A10001-5C82-40C5-9001-000000000002", "E4A10001-5C82-40C5-9002-000000000002",
+      {"后置主摄", "E4A10001-5C82-40C5-9001-000000000002", "E4A10001-5C82-40C5-9002-000000000002",
        kSm8750CameraRear},
-      {"Ultrawide Camera", "E4A10001-5C82-40C5-9001-000000000003", "E4A10001-5C82-40C5-9002-000000000003",
+      {"超广角摄像头", "E4A10001-5C82-40C5-9001-000000000003", "E4A10001-5C82-40C5-9002-000000000003",
        kSm8750CameraUltrawide},
-      {"Telephoto Camera", "E4A10001-5C82-40C5-9001-000000000004", "E4A10001-5C82-40C5-9002-000000000004",
+      {"长焦摄像头", "E4A10001-5C82-40C5-9001-000000000004", "E4A10001-5C82-40C5-9002-000000000004",
        kSm8750CameraTele},
   };
 

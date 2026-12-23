@@ -461,16 +461,24 @@ static void test_camera_app_matches_extension_bgra(void)
       f.gainUnit = gains[step][1];
       memset(bgraApp, 0xA5, bgraStride * dh);
       memset(bgraExt, 0xA5, bgraStride * dh);
-
       assert(erhaiCameraRenderBgra(&f, raw, rawBytes, linApp, (size_t)sw * sh, &awbApp,
                                    bgraApp, bgraStride, dw, dh) == 0);
       const float sensorGain = erhaiIspSensorGain(f.gain, f.gainUnit);
       assert(erhaiIspRenderEx(raw, f.bytes, f.width, f.height, f.stride, f.bayer, f.black,
-                              0 /* rotate180 */, linExt, (size_t)sw * sh, &awbExt, sensorGain, &dnExt,
+                              0 /* identity */, linExt, (size_t)sw * sh, &awbExt, sensorGain, &dnExt,
                               0 /* BGRA */, bgraExt, bgraStride, NULL, 0, dw, dh) == 0);
 
       assert(memcmp(bgraApp, bgraExt, bgraStride * dh) == 0);
       assert(memcmp(&awbApp, &awbExt, sizeof(awbApp)) == 0);
+      // Verify horizontal-only mirror (mode 2) matches erhaiCameraRenderBgraEx(..., 2) and preserves Bayer color.
+      ErhaiIspAwbState awbMirApp = {0}, awbMirExt = {0};
+      assert(erhaiCameraRenderBgraEx(&f, raw, rawBytes, linApp, (size_t)sw * sh, &awbMirApp,
+                                     bgraApp, bgraStride, dw, dh, 2) == 0);
+      assert(erhaiIspRenderEx(raw, f.bytes, f.width, f.height, f.stride, f.bayer, f.black,
+                              2 /* flipX */, linExt, (size_t)sw * sh, &awbMirExt, sensorGain, NULL,
+                              0 /* BGRA */, bgraExt, bgraStride, NULL, 0, dw, dh) == 0);
+      assert(memcmp(bgraApp, bgraExt, bgraStride * dh) == 0);
+      assert(memcmp(&awbMirApp, &awbMirExt, sizeof(awbMirApp)) == 0);
     }
     erhaiIspDenoiseFree(&dnExt);
     free(bgraApp);

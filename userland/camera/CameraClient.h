@@ -4,6 +4,7 @@
 #include "Sm8750CameraABI.h"
 @interface CameraClient : NSObject
 @property(nonatomic, readonly) kern_return_t lastError;
+@property(atomic) BOOL mirrorX;
 - (BOOL)open;
 - (BOOL)start:(unsigned)sensor;
 - (NSBitmapImageRep *)frame;
