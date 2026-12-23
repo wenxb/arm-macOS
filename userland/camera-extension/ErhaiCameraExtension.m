@@ -505,7 +505,7 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
               const uint8_t *rawPtr = (const uint8_t *)(uintptr_t)(ringAddr + offset);
               const float sensorGain = erhaiIspSensorGain(f.gain, f.gainUnit);
               int ispRc = erhaiIspRenderEx(rawPtr, f.bytes, f.width, f.height, f.stride, f.bayer, f.black,
-                                           1 /* rotate180 */, linBuf, linCap, &awb, sensorGain, &denoiseBuf,
+                                           0 /* rotate180 */, linBuf, linCap, &awb, sensorGain, &denoiseBuf,
                                            spec->is420v, p0, s0, p1, s1, spec->width, spec->height);
               CVPixelBufferUnlockBaseAddress(pb, 0);
 
@@ -708,7 +708,7 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
 
 @interface ErhaiCameraProviderSource : NSObject <CMIOExtensionProviderSource>
 @property(nonatomic, strong) CMIOExtensionProvider *provider;
-@property(nonatomic, strong) ErhaiCameraDeviceSource *frontDevice;
+@property(nonatomic, strong) NSArray<ErhaiCameraDeviceSource *> *devices;
 - (instancetype)initWithClientQueue:(dispatch_queue_t)clientQueue;
 @end
 
@@ -720,19 +720,40 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
   if (!self) return nil;
   _provider = [CMIOExtensionProvider providerWithSource:self clientQueue:clientQueue];
 
-  NSUUID *frontDevId = [[NSUUID alloc] initWithUUIDString:@"E4A10001-5C82-40C5-9001-000000000001"];
-  NSUUID *frontStrId = [[NSUUID alloc] initWithUUIDString:@"E4A10001-5C82-40C5-9002-000000000001"];
-  _frontDevice = [[ErhaiCameraDeviceSource alloc] initWithLocalizedName:@"Front Camera"
-                                                               deviceID:frontDevId
-                                                               streamID:frontStrId
-                                                                 sensor:kSm8750CameraFront];
-  if (!_frontDevice) return nil;
+  static const struct {
+    const char *name;
+    const char *devUuid;
+    const char *strUuid;
+    uint32_t sensor;
+  } kDevices[] = {
+      {"Front Camera", "E4A10001-5C82-40C5-9001-000000000001", "E4A10001-5C82-40C5-9002-000000000001",
+       kSm8750CameraFront},
+      {"Rear Camera", "E4A10001-5C82-40C5-9001-000000000002", "E4A10001-5C82-40C5-9002-000000000002",
+       kSm8750CameraRear},
+      {"Ultrawide Camera", "E4A10001-5C82-40C5-9001-000000000003", "E4A10001-5C82-40C5-9002-000000000003",
+       kSm8750CameraUltrawide},
+      {"Telephoto Camera", "E4A10001-5C82-40C5-9001-000000000004", "E4A10001-5C82-40C5-9002-000000000004",
+       kSm8750CameraTele},
+  };
 
-  NSError *err = nil;
-  if (![_provider addDevice:_frontDevice.device error:&err]) {
-    os_log_error(gLog, "addDevice(front) failed: %{public}@", err);
-    return nil;
+  NSMutableArray<ErhaiCameraDeviceSource *> *list = [NSMutableArray arrayWithCapacity:4];
+  for (size_t i = 0; i < sizeof(kDevices) / sizeof(kDevices[0]); ++i) {
+    NSString *name = [NSString stringWithUTF8String:kDevices[i].name];
+    NSUUID *devId = [[NSUUID alloc] initWithUUIDString:[NSString stringWithUTF8String:kDevices[i].devUuid]];
+    NSUUID *strId = [[NSUUID alloc] initWithUUIDString:[NSString stringWithUTF8String:kDevices[i].strUuid]];
+    ErhaiCameraDeviceSource *dev = [[ErhaiCameraDeviceSource alloc] initWithLocalizedName:name
+                                                                                 deviceID:devId
+                                                                                 streamID:strId
+                                                                                   sensor:kDevices[i].sensor];
+    if (!dev) return nil;
+    NSError *err = nil;
+    if (![_provider addDevice:dev.device error:&err]) {
+      os_log_error(gLog, "addDevice(%{public}@) failed: %{public}@", name, err);
+      return nil;
+    }
+    [list addObject:dev];
   }
+  _devices = [list copy];
   return self;
 }
 

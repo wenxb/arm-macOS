@@ -21,6 +21,8 @@ def generate(board_path, destination):
                  f'constexpr unsigned kMaxLevel = {int(board["max_level"])};',
                  f'constexpr unsigned kBootLevel = {int(board["default_level"])};',
                  f'constexpr uint32_t kMaxNits = {int(board["max_nits"])};',
+                 f'constexpr unsigned kNit2Level = {int(board["nit_2_level"])};',
+                 f'constexpr unsigned kNit100Level = {int(board["nit_100_level"])};',
                  '']
         destination.write_text('\n'.join(lines))
         return

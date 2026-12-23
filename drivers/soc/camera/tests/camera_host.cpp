@@ -175,22 +175,26 @@ struct Board {
   // injections
   bool titanStuck = false, rearAbsent = false, frontAbsent = false, sdaStuck = false, pllNoLock = false;
   bool requireMxc = false, mxcVoted = false;   // CAMCC stalls without MXC (the tablet's case is unknown: the strict model)
-  uint16_t rearId = 0x9186, frontId = 0x0615;
+  uint16_t rearId = 0x9186, frontId = 0x0615, ultraId = 0x38e5, teleId = 0x8202;
   int vrmFail = -1, wrongMv = -1;
   uint16_t wrongMvValue = 0;
-  bool rearReleased = false, rearVanaOn = false, smmuHeld = false;
-  std::map<unsigned,uint8_t> resetRegs;
+  bool rearReleased = false, rearVanaOn = false, teleReleased = false, smmuHeld = false;
+  std::map<unsigned,uint8_t> resetRegs, teleResetRegs;
   bool noCmdDb[kRailCount] = {};
   // PMIC
   std::vector<PmicLdo> ldo;
   // timing
   int64_t at[32];
   enum { tRearVddd, tRearVdda, tRearVddio, tRearAfvdd, tRearMclk, tRearReset, tFrontVddio, tFrontDvdd, tFrontAvdd, tFrontMclk,
-         tFrontReset, tRearResetLow, tRearMclkOff, tRearVdddOff, tRearVddaOff, tFrontResetLow, tFrontMclkOff, tFrontRailOff };
-  Slave rearSlave, frontSlave;
-  // CCI
-  std::vector<uint32_t> queue[2];
-  std::vector<uint32_t> readFifo;
+         tFrontReset, tRearResetLow, tRearMclkOff, tRearVdddOff, tRearVddaOff, tFrontResetLow, tFrontMclkOff, tFrontRailOff,
+         tUltraReset, tUltraResetLow, tTeleReset, tTeleResetLow };
+  Slave rearSlave, frontSlave, ultraSlave, teleSlave;
+  // CCI: per controller (CCI0, CCI1) and master (0, 1), queues q0/q1 and the read data words.
+  struct CciQueues {
+    std::vector<uint32_t> queue[2][2];
+    std::vector<uint32_t> readFifo[2];
+  };
+  CciQueues cci[2];
   unsigned railVotes = 0;
   std::vector<std::string> vrmLog;
   // Level 3: CAMCC PLL0, the CAMSS blocks, the SMMU, the frame buffer, the frames.
@@ -198,7 +202,7 @@ struct Board {
   bool wmStopStuck = false, cbTlbSyncStuck = false;
   unsigned extraLines = 0;   // a frame longer than the mode by this many lines (an overflow)
   // Live alternating-target injections and checks: extraLinesAtFrame makes only that written frame (1: the first) longer by
-  // extraLines; controlFailAfter fails that exposure write (0x3e00, counted from 1, tables and configuration included);
+  // extraLines; controlFailAfter fails that exposure write (0x0202, counted from 1, tables and configuration included);
   // strictWmOff (live cases only) records disabling the write master with an address still queued; aupWhilePending counts an
   // AUP with one queued.
   unsigned extraLinesAtFrame = 0, controlFailAfter = 0, exposureWrites = 0, aupWhilePending = 0;
@@ -238,18 +242,31 @@ struct Board {
   unsigned rgb[8][4];              // the colour bars: each band's value per Bayer position (10 bits)
   // The scene: 0 the flat grey 300 + position (exposure and gain ignored); else a lit scene whose value above the black level (64)
   // is scene * exposure * gain / 1x / 1000 (at most 1023), with the controls a frame late (they apply at the next frame).
-  uint64_t scene[2] = {0, 0};      // rear, front
-  uint64_t sceneEg[2] = {0, 0};    // exposure x gain / 1x as latched for the frame being written
-  unsigned sceneEgSet[2] = {0, 0};
+  uint64_t scene[4] = {0, 0, 0, 0};      // rear, front, ultrawide, tele
+  uint64_t sceneEg[4] = {0, 0, 0, 0};    // exposure x gain / 1x as latched for the frame being written
+  unsigned sceneEgSet[4] = {0, 0, 0, 0};
   bool sceneBlack = false;         // no light at all: the black level whatever the controls
-  uint64_t controlsEg(bool rear) const
+  Slave &slaveFor(Sensor which)
   {
-    const Slave &s = rear ? rearSlave : frontSlave;
+    switch (which) {
+    case Sensor::rear: return rearSlave;
+    case Sensor::front: return frontSlave;
+    case Sensor::ultrawide: return ultraSlave;
+    case Sensor::tele: return teleSlave;
+    }
+    return rearSlave;
+  }
+  const Slave &slaveFor(Sensor which) const { return const_cast<Board *>(this)->slaveFor(which); }
+  uint64_t controlsEg(Sensor which) const
+  {
+    const Slave &s = slaveFor(which);
     auto at = [&](uint16_t a) -> uint64_t { return s.reg.count(a) ? s.reg.at(a) : 0; };
-    // Both OnePlus 13 sensors (rear LYT-808, front IMX615) use Sony exposure/gain registers.
     const unsigned exposure = unsigned(at(0x0202)) << 8 | at(0x0203);
     const unsigned code = unsigned(at(0x0204)) << 8 | at(0x0205);
-    const unsigned gain = code >= 1024 ? 1024 : (1024u * 1024u) / (1024u - code);
+    // S5KJN5 linear gain code = gain/32; IMX615 uses 10-bit 1024 - 1024/gain; LYT-808/LYT-600 use 14-bit 16384 - 16384/gain.
+    const unsigned gain = which == Sensor::ultrawide ? code * 32u
+                          : which == Sensor::front ? (code >= 1024u ? 0u : (1024u * 1024u) / (1024u - code))
+                          : code >= 16384u ? 0u : (16384u * 1024u) / (16384u - code);
     const unsigned dgain = (unsigned(at(0x020e)) << 8 | at(0x020f)) ? (unsigned(at(0x020e)) << 8 | at(0x020f)) : 256u;
     return uint64_t(exposure) * gain / 1024 * dgain / 256;
   }
@@ -282,7 +299,8 @@ struct Board {
       r[kMclkCc + mclkBranch(n)] = 0x80000000u;
     }
     for (uint32_t o = 0; o <= 0x30; o += 4) r[kMclkCc + kMclkPll + o] = 0;
-    r[kCamCc + kCcCci0Rcg + kRcgM] = r[kCamCc + kCcCci0Rcg + kRcgN] = r[kCamCc + kCcCci0Rcg + kRcgD] = 0;
+    for (uint32_t base : {kCcCci0Rcg, kCcCci1Rcg})
+      r[kCamCc + base + kRcgM] = r[kCamCc + base + kRcgN] = r[kCamCc + base + kRcgD] = 0;
     r[kMclkCc + kMclkSleep] = 0x1;
     // TLMM: the DT's sleep states (reset/enable output low with pull-down, MCLK pins in their function with pull-down), the buses
     // as GPIO inputs; egpio present on the pins that have it, owned by another processor on one of them.
@@ -296,12 +314,20 @@ struct Board {
     pin(176, 0x201 | kTlmmEgpioPresent | kTlmmEgpioEnable, 0);
     pin(90, 1u << 2 | 1u << 6 | 1, 0);
     pin(93, 1u << 2 | 1, 0);
+    pin(89, 1u << 2 | 1u << 6 | 1, 0);
+    pin(92, 1u << 2 | 1u << 6 | 1, 0);
     pin(115, 0x1, 0);
     pin(116, 0x1, 0);
+    pin(113, 0x1, 0);
+    pin(114, 0x1, 0);
+    pin(117, 0x1, 0);
+    pin(118, 0x1, 0);
     pin(4, 1u << 6 | kTlmmEgpioPresent | kTlmmEgpioEnable, 0);
     pin(5, 1u << 6 | kTlmmEgpioPresent | kTlmmEgpioEnable, 0);
-    // CCI0
+    pin(178, 0x201 | kTlmmEgpioPresent, 0);
+    // CCI0 and CCI1
     r[kCci0 + kCciHwVersion] = 0x20000000;
+    r[kCci1 + kCciHwVersion] = 0x20000000;
     // SMMU: 64 groups (stage 1 supported), 83 banks, NUMPAGENDXB 6 (128 global pages, then the banks); 40-bit output, 4 KiB tables
     r[kSmmu + 0x20] = 64 | 1u << 30;
     r[kSmmu + 0x24] = 6u << 28 | 83;   // the tablet's (Sm8750Video's survey: 128 pages, 83 banks)
@@ -320,12 +346,21 @@ struct Board {
       ldo.push_back(l);
     }
     rearSlave.address=0x1a;
-    rearSlave.reg[0x0016] = 0x91;
-    rearSlave.reg[0x0017] = 0x86;
-    frontSlave.reg[0x0016] = 0x06;
-    frontSlave.reg[0x0017] = 0x15;
-    rearSlave.ready = [this] { return sensorReady(true); };
-    frontSlave.ready = [this] { return sensorReady(false); };
+    frontSlave.address=0x10;
+    ultraSlave.address=0x2d;
+    teleSlave.address=0x1a;
+    auto setId = [](Slave &s, unsigned reg, uint16_t id) {
+      s.reg[reg] = uint8_t(id >> 8);
+      s.reg[reg + 1] = uint8_t(id);
+    };
+    setId(rearSlave, 0x0016, 0x9186);
+    setId(frontSlave, 0x0016, 0x0615);
+    setId(ultraSlave, 0x0000, 0x38e5);
+    setId(teleSlave, 0x0016, 0x8202);
+    rearSlave.ready = [this] { return sensorReady(Sensor::rear); };
+    frontSlave.ready = [this] { return sensorReady(Sensor::front); };
+    ultraSlave.ready = [this] { return sensorReady(Sensor::ultrawide); };
+    teleSlave.ready = [this] { return sensorReady(Sensor::tele); };
   }
 
   // ------------------------------------------------------------------------------------------- derived state and gates
@@ -343,24 +378,42 @@ struct Board {
     return pinFunction(c) == 0 && (c & kTlmmOe) && (io & kTlmmOut);
   }
   bool mclkRunning(unsigned n) const { return running(kMclkCc + mclkBranch(n)); }
-  bool sensorReady(bool rear) const
+  Sensor sensorForPhy(unsigned n) const
   {
-    if (rear) {
+    for (unsigned i = 0; i < 4; ++i)
+      if (kSensors[i].csiphy == n) return Sensor(i);
+    return Sensor::rear;
+  }
+  bool sensorReady(Sensor which) const
+  {
+    switch (which) {
+    case Sensor::rear:
       if (rearAbsent) return false;
-      return railOn(kRailRearVddd) && railOn(kRailRearVddio) && rearVanaOn && mclkRunning(1) && rearReleased && at[tRearReset] >= 0 &&
+      return railOn(kRailRearVddio) && railOn(kRailRearVddd) && rearVanaOn && railOn(kRailRearAfvdd) &&
+             railOn(kRailRearCustom1) && railOn(kRailRearCustom2) && mclkRunning(1) && rearReleased && at[tRearReset] >= 0 &&
              int64_t(now) >= at[tRearReset] + 12000;
+    case Sensor::front:
+      if (frontAbsent) return false;
+      return railOn(kRailFrontVddio) && railOn(kRailFrontDvdd) && railOn(kRailFrontAvdd) && mclkRunning(4) && pinHigh(7) && at[tFrontReset] >= 0 &&
+             int64_t(now) >= at[tFrontReset] + 12000;
+    case Sensor::ultrawide:
+      return railOn(kRailUltraVddio) && railOn(kRailUltraDvdd) && railOn(kRailUltraAvdd) && railOn(kRailUltraVaf) && mclkRunning(0) &&
+             pinHigh(178) && at[tUltraReset] >= 0 && int64_t(now) >= at[tUltraReset] + 9000 + 11000;
+    case Sensor::tele:
+      return railOn(kRailTeleVddio) && railOn(kRailTeleDvdd) && railOn(kRailTeleAvdd) && railOn(kRailTeleVaf) && mclkRunning(3) &&
+             teleReleased && at[tTeleReset] >= 0 && int64_t(now) >= at[tTeleReset] + 160000;
     }
-    if (frontAbsent) return false;
-    return railOn(kRailFrontVddio) && railOn(kRailFrontDvdd) && railOn(kRailFrontAvdd) && mclkRunning(4) && pinHigh(7) && at[tFrontReset] >= 0 &&
-           int64_t(now) >= at[tFrontReset] + 12000;
+    return false;
   }
   bool inRange(uint64_t pa, uint64_t base, uint64_t bytes) const { return pa >= base && pa < base + bytes; }
   bool camssRange(uint64_t pa) const
   {
     for (const Block &b : kBlocks)
       if (inRange(pa, b.pa, 0x1000)) return true;
-    return inRange(pa, kCci0, kCci0Bytes) || inRange(pa, kTfeLite0, kTfeLiteBytes) || inRange(pa, csiphyBase(4), kCsiphyBytes) ||
-           inRange(pa, csiphyBase(5), kCsiphyBytes);
+    if (inRange(pa, kCci0, kCci0Bytes) || inRange(pa, kCci1, kCci1Bytes) || inRange(pa, kTfeLite0, kTfeLiteBytes)) return true;
+    for (unsigned n : {1u, 3u, 4u, 5u})
+      if (inRange(pa, csiphyBase(n), kCsiphyBytes)) return true;
+    return false;
   }
   // Whether an access to pa would complete on the real bus: every block's register access with its block's clocks, its power
   // domain and the votes under them held.
@@ -372,12 +425,13 @@ struct Board {
     if (inRange(pa, kMclkCc, kMclkCcBytes) && !gccClockOn(v(kGcc + kGccMclkAhb))) return "the MCLK controller without its AHB";
     const bool camAhb = gccClockOn(v(kGcc + kGccCameraAhb)) && titan() && running(kCamCc + kCcCamTopAhb);
     if (inRange(pa, kCci0, kCci0Bytes) && !(camAhb && running(kCamCc + kCcCci0))) return "CCI0 unpowered or unclocked";
+    if (inRange(pa, kCci1, kCci1Bytes) && !(camAhb && running(kCamCc + kCcCci1))) return "CCI1 unpowered or unclocked";
     for (const Block &b : kBlocks)
       if (inRange(pa, b.pa, 0x1000) && !(camAhb && running(kCamCc + b.branch))) return "a CAMSS block unpowered or unclocked";
     if (inRange(pa, kTfeLite0, kTfeLiteBytes) && !(camAhb && running(kCamCc + kCcIfeLite) && running(kCamCc + kCcIfeLiteAhb)))
       return "TFE-lite0 unpowered or unclocked";
     if (inRange(pa, kCsidLite0, 0x1000) && !running(kCamCc + kCcIfeLiteCphyRx)) return "CSID-lite0 without its PHY RX clock";
-    for (unsigned n : {4u, 5u})
+    for (unsigned n : {1u, 3u, 4u, 5u})
       if (inRange(pa, csiphyBase(n), kCsiphyBytes) && !(camAhb && running(kCamCc + csiphyBranch(n)) && running(kCamCc + csiTimerBranch(n))))
         return "a CSIPHY unpowered or unclocked";
     if (inRange(pa, kQup2Se1, 0x4000)) return "QUP2 SE1 (never clocked in this model)";
@@ -393,12 +447,17 @@ struct Board {
       return 0xffffffffu;
     }
     if (inRange(pa, kTlmm, 0x200000) && (pa & 0xfff) == 4) return ioValue(pa);
-    if (pa == kCci0 + cciReadData(kCciMaster)) {
-      if (readFifo.empty()) return 0;
-      const uint32_t w = readFifo.front();
-      readFifo.erase(readFifo.begin());
-      r[kCci0 + cciReadLevel(kCciMaster)] = uint32_t(readFifo.size());
-      return w;
+    for (unsigned c = 0; c < 2; ++c) {
+      const uint64_t base = c ? kCci1 : kCci0;
+      for (unsigned m = 0; m < 2; ++m) {
+        if (pa != base + cciReadData(m)) continue;
+        auto &fifo = cci[c].readFifo[m];
+        if (fifo.empty()) return 0;
+        const uint32_t w = fifo.front();
+        fifo.erase(fifo.begin());
+        r[base + cciReadLevel(m)] = uint32_t(fifo.size());
+        return w;
+      }
     }
     if (cbTlbSyncStuck && inRange(pa, kSmmu, kSmmuBytes)) {
       const uint32_t off = uint32_t(pa - kSmmu);
@@ -427,9 +486,11 @@ struct Board {
   }
   bool pulled(unsigned gpio) const
   {
-    const bool front = gpio == 4 || gpio == 5;
-    const bool supply = front ? railOn(kRailFrontVddio) : railOn(kRailRearVddio);
-    return supply && (v(tlmmCfg(gpio)) & kTlmmPullMask) == 3;
+    unsigned supply = kRailRearVddio;
+    if (gpio == 4 || gpio == 5) supply = kRailFrontVddio;
+    else if (gpio == 113 || gpio == 114) supply = kRailUltraVddio;
+    else if (gpio == 117 || gpio == 118) supply = kRailTeleVddio;
+    return railOn(supply) && (v(tlmmCfg(gpio)) & kTlmmPullMask) == 3;
   }
   bool line(unsigned gpio)
   {
@@ -522,12 +583,13 @@ struct Board {
     }
     if (pa == kCsidLite0 + kCsidRdiCtrl && !(value & 1u) && (v(pa) & 1u)) events.push_back("rdi stop");
     if (pa == kCsidLite0 + kCsidRstCmd) events.push_back("csid reset");
-    for (unsigned n : {4u, 5u}) {
+    for (unsigned n : {1u, 3u, 4u, 5u}) {
       if (pa != csiphyBase(n) + kCsiphyTableCommon + 5 * 4 || value || !v(pa)) continue;
       events.push_back("phy off");
-      const auto &regs = (n == 4 ? rearSlave : frontSlave).reg;
+      const Sensor which = sensorForPhy(n);
+      const auto &regs = slaveFor(which).reg;
       const auto stream = regs.find(0x0100);
-      if (stream != regs.end() && (stream->second & 1) && sensorReady(n == 4))
+      if (stream != regs.end() && (stream->second & 1) && sensorReady(which))
         violations.push_back("PHY disabled before sensor stream-off or sensor reset");
     }
     if ((pa == kGcc + kGccCameraHfAxi || pa == kCamCc + kCcCamnocRtAxi) && !(value & kCbcrEnable) && (v(pa) & kCbcrEnable)) {
@@ -538,7 +600,7 @@ struct Board {
     if (inRange(pa, kTlmm, 0x200000)) {
       const unsigned gpio = unsigned((pa - kTlmm) / kTlmmStride);
       if ((pa & 0xfff) == 4) value &= kTlmmOut;
-      const bool wasHigh[2] = {rearReleased, pinHigh(7)};
+      const bool wasHigh[3] = {rearReleased, pinHigh(7), pinHigh(178)};
       const bool mclkWas[2] = {mclkRunning(1), mclkRunning(4)};
       (void)mclkWas;
       r[pa] = value;
@@ -552,11 +614,14 @@ struct Board {
       if (gpio == 6 && !rearReleased && wasHigh[0]) at[tRearResetLow] = int64_t(now);
       if (gpio == 7 && pinHigh(7) && !wasHigh[1]) at[tFrontReset] = int64_t(now);
       if (gpio == 7 && !pinHigh(7) && wasHigh[1]) at[tFrontResetLow] = int64_t(now);
+      if (gpio == 178 && pinHigh(178) && !wasHigh[2]) at[tUltraReset] = int64_t(now);
+      if (gpio == 178 && !pinHigh(178) && wasHigh[2]) at[tUltraResetLow] = int64_t(now);
       if (gpio == 4 || gpio == 5) syncSlave(true);
       if (gpio == 115 || gpio == 116) syncSlave(false);
       return;
     }
-    if (inRange(pa, kCci0, kCci0Bytes)) return cciWrite(uint32_t(pa - kCci0), value);
+    if (inRange(pa, kCci0, kCci0Bytes)) return cciWrite(0, uint32_t(pa - kCci0), value);
+    if (inRange(pa, kCci1, kCci1Bytes)) return cciWrite(1, uint32_t(pa - kCci1), value);
     if (inRange(pa, kCsidLite0, kCsidLiteBytes)) return csidWrite(uint32_t(pa - kCsidLite0), value);
     if (pa == kCamCc + kCcPll0 || pa == kCamCc + kCcPll0 + kPllOpmode) {
       if (pa == kCamCc + kCcPll0 && (v(pa) & kPllResetN) && !(value & kPllResetN)) ++camPll0ResetClears;
@@ -619,7 +684,9 @@ struct Board {
       // The update completes at once, if the configured source runs (a CAMCC PLL0 output: only with PLL0 locked, outputs on).
       const unsigned src = rcgSource(v(pa + kRcgCfg));
       bool camcc = false;   // level 3's sources only (level 2's found-on-a-PLL slow AHB keeps its old model)
-      for (const L3Rcg &l : kL3Rcgs) camcc = camcc || pa == kCamCc + (l.off ? l.off : kCcRearTimerRcg) || pa == kCamCc + kCcFrontTimerRcg;
+      for (const L3Rcg &l : kL3Rcgs) camcc = camcc || (l.off && pa == kCamCc + l.off);
+      for (unsigned n = 0; n < 6; ++n)
+        camcc = camcc || pa == kCamCc + erhaicamera::phyTimerRcg(n);
       uint32_t x = (value & kRcgUpdate) && camcc && src >= 1 && src <= 3 && !pll0Running() ? value : value & ~kRcgUpdate;
       if ((value & kRcgRootEn) && !(inRange(pa, kMclkCc, kMclkCcBytes) && src == 0 && !mclkXo())) x &= ~kRcgRootOff;
       else x |= kRcgRootOff;
@@ -651,6 +718,8 @@ struct Board {
       if (pa == kCamCc + b.off) return true;
     for (uint32_t o : {kCcCamnocNrtAxi, kCcCamnocRtIfeLite, kCcQdssDebugXo})
       if (pa == kCamCc + o) return true;
+    for (unsigned n = 0; n < 6; ++n)
+      if (pa == kCamCc + erhaicamera::phyBranch(n) || pa == kCamCc + erhaicamera::phyTimerBranch(n)) return true;
     for (unsigned n = 0; n < kMclkCount; ++n)
       if (pa == kMclkCc + mclkBranch(n)) return true;
     return false;
@@ -659,6 +728,8 @@ struct Board {
   {
     for (const Reg &c : kCcRcgs)
       if (pa == kCamCc + c.off) return true;
+    for (unsigned n = 0; n < 6; ++n)
+      if (pa == kCamCc + erhaicamera::phyTimerRcg(n)) return true;
     for (unsigned n = 0; n < kMclkCount; ++n)
       if (pa == kMclkCc + mclkRcg(n)) return true;
     return false;
@@ -667,7 +738,7 @@ struct Board {
   {
     if (!(value & kCbcrEnable)) return false;
     // A branch under TITAN_TOP runs only with it powered; the MCLK branch at 24 MHz only with the PLL locked.
-    if (pa == kCamCc + kCcCamTopAhb || pa == kCamCc + kCcCci0) return titan();
+    if (pa == kCamCc + kCcCamTopAhb || pa == kCamCc + kCcCci0 || pa == kCamCc + kCcCci1) return titan();
     if ((pa == kMclkCc + mclkBranch(1) || pa == kMclkCc + mclkBranch(4)) &&
         rcgSource(v(kMclkCc + mclkRcg(pa == kMclkCc + mclkBranch(1) ? 1 : 4) + 4)) == 3)
       return v(kMclkCc + kMclkPll) & kPllLockDet;
@@ -684,10 +755,12 @@ struct Board {
   }
   static uint32_t rcgOfBranch(uint32_t off)
   {
+    for (unsigned n = 0; n < 6; ++n) {
+      if (off == erhaicamera::phyBranch(n)) return kCcCphyRxRcg;
+      if (off == erhaicamera::phyTimerBranch(n)) return erhaicamera::phyTimerRcg(n);
+    }
     switch (off) {
-    case kCcRearPhy: case kCcFrontPhy: case kCcIfeLiteCphyRx: case kCcCsidCsiphyRx: return kCcCphyRxRcg;
-    case kCcRearTimer: return kCcRearTimerRcg;
-    case kCcFrontTimer: return kCcFrontTimerRcg;
+    case kCcIfeLiteCphyRx: case kCcCsidCsiphyRx: return kCcCphyRxRcg;
     case kCcCamnocRtAxi: case kCcCamnocNrtAxi: return kCcCamnocRtAxiRcg;
     case kCcIfeLite: case kCcCamnocRtIfeLite: return kCcIfeLiteRcg;
     case kCcIfeLiteCsid: return kCcIfeLiteCsidRcg;
@@ -714,6 +787,7 @@ struct Board {
     for (auto it = r.begin(); it != r.end();) {
       const uint64_t pa = it->first;
       const bool camss = inRange(pa, kCsidLite0, kCsidLiteBytes) || inRange(pa, kTfeLite0, kTfeLiteBytes) ||
+                         inRange(pa, csiphyBase(1), kCsiphyBytes) || inRange(pa, csiphyBase(3), kCsiphyBytes) ||
                          inRange(pa, csiphyBase(4), kCsiphyBytes) || inRange(pa, csiphyBase(5), kCsiphyBytes);
       it = camss ? r.erase(it) : std::next(it);
     }
@@ -762,20 +836,26 @@ struct Board {
   bool phyReady(unsigned n) const
   {
     const uint64_t b = csiphyBase(n), cm = b + kCsiphyTableCommon;
-    const SensorFacts &sf = kSensors[n == 5 ? 0 : 1];
+    const SensorFacts &sf = sensorFacts(sensorForPhy(n));
     if (sf.cphy) {
       if (v(cm + 4 * 5) != 0x2au || v(cm + 4 * 6) != kCsiphyPwrdnB || v(cm + 4 * 7) != 0x7au || v(cm + 4 * 0) != 0x0eu)
         return false;
-      for (const CsiphyCphyReg &e : kCsiphyCphyRate8750)
+      for (unsigned i = 0; i < sf.cphy3phCount; ++i) {
+        const CsiphyCphyReg &e = sf.cphy3ph[i];
         if (v(b + e.addr) != e.value) return false;
+      }
+      for (unsigned i = 0; i < sf.cphyRateCount; ++i) {
+        const CsiphyCphyReg &e = sf.cphyRate[i];
+        if (v(b + e.addr) != e.value) return false;
+      }
       return true;
     }
-    if (v(cm + 4 * 5) != 0xd5 || v(cm + 4 * 6) != 1 || v(cm + 4 * 7) != 2) return false;
+    if (v(cm + 4 * 5) != csiphyLaneMask(sf.lanes) || v(cm + 4 * 6) != 1 || v(cm + 4 * 7) != 2 || v(cm + 4 * 0) != 0)
+      return false;
     const uint8_t settle = csiphySettle(sf.linkHz, 400000000);
     for (const CsiphyLaneReg &e : kCsiphyLaneRegs) {
       if (e.kind == 7) continue;
       if (v(b + e.offset) != (e.kind == 2 ? settle : e.value)) {
-        // a register written twice (0x094: 0x00, then 0x07) holds its last value: only the last entry per offset counts
         bool later = false;
         for (const CsiphyLaneReg *q = &e + 1; q < kCsiphyLaneRegs + sizeof kCsiphyLaneRegs / sizeof kCsiphyLaneRegs[0]; ++q)
           later = later || (q->offset == e.offset && q->kind != 7);
@@ -787,14 +867,14 @@ struct Board {
   bool streamReady() const
   {
     const unsigned n = phyOf();
-    if (n != 4 && n != 5) return false;
-    const bool rear = n == 5;
-    const SensorFacts &sf = kSensors[rear ? 0 : 1];
-    const Slave &s = rear ? rearSlave : frontSlave;
+    if (n != 1 && n != 3 && n != 4 && n != 5) return false;
+    const Sensor which = sensorForPhy(n);
+    const SensorFacts &sf = sensorFacts(which);
+    const Slave &s = slaveFor(which);
     auto it = s.reg.find(0x0100);
     const unsigned expectSrc = sf.mclkHz == kXoHz ? 0u : 3u;
-    const bool sensorOn = it != s.reg.end() && (it->second & 1) && !sensorMute && sensorReady(rear) &&
-                          (!rear || rcgSource(v(kMclkCc + mclkRcg(1) + kRcgCfg)) == expectSrc);
+    const bool sensorOn = it != s.reg.end() && (it->second & 1) && !sensorMute && sensorReady(which) &&
+                          rcgSource(v(kMclkCc + mclkRcg(sf.mclk) + kRcgCfg)) == expectSrc;
     const uint64_t c = kCsidLite0;
     const uint32_t expectRxCfg0 = sf.cphy ? csidRxCfg0Cphy(n) : csidRxCfg0(sf.lanes, n);
     const bool csid = v(c + kCsidRxCfg0) == expectRxCfg0 && (v(c + kCsidRdiCfg0) & kRdiCfg0Enable) && v(c + kCsidRdiCtrl) == 1 &&
@@ -875,8 +955,9 @@ struct Board {
   void produceFrame()
   {
     const uint64_t c = kCsidLite0;
-    const bool rear = phyOf() == 5;
-    const auto &sensor = rear ? rearSlave.reg : frontSlave.reg;
+    const Sensor which = sensorForPhy(phyOf());
+    const bool rear = which == Sensor::rear;
+    const auto &sensor = slaveFor(which).reg;
     auto at = [&](uint16_t a) -> unsigned { return sensor.count(a) ? sensor.at(a) : 0; };
     const unsigned width = unsigned(at(0x034c)) << 8 | at(0x034d);
     const unsigned frame = framesWritten + 1;
@@ -898,9 +979,9 @@ struct Board {
     if (frameHook) frameHook(frame, true);
     const uint32_t bpl = raw10Bytes(width), stride = framePadded ? (bpl + 15u) & ~15u : bpl;
     const bool bars = rear && rearSlave.reg.count(0x0601) && rearSlave.reg.at(0x0601) == 2;
-    const unsigned si = rear ? 0 : 1;
-    const uint64_t eg = sceneEgSet[si] ? sceneEg[si] : controlsEg(rear);   // the controls of the frame before
-    sceneEg[si] = controlsEg(rear);
+    const unsigned si = unsigned(which);
+    const uint64_t eg = sceneEgSet[si] ? sceneEg[si] : controlsEg(which);   // the controls of the frame before
+    sceneEg[si] = controlsEg(which);
     sceneEgSet[si] = 1;
     const uint64_t lit = scene[si] * eg / 1000;
     const unsigned sceneValue = sceneBlack ? 64 : scene[si] ? unsigned(64 + (lit > 959 ? 959 : lit)) : 300;
@@ -939,49 +1020,83 @@ struct Board {
   }
 
   // --------------------------------------------------------------------------------------------------------------- CCI
-  void cciWrite(uint32_t off, uint32_t value)
+  static uint16_t sensorId(const Sensor which, uint16_t rearId, uint16_t frontId, uint16_t ultraId, uint16_t teleId)
   {
-    const unsigned m = kCciMaster;
+    switch (which) {
+    case Sensor::rear: return rearId;
+    case Sensor::front: return frontId;
+    case Sensor::ultrawide: return ultraId;
+    case Sensor::tele: return teleId;
+    }
+    return 0;
+  }
+  void cciWrite(unsigned c, uint32_t off, uint32_t value)
+  {
+    const uint64_t base = c ? kCci1 : kCci0;
+    auto &cq = cci[c];
     if (off == kCciResetCmd) {
-      queue[0].clear();
-      queue[1].clear();
-      r[kCci0 + kCciIrqStatus] |= kCciRstDone;
-      r[kCci0 + cciCurCount(m, 0)] = r[kCci0 + cciCurCount(m, 1)] = 0;
+      const auto clearMaster = [&](unsigned m) {
+        for (unsigned q = 0; q < 2; ++q) {
+          cq.queue[m][q].clear();
+          r[base + cciCurCount(m, q)] = 0;
+        }
+      };
+      if (value == kCciResetM0) clearMaster(0);
+      else if (value == kCciResetM1) clearMaster(1);
+      else { clearMaster(0); clearMaster(1); }
+      r[base + kCciIrqStatus] |= kCciRstDone;
       return;
     }
     if (off == kCciHaltReq) {
-      r[kCci0 + kCciIrqStatus] |= cciHaltAck(m);
+      for (unsigned m = 0; m < 2; ++m)
+        if (value & (1u << m)) r[base + kCciIrqStatus] |= cciHaltAck(m);
       return;
     }
     if (off == kCciIrqClear) {
-      r[kCci0 + kCciIrqStatus] &= ~value;
+      r[base + kCciIrqStatus] &= ~value;
       return;
     }
-    for (unsigned q = 0; q < 2; ++q)
-      if (off == cciLoad(m, q)) {
-        queue[q].push_back(value);
-        r[kCci0 + cciCurCount(m, q)] = uint32_t(queue[q].size());
-        return;
-      }
+    for (unsigned m = 0; m < 2; ++m)
+      for (unsigned q = 0; q < 2; ++q)
+        if (off == cciLoad(m, q)) {
+          cq.queue[m][q].push_back(value);
+          r[base + cciCurCount(m, q)] = uint32_t(cq.queue[m][q].size());
+          return;
+        }
     if (off == kCciQueueStart) {
       ++cciStarts;
-      for (unsigned q = 0; q < 2; ++q)
-        if (value & (1u << (2 * m + q))) runQueue(q);
+      for (unsigned m = 0; m < 2; ++m)
+        for (unsigned q = 0; q < 2; ++q)
+          if (value & (1u << (2 * m + q))) runQueue(c, m, q);
       return;
     }
-    r[kCci0 + off] = value;
+    r[base + off] = value;
   }
-  void runQueue(unsigned q)
+  void runQueue(unsigned c, unsigned m, unsigned q)
   {
-    const unsigned m = kCciMaster;
-    if (v(kCci0 + cciExecCount(m, q)) != queue[q].size()) violations.push_back("CCI queue started without EXEC_WORD_CNT");
+    const uint64_t base = c ? kCci1 : kCci0;
+    auto &queue = cci[c].queue[m][q];
+    if (v(base + cciExecCount(m, q)) != queue.size()) violations.push_back("CCI queue started without EXEC_WORD_CNT");
+    Sensor which = Sensor::rear;
+    bool valid = true;
+    if (c == 0 && m == 1) which = Sensor::rear;
+    else if (c == 0 && m == 0) which = Sensor::ultrawide;
+    else if (c == 1 && m == 0) which = Sensor::tele;
+    else valid = false;
+    const auto &bs = sensorBoard(which);
+    const auto &sf = sensorFacts(which);
+    Slave &slave = slaveFor(which);
+    const unsigned sda = kPins[bs.sdaPin].gpio, scl = kPins[bs.sclPin].gpio;
+    const bool cciPinsPulled = valid &&
+        pinFunction(v(tlmmCfg(sda))) == 1 && pinFunction(v(tlmmCfg(scl))) == 1 &&
+        (v(tlmmCfg(sda)) & kTlmmPullMask) == 3 && (v(tlmmCfg(scl)) & kTlmmPullMask) == 3 &&
+        pulled(sda) && pulled(scl);
     uint8_t address = 0;
     uint32_t status = 0;
     bool error = false;
     std::vector<uint8_t> bytes;
-    const bool cciPinsPulled = (v(tlmmCfg(115)) & kTlmmPullMask) == 3 && (v(tlmmCfg(116)) & kTlmmPullMask) == 3;
-    for (size_t i = 0; i < queue[q].size() && !error; ++i) {
-      const uint32_t w = queue[q][i], cmd = w & 0xf;
+    for (size_t i = 0; i < queue.size() && !error; ++i) {
+      const uint32_t w = queue[i], cmd = w & 0xf;
       if (cmd == kCciSetParam) {
         address = uint8_t((w >> 4) & 0x7f);
       } else if (cmd == kCciWrite) {
@@ -989,50 +1104,54 @@ struct Board {
         bytes.clear();
         for (unsigned b = 1; b <= count; ++b) {
           const size_t word = i + b / 4;
-          bytes.push_back(uint8_t(queue[q][word] >> (8 * (b % 4))));
+          bytes.push_back(uint8_t(queue[word] >> (8 * (b % 4))));
         }
         i += (count + 1 + 3) / 4 - 1;
         const bool exposure = count >= 2 && uint16_t(bytes[0] << 8 | bytes[1]) == 0x0202;
         if (exposure) ++exposureWrites;
-        if (!cciPinsPulled || address != rearSlave.address || !sensorReady(true) ||
+        if (!valid || !cciPinsPulled || address != slave.address || !sensorReady(which) ||
             (exposure && controlFailAfter && exposureWrites == controlFailAfter)) {
           error = true;
           status |= cciNack(m, q) | (1u << 13);
           break;
         }
-        if (count >= 2) rearSlave.pointer = uint16_t(bytes[0] << 8 | bytes[1]);
-        for (unsigned b = 2; b < count; ++b) rearSlave.reg[rearSlave.pointer++] = bytes[b];
+        if (count >= 2) slave.pointer = uint16_t(bytes[0] << 8 | bytes[1]);
+        for (unsigned b = 2; b < count; ++b) slave.reg[slave.pointer++] = bytes[b];
       } else if (cmd == kCciRead) {
         const unsigned count = (w >> 4) & 0xf;
-        if (!cciPinsPulled || address != rearSlave.address || !sensorReady(true)) {
+        if (!valid || !cciPinsPulled || address != slave.address || !sensorReady(which)) {
           error = true;
           status |= cciNack(m, q) | (1u << 13);
           break;
         }
         std::vector<uint8_t> data = {uint8_t(address << 1 | 1)};
+        const uint16_t id = sensorId(which, rearId, frontId, ultraId, teleId);
+        const bool pageOk = which != Sensor::ultrawide ||
+            (slave.reg.count(0xfcfc) && slave.reg[0xfcfc] == 0x40 && slave.reg.count(0xfcfd) && slave.reg[0xfcfd] == 0x00);
         for (unsigned b = 0; b < count; ++b) {
-          const uint16_t p = rearSlave.pointer++;
-          uint8_t val = rearSlave.reg.count(p) ? rearSlave.reg[p] : 0;
-          if (p == 0x0016) val = uint8_t(rearId >> 8);
-          if (p == 0x0017) val = uint8_t(rearId);
+          const uint16_t p = slave.pointer++;
+          uint8_t val = slave.reg.count(p) ? slave.reg[p] : 0;
+          if (p == sf.idReg) val = pageOk ? uint8_t(id >> 8) : 0;
+          if (p == sf.idReg + 1) val = pageOk ? uint8_t(id) : 0;
           data.push_back(val);
         }
-        readFifo.clear();
+        auto &fifo = cci[c].readFifo[m];
+        fifo.clear();
         for (size_t b = 0; b < data.size(); b += 4) {
           uint32_t word = 0;
           for (size_t k = 0; k < 4 && b + k < data.size(); ++k) word |= uint32_t(data[b + k]) << (8 * k);
-          readFifo.push_back(word);
+          fifo.push_back(word);
         }
-        if (count % 4 == 3) readFifo.push_back(0);   // the controller's count / 4 + 1 words
-        r[kCci0 + cciReadLevel(m)] = uint32_t(readFifo.size());
+        if (count % 4 == 3) fifo.push_back(0);   // the controller's count / 4 + 1 words
+        r[base + cciReadLevel(m)] = uint32_t(fifo.size());
         status |= cciRdDone(m);
       } else if (cmd == kCciReport) {
         status |= cciQReport(m, q);
       }
     }
-    queue[q].clear();
-    r[kCci0 + cciCurCount(m, q)] = 0;
-    r[kCci0 + kCciIrqStatus] |= status;
+    queue.clear();
+    r[base + cciCurCount(m, q)] = 0;
+    r[base + kCciIrqStatus] |= status;
   }
 
   // ------------------------------------------------------------------------------------------------------------- PMIC
@@ -1102,7 +1221,7 @@ struct Board {
   {
     std::map<uint64_t, uint32_t> s;
     for (auto &[pa, val] : r)
-      if (!inRange(pa, kCci0, kCci0Bytes)) s[pa] = val;
+      if (!inRange(pa, kCci0, kCci0Bytes) && !inRange(pa, kCci1, kCci1Bytes)) s[pa] = val;
     // The rails' enables (a withdrawn vote leaves the mode and set point votes, as Sm8750WcnRails.h does: compared apart).
     for (unsigned i = 0; i < ldo.size(); ++i) s[0xf000000000ull + i] = uint32_t(ldo[i].en) << 8;
     return s;
@@ -1116,16 +1235,43 @@ struct TestOps {
     explicit SmmuGuard(TestOps &o): b(o.b) { CHECK(!b.smmuHeld); b.smmuHeld=true; }
     ~SmmuGuard() { b.smmuHeld=false; }
   };
-  bool rearReset(bool high) {
-    CHECK(ERHAI_CAMERA_REAR_RESET_PPID==0x88c);
-    bool ok=erhaicamera::pmicReset(high,
-      [&](uint8_t reg,uint8_t &value) { value=b.resetRegs[reg]; return true; },
-      [&](uint8_t reg,uint8_t value) { b.resetRegs[reg]=value; return true; });
-    b.rearReleased=ok && high;
-    b.at[high ? Board::tRearReset : Board::tRearResetLow]=b.now;
-    return ok;
+  bool pmicGpio(uint16_t ppid, bool high) {
+    if (ppid == ERHAI_CAMERA_REAR_VANA_PPID) {
+      CHECK(ppid == 0x88e);
+      b.rearVanaOn = high;
+      return true;
+    }
+    if (ppid == ERHAI_CAMERA_REAR_RESET_PPID || ppid == ERHAI_CAMERA_TELE_RESET_PPID) {
+      auto &regs = ppid == ERHAI_CAMERA_REAR_RESET_PPID ? b.resetRegs : b.teleResetRegs;
+      const bool ok = erhaicamera::pmicReset(high,
+        [&](uint8_t reg,uint8_t &value) { value=regs[reg]; return true; },
+        [&](uint8_t reg,uint8_t value) { regs[reg]=value; return true; });
+      if (ppid == ERHAI_CAMERA_REAR_RESET_PPID) {
+        CHECK(ppid == 0x88c);
+        b.rearReleased = ok && high;
+        b.at[high ? Board::tRearReset : Board::tRearResetLow] = b.now;
+      } else {
+        CHECK(ppid == 0x68c);
+        b.teleReleased = ok && high;
+        b.at[high ? Board::tTeleReset : Board::tTeleResetLow] = b.now;
+      }
+      return ok;
+    }
+    CHECK(false);
+    return false;
   }
-  bool rearVana(bool high) { CHECK(ERHAI_CAMERA_REAR_VANA_PPID == 0x88e); b.rearVanaOn = high; return true; }
+  bool page(const erhaicamera::BoardSensor &board, unsigned reg, unsigned bytes, unsigned value) {
+    for (unsigned i = 0; i < 4; ++i)
+      if (kSensorBoards[i].address == board.address && kSensorBoards[i].sdaPin == board.sdaPin &&
+          kSensorBoards[i].resetPpid == board.resetPpid) {
+        Slave &s = b.slaveFor(Sensor(i));
+        for (unsigned k = 0; k < bytes; ++k) s.reg[reg + k] = uint8_t(value >> (8 * (bytes - 1 - k)));
+        ++b.quietStores;
+        return true;
+      }
+    CHECK(false);
+    return false;
+  }
 
   explicit TestOps(Board &board) : b(board) {}
   Board &b;
@@ -1294,12 +1440,13 @@ struct TestOps {
     LiveSlotState state[3]={slotWriting,slotFree,slotFree}; Sm8750CameraLiveFrame frames[3]={};
     // Model the UserClient's private CPU copy; clients never map the DMA target.
     std::vector<uint8_t> payload(raw,raw+result.frameBytes);
-    frames[0]=describeLiveFrame(result.which==Sensor::rear ? kSm8750CameraRear:kSm8750CameraFront,
+    const uint32_t abiSensor = sensorAbi(result.which);
+    frames[0]=describeLiveFrame(abiSensor,
         0,result.width,result.height,result.frameBytes,result.exposure,result.gain,seq,sof,missing);
     state[0]=slotReady;
     const unsigned slot=leaseOldest(state,frames); CHECK(slot==0);
     const auto &f=frames[slot];
-    CHECK(f.bytes==payload.size() && f.stride*f.height==f.bytes && f.bayer==kSm8750CameraBGGR && f.black==64);
+    CHECK(f.bytes==payload.size() && f.stride*f.height==f.bytes && f.bayer==sensorBayer(abiSensor) && f.black==64);
     CHECK(sm8750Raw10(payload.data(),0)>f.black);
     CHECK(releaseLease(state,frames,{2,slot,seq}));
     ++liveFrames;
@@ -1416,56 +1563,220 @@ static void verify(const Board &b) {
   CHECK(b.violations.empty());
   CHECK(!b.smmuHeld);
 }
+static bool anyResetReleased(const Board &b)
+{
+  return b.rearReleased || b.pinHigh(7) || b.pinHigh(178) || b.teleReleased;
+}
 static void testBoard() {
   CHECK(kSensors[0].address==0x1a && kSensors[0].idValue==0x9186 && kSensors[0].csiphy==5 && kSensors[0].cphy);
   CHECK(kSensors[1].address==0x10 && kSensors[1].idValue==0x0615 && kSensors[1].csiphy==4 && !kSensors[1].cphy);
   CHECK(kSensors[0].mclkHz==19200000 && kSensors[1].mclkHz==19200000);
-  CHECK(csiphyBase(4)==0xadb1000 && csiphyBase(5)==0xadb3000);
+  CHECK(kSensors[2].address==0x2d && kSensors[2].idValue==0x38e5 && kSensors[2].idReg==0x0000 && kSensors[2].csiphy==1 &&
+        kSensors[2].cphy && kSensors[2].mclk==0 && kSensors[2].lanes==3 && kSensors[2].linkHz==1996800000u &&
+        kSensors[2].cphyRate==kCsiphyCphyRate20GspsUltrawide &&
+        kSensors[2].cphyRateCount==sizeof kCsiphyCphyRate20GspsUltrawide / sizeof kCsiphyCphyRate20GspsUltrawide[0] &&
+        kSensors[2].cphy3ph==kCsiphyCphy3ph8750 &&
+        kSensors[2].cphy3phCount==sizeof kCsiphyCphy3ph8750 / sizeof kCsiphyCphy3ph8750[0]);
+  CHECK(kSensors[3].address==0x1a && kSensors[3].idValue==0x8202 && kSensors[3].idAlt==0x8206 && kSensors[3].csiphy==3 &&
+        kSensors[3].cphy && kSensors[3].mclk==3 && kSensors[3].lanes==3 && kSensors[3].linkHz==782400000u &&
+        kSensors[3].cphyRate==kCsiphyCphyRate17GspsTele &&
+        kSensors[3].cphyRateCount==sizeof kCsiphyCphyRate17GspsTele / sizeof kCsiphyCphyRate17GspsTele[0] &&
+        kSensors[3].cphy3ph==kCsiphyCphy3phTele &&
+        kSensors[3].cphy3phCount==sizeof kCsiphyCphy3phTele / sizeof kCsiphyCphy3phTele[0]);
+  CHECK(sensorBoard(Sensor::rear).cci==1 && sensorBoard(Sensor::rear).cciMaster==1 &&
+        sensorBoard(Sensor::ultrawide).cci==1 && sensorBoard(Sensor::ultrawide).cciMaster==0 &&
+        sensorBoard(Sensor::tele).cci==2 && sensorBoard(Sensor::tele).cciMaster==0);
+  CHECK(sensorBoard(Sensor::ultrawide).resetPin==kPinUltraReset && sensorBoard(Sensor::ultrawide).resetPpid==0);
+  CHECK(sensorBoard(Sensor::tele).resetPpid==0x68c && sensorBoard(Sensor::tele).resetPin==erhaicamera::kNoPin);
+  for (Sensor w : {Sensor::rear, Sensor::front, Sensor::ultrawide, Sensor::tele}) {
+    const unsigned wantPhy09 = w == Sensor::front ? kRailL3i : kRailL1f;
+    CHECK(sensorBoard(w).railPhy09 == wantPhy09 && sensorBoard(w).railPhy12 == kRailCsiphy1p2);
+  }
+  CHECK(kSensors[0].linkHz == ERHAI_CAMERA_REAR_LINK_HZ && kSensors[0].linkHz == 731200000u);
+  CHECK(sensorBayer(kSm8750CameraRear)==kSm8750CameraRGGB && sensorBayer(kSm8750CameraFront)==kSm8750CameraRGGB &&
+        sensorBayer(kSm8750CameraUltrawide)==kSm8750CameraGBRG && sensorBayer(kSm8750CameraTele)==kSm8750CameraGBRG);
+  // Validate PMIC SID mapping for every board rail prefix (PM8550 b=1, PM8550VE f=5 g=6 i=8, PM8550VS/PM8010 m=12).
+  for (unsigned i = 0; i < kRailCount; ++i) {
+    const char p = kRails[i].cmdDb[3];
+    const uint8_t wantSid = p=='b' ? 1 : p=='f' ? 5 : p=='g' ? 6 : p=='i' ? 8 : p=='m' ? 12 : 0;
+    CHECK(wantSid != 0 && kRails[i].sid == wantSid);
+  }
+  CHECK(kPinCount==14 && kRailCount==19 && sharedRail(kRailCsiphy1p2) && sharedRail(kRailL1f) && sharedRail(kRailL3i));
+  CHECK(!sharedRail(kRailUltraVddio) && !sharedRail(kRailTeleVaf));
+  CHECK(kPins[kPinUltraSda].gpio==113 && kPins[kPinUltraScl].gpio==114 && kPins[kPinTeleSda].gpio==117 &&
+        kPins[kPinTeleScl].gpio==118 && kPins[kPinUltraMclk].gpio==89 && kPins[kPinTeleMclk].gpio==92 &&
+        kPins[kPinUltraReset].gpio==178);
+  CHECK(csiphyBase(1)==0xadab000 && csiphyBase(3)==0xadaf000 && csiphyBase(4)==0xadb1000 && csiphyBase(5)==0xadb3000);
   CHECK(csiTimerRcg(4)==0x10084 && csiTimerBranch(5)==0x100bc && csiphyBranch(5)==0x100c0);
+  {
+    Board b;
+    auto set16 = [&](Slave &s, uint16_t reg, unsigned v) { s.reg[reg]=uint8_t(v>>8); s.reg[reg+1]=uint8_t(v); };
+    for (Sensor w : {Sensor::rear, Sensor::tele}) {
+      Slave &s = b.slaveFor(w);
+      set16(s, 0x0202, 1000); set16(s, 0x020e, 0x0100);
+      set16(s, 0x0204, 0); CHECK(b.controlsEg(w)==1000);
+      set16(s, 0x0204, 8192); CHECK(b.controlsEg(w)==2000);
+      set16(s, 0x0204, 15360); CHECK(b.controlsEg(w)==16000);
+    }
+    set16(b.frontSlave, 0x0202, 1000); set16(b.frontSlave, 0x020e, 0x0100);
+    set16(b.frontSlave, 0x0204, 0); CHECK(b.controlsEg(Sensor::front)==1000);
+    set16(b.frontSlave, 0x0204, 512); CHECK(b.controlsEg(Sensor::front)==2000);
+    set16(b.frontSlave, 0x0204, 960); CHECK(b.controlsEg(Sensor::front)==16000);
+    set16(b.ultraSlave, 0x0202, 1000); set16(b.ultraSlave, 0x020e, 0x0100);
+    set16(b.ultraSlave, 0x0204, 0x20); CHECK(b.controlsEg(Sensor::ultrawide)==1000);
+    set16(b.ultraSlave, 0x0204, 0x40); CHECK(b.controlsEg(Sensor::ultrawide)==2000);
+    set16(b.ultraSlave, 0x0204, 0x200); CHECK(b.controlsEg(Sensor::ultrawide)==16000);
+  }
   Rig r; auto before=r.b.stores; auto survey=r.survey();
   CHECK(r.b.stores==before && survey.mclk.read); verify(r.b);
+  // Verify CCI1 survey + busy refusal when CCI1 is clocked with queued words on master 0.
+  {
+    Rig cr;
+    cr.b.r[kCamCc + kGdscTitanTop] = kGdscPwrOn;
+    cr.b.r[kCamCc + kCcCamTopAhb] = kCbcrEnable;
+    cr.b.r[kCamCc + kCcCci1] = kCbcrEnable;
+    cr.b.r[kCci1 + cciCurCount(0, 0)] = 2;
+    auto cs = cr.survey();
+    CHECK(cs.cci[1].read && cs.cci[1].m[0].curCount[0] == 2);
+    CHECK(sensorRefusal(cs, Sensor::tele, BusChoice{}) != nullptr);
+    CHECK(sensorRefusal(cs, Sensor::ultrawide, BusChoice{}) == nullptr);
+  }
+}
+static void testExposureFacts() {
+  for (Sensor w : {Sensor::rear, Sensor::front, Sensor::ultrawide, Sensor::tele}) {
+    const ExposureFacts &f = w==Sensor::rear ? kRearExposure : w==Sensor::front ? kFrontExposure :
+                              w==Sensor::ultrawide ? kUltraExposure : kTeleExposure;
+    CHECK(f.eReg==0x0202 && f.eBytes==2 && f.gReg==0x0204 && f.gBytes==2);
+    CHECK(f.gMin==1024 && f.gMax==16384 && f.gUnit==1024);
+  }
+  CHECK(kRearExposure.eMin==8 && kRearExposure.eMargin==48);
+  CHECK(kFrontExposure.eMin==8 && kFrontExposure.eMargin==48);
+  CHECK(kUltraExposure.eMin==8 && kUltraExposure.eMargin==48);
+  CHECK(kTeleExposure.eMin==8 && kTeleExposure.eMargin==48);
+  const auto *um = tableMode(sensorModeName(Sensor::ultrawide), mode(Sensor::ultrawide,true).width, mode(Sensor::ultrawide,true).height);
+  const auto *tm = tableMode(sensorModeName(Sensor::tele), mode(Sensor::tele,true).width, mode(Sensor::tele,true).height);
+  CHECK(um && um->c==6408 && tm && tm->c==6336);
+  uint32_t e=0, g=0;
+  CHECK(aeSplit(kUltraExposure, 6408u-48, 1ull<<40, e, g) && e==6360 && g==16384);
+  CHECK(aeSplit(kTeleExposure, 6336u-48, 1ull<<40, e, g) && e==6288 && g==16384);
+  CHECK(aeSplit(kRearExposure, 7528u-48, 1ull<<40, e, g) && e==7480 && g==16384);
+  CHECK(aeSplit(kFrontExposure, 7642u-48, 1ull<<40, e, g) && e==7594 && g==16384);
+  // Minimum exposure extreme must also stay within SmartSens::controls bounds (>= 8).
+  CHECK(aeSplit(kUltraExposure, 6408u-48, 1, e, g) && e==8 && g==1024);
+  CHECK(aeSplit(kTeleExposure, 6336u-48, 1, e, g) && e==8 && g==1024);
 }
 static void testSensors() {
-  for (auto which:{Sensor::rear,Sensor::front}) for (bool gpio:{false,true}) {
-    Rig r; PowerOptions po; po.rearCci=!gpio;
+  auto checkRun = [&](Sensor which, const PowerOptions &po, const char *bus) {
+    Rig r;
     auto res=r.run(which,po);
-    if (!res.idOk) printf("L2 sensor=%u failure=%s step=%d id=%x\n",unsigned(which),failureName(res.failure),res.failedStep,res.id);
+    if (!res.idOk) printf("L2 sensor=%u bus=%s failure=%s step=%d id=%x\n",unsigned(which),res.bus?res.bus:"-",
+                          failureName(res.failure),res.failedStep,res.id);
     CHECK(res.idOk && res.cleanOff && res.mclkHz==19200000u && res.sensorWrites==0);
-    CHECK(!r.b.rearReleased && !r.b.pinHigh(7));
+    if (bus) CHECK(res.bus && !std::strcmp(res.bus,bus));
+    else CHECK(res.bus && res.bus[0]);
+    CHECK(!anyResetReleased(r.b));
+    for (unsigned i=0;i<kRailCount;++i) if (!sharedRail(i)) CHECK(!r.b.railOn(i));
+    const unsigned wantPhy09 = which == Sensor::front ? kRailL3i : kRailL1f;
+    CHECK(r.b.railOn(kRailCsiphy1p2) && r.b.railOn(wantPhy09));
+    if (which==Sensor::ultrawide) CHECK(r.b.ultraSlave.reg[0xfcfc]==0x40 && r.b.ultraSlave.reg[0xfcfd]==0x00);
+    if (which==Sensor::tele) CHECK(r.b.teleResetRegs.count(0x44) && r.b.teleResetRegs[0x44]==0);
+    verify(r.b);
+    return res;
+  };
+  for (auto which:{Sensor::rear,Sensor::front}) for (bool gpio:{false,true}) {
+    PowerOptions po; po.rearCci=!gpio;
+    const char *bus = which==Sensor::rear ? (po.rearCci ? "CCI0 master 1" : nullptr) : "software I2C gpio4/5";
+    checkRun(which,po,bus);
+  }
+  checkRun(Sensor::ultrawide,PowerOptions{},"CCI0 master 0");
+  checkRun(Sensor::tele,PowerOptions{},"CCI1 master 0");
+  { Rig r; r.b.teleId=0x8206; auto res=r.run(Sensor::tele,PowerOptions{});
+    CHECK(res.idOk && res.id==0x8206 && res.cleanOff); verify(r.b); }
+  for (int failedRail:{int(kRailRearVddd),int(kRailRearVddio),int(kRailL1f),int(kRailCsiphy1p2)}) {
+    Rig r; r.b.vrmFail=failedRail; auto res=r.run(Sensor::rear,PowerOptions{});
+    CHECK(!res.idOk); CHECK(!anyResetReleased(r.b));
     for (unsigned i=0;i<kRailCsiphy1p2;++i) CHECK(!r.b.railOn(i));
-    CHECK(r.b.railOn(kRailCsiphy1p2) && r.b.railOn(which==Sensor::rear ? kRailL3i:kRailL1f));
     verify(r.b);
   }
-  for (int failedRail:{int(kRailRearVddd),int(kRailRearVddio),int(kRailL3i),int(kRailCsiphy1p2)}) {
-    Rig r; r.b.vrmFail=failedRail; auto res=r.run(Sensor::rear,PowerOptions{});
-    CHECK(!res.idOk); CHECK(!r.b.rearReleased);
-    for (unsigned i=0;i<kRailCsiphy1p2;++i) CHECK(!r.b.railOn(i));
+  for (int failedRail:{int(kRailUltraVddio),int(kRailTeleVddio)}) {
+    Sensor which = failedRail==int(kRailUltraVddio) ? Sensor::ultrawide : Sensor::tele;
+    Rig r; r.b.vrmFail=failedRail; auto res=r.run(which,PowerOptions{});
+    CHECK(!res.idOk && !anyResetReleased(r.b));
+    for (unsigned i=0;i<kRailCount;++i) if (!sharedRail(i)) CHECK(!r.b.railOn(i));
     verify(r.b);
   }
   for(int stop: {211,212,213,214,215}) {
     Rig r; PowerOptions po; po.stopAt=stop;
     auto result=r.run(Sensor::rear,po);
     CHECK(result.failure==Failure::stopped && result.failedStep==-stop && result.cleanOff);
-    CHECK(!r.b.rearReleased); for(unsigned i=0;i<6;++i) CHECK(!r.b.railOn(i)); verify(r.b);
+    CHECK(!anyResetReleased(r.b));
+    for(unsigned i=0;i<kRailCount;++i) if (!sharedRail(i)) CHECK(!r.b.railOn(i));
+    verify(r.b);
   }
-  Rig bad; bad.b.rearId=0x1234; CHECK(!bad.run(Sensor::rear,PowerOptions{}).idOk); verify(bad.b);
+  { Rig bad; bad.b.rearId=0x1234; CHECK(!bad.run(Sensor::rear,PowerOptions{}).idOk); verify(bad.b); }
+  { Rig bad; bad.b.ultraId=0x1234; CHECK(!bad.run(Sensor::ultrawide,PowerOptions{}).idOk); verify(bad.b); }
+  { Rig bad; bad.b.teleId=0x1234; CHECK(!bad.run(Sensor::tele,PowerOptions{}).idOk); verify(bad.b); }
 }
-static void testStream(bool front, bool live, bool full=false) {
+static void testStream(Sensor which, bool live, bool full=false) {
   Rig r; Survey survey=r.survey(); PowerOptions po; Session<TestOps> session(r.ops,po);
   StreamOptions opt; opt.pattern=false; opt.ae=false; opt.frames=2; opt.live=live; opt.full=full;
+  const bool ae = which==Sensor::ultrawide || which==Sensor::tele;
+  if (ae) { opt.ae=true; opt.aeSteps=1; opt.aeSettle=0; }
   if (live) r.ops.liveLimit=4;
-  r.ops.stepHook=[&](int step) { if(step==kStepL3Stream) CHECK(r.b.phyOf()==(front ? 4u:5u)); };
+  r.ops.stepHook=[&](int step) {
+    if (step==kStepL3Sensor2) {
+      if (which==Sensor::ultrawide) {
+        const uint64_t phy=csiphyBase(1), cm=phy+kCsiphyTableCommon;
+        CHECK(r.b.v(cm+4*5)==0x2a && r.b.v(cm+4*6)==kCsiphyPwrdnB && r.b.v(cm+4*7)==0x7a && r.b.v(cm+4*0)==0x0e);
+        CHECK(r.b.v(kCsidLite0+kCsidRxCfg0)==csidRxCfg0Cphy(1));
+        for (const CsiphyCphyReg &e : kCsiphyCphy3ph8750) CHECK(r.b.v(phy+e.addr)==e.value);
+        for (const CsiphyCphyReg &e : kCsiphyCphyRate20GspsUltrawide) CHECK(r.b.v(phy+e.addr)==e.value);
+        CHECK(r.b.v(phy+0x0278)==0x26 && r.b.v(phy+0x020c)==0x2d);
+      } else if (which==Sensor::tele) {
+        const uint64_t phy=csiphyBase(3), cm=phy+kCsiphyTableCommon;
+        CHECK(r.b.v(cm+4*5)==0x2a && r.b.v(cm+4*6)==kCsiphyPwrdnB && r.b.v(cm+4*7)==0x7a && r.b.v(cm+4*0)==0x0e);
+        CHECK(r.b.v(kCsidLite0+kCsidRxCfg0)==csidRxCfg0Cphy(3));
+        for (const CsiphyCphyReg &e : kCsiphyCphy3phTele) CHECK(r.b.v(phy+e.addr)==e.value);
+        for (const CsiphyCphyReg &e : kCsiphyCphyRate17GspsTele) CHECK(r.b.v(phy+e.addr)==e.value);
+        CHECK(r.b.v(phy+0x0278)==0x50);   // 1.7 Gsps row, not the 1.5 Gsps row's 0x3f
+        CHECK(r.b.v(phy+0x0690)==0x03);   // PHY3 tuning from dodge_tele
+      }
+    }
+    if(step==kStepL3Stream) CHECK(r.b.phyOf()==sensorFacts(which).csiphy);
+  };
   Stream<TestOps> stream(r.ops,session,opt);
-  const auto &res=stream.run(front ? Sensor::front:Sensor::rear,r.loader,r.pmic,r.so,survey);
-  if (!res.ok) { printf("L3 front=%u live=%u failedStep=%d\n",front,live,res.failedStep); for(auto &s:r.ops.notes) puts(s.c_str()); }
+  const auto &res=stream.run(which,r.loader,r.pmic,r.so,survey);
+  if (!res.ok) { printf("L3 sensor=%u live=%u failedStep=%d\n",unsigned(which),live,res.failedStep); for(auto &s:r.ops.notes) puts(s.c_str()); }
   CHECK(res.ok && res.cleanOff && res.bufferFreed && r.b.frees==1);
   CHECK(r.b.smmuStores>0 && !r.b.windowLive());
-  CHECK(!r.b.rearReleased && !r.b.pinHigh(7));
-  CHECK(r.b.railOn(kRailCsiphy1p2) && r.b.railOn(front ? kRailL1f:kRailL3i));
-  const auto &reg=front ? r.b.frontSlave.reg:r.b.rearSlave.reg;
-  CHECK(reg.at(0x0100)==0);
-  CHECK(reg.count(0x0200) == 0 || reg.at(0x0200) == 0);
-  CHECK(reg.at(0x0204) >= 0 && reg.at(0x0205) >= 0);
+  CHECK(!anyResetReleased(r.b));
+  CHECK(r.b.railOn(kRailCsiphy1p2) && r.b.railOn(which==Sensor::front ? kRailL3i : kRailL1f));
+  const char *bus = which==Sensor::rear ? "CCI0 master 1" : which==Sensor::front ? "software I2C gpio4/5" :
+                    which==Sensor::ultrawide ? "CCI0 master 0" : "CCI1 master 0";
+  CHECK(res.sensor.bus && !std::strcmp(res.sensor.bus,bus));
+  const auto &reg=r.b.slaveFor(which).reg;
+  CHECK(reg.count(0x0100) && reg.at(0x0100)==0);
+  CHECK(which == Sensor::ultrawide || reg.count(0x0200) == 0 || reg.at(0x0200) == 0);
+  CHECK(reg.count(0x0204) && reg.count(0x0205));
+  if (ae && !live) {
+    const unsigned eMax = mode(which,true).vts - (which==Sensor::ultrawide ? kUltraExposure : kTeleExposure).eMargin;
+    char want[96] = {};
+    std::snprintf(want,sizeof want,"exposure 8..%u, gain 1024..16384 (1024 = 1x)",eMax);
+    const long idx = r.ops.logIndex("ae: the exposure loop:");
+    CHECK(idx >= 0 && r.ops.log[size_t(idx)].find(want) != std::string::npos);
+    CHECK(res.exposure >= 8 && res.exposure <= eMax && res.gain >= 1024 && res.gain <= 16384);
+  }
+  if (which==Sensor::ultrawide || which==Sensor::tele) {
+    const char *prefix = which==Sensor::ultrawide ? "csiphy1: version" : "csiphy3: version";
+    const long idx = r.ops.logIndex(prefix);
+    CHECK(idx >= 0);
+    if (idx >= 0) {
+      const std::string &line = r.ops.log[size_t(idx)];
+      if (which==Sensor::ultrawide) CHECK(line.find("2.0Gsps") != std::string::npos);
+      else CHECK(line.find("1.7Gsps") != std::string::npos);
+    }
+    CHECK(res.settle == csiphySettle(sensorFacts(which).linkHz, 400000000));
+  }
   if(live) CHECK(r.ops.liveFrames==4);
   else if (!r.ops.kept.empty()) {
     const uint32_t ow=(res.width/2u)&~1u, oh=(res.height/2u)&~1u;
@@ -1473,7 +1784,7 @@ static void testStream(bool front, bool live, bool full=false) {
     std::vector<uint8_t> bgra(size_t(ow)*oh*4u);
     ErhaiIspAwbState awb{};
     CHECK(erhaiIspRenderEx(r.ops.kept.data(),r.ops.kept.size(),res.width,res.height,res.stats.stride,
-                           kSensorBayer,64,1,lin.data(),lin.size(),&awb,1.0f,nullptr,
+                           sensorBayer(sensorAbi(which)),64,1,lin.data(),lin.size(),&awb,1.0f,nullptr,
                            0,bgra.data(),size_t(ow)*4u,nullptr,0,ow,oh)==0);
     const uint8_t *mid=bgra.data()+((size_t)(oh/2u)*ow+(ow/2u))*4u;
     CHECK(mid[3]==255 && mid[0]>0);
@@ -1494,7 +1805,7 @@ static void testFailures() {
     const auto &res=stream.run(Sensor::rear,r.loader,r.pmic,r.so,survey);
     CHECK(!res.ok && res.failedStep && !r.b.rearReleased);
     CHECK(!r.b.railOn(kRailRearVddd) && !r.b.railOn(kRailRearVddio) && !r.b.railOn(kRailRearAfvdd));
-    CHECK(r.b.railOn(kRailL3i) && r.b.railOn(kRailCsiphy1p2));
+    CHECK(r.b.railOn(kRailL1f) && r.b.railOn(kRailCsiphy1p2));
     CHECK(!r.b.windowLive() && r.b.allocs==r.b.frees);
     verify(r.b);
   }
@@ -1663,7 +1974,7 @@ static void testLiveTargets() {
   {   // T14a: a failed exposure write drains the armed target, then stops normally
     LiveRun l(false);
     l.opt.ae = true;
-    l.r.ops.stepHook = [&](int step) {   // the first exposure write of the stream's loop (the tables write 0x3e00 too)
+    l.r.ops.stepHook = [&](int step) {   // the first exposure write of the stream's loop (the tables write 0x0202 too)
       if (step == kStepL3Stream) l.r.b.controlFailAfter = l.r.b.exposureWrites + 1;
     };
     const auto &res = l.run();
@@ -1795,7 +2106,7 @@ static void testAntiBanding() {
       l.r.ops.liveLimit = 36;
       const auto &res = l.run();
       dumpOnFailure(l, res, "AntiBanding");
-      uint32_t expectedBand = aeBandLines(front ? 7642u : 6417u, 33333u, hz);
+      uint32_t expectedBand = aeBandLines(front ? 7642u : 7528u, 33333u, hz);
       if (!front && (expectedBand & 1u)) expectedBand = (expectedBand + 1u) & ~1u;
       CHECK(res.ok && res.cleanOff && res.exposure >= expectedBand && (res.exposure % expectedBand) == 0);
       if (!front) CHECK((res.exposure & 1u) == 0);
@@ -1952,8 +2263,12 @@ static void testSmmuL3ScatterGatherAndLifecycle() {
 }
 
 int main() {
-  testBoard(); testSensors(); testClient(); testFailures();
-  testStream(false,false); testStream(true,false); testStream(false,true); testStream(true,true); testStream(false,false,true); testStream(true,false,true);
+  testBoard(); testExposureFacts(); testSensors(); testClient(); testFailures();
+  testStream(Sensor::rear,false); testStream(Sensor::front,false);
+  testStream(Sensor::ultrawide,false); testStream(Sensor::tele,false);
+  testStream(Sensor::rear,true); testStream(Sensor::front,true);
+  testStream(Sensor::ultrawide,true); testStream(Sensor::tele,true);
+  testStream(Sensor::rear,false,true); testStream(Sensor::front,false,true);
   testPairLayout(); testLiveTargets();
   testPllStandbyReopen();
   testAntiBanding();

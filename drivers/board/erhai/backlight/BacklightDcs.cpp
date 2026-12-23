@@ -15,26 +15,24 @@
 #include <stdint.h>
 #include <sys/errno.h>
 #include "ErhaiBacklightBoard.h"
+#include "BacklightDcsCalibration.h"
 
 namespace {
+
+constexpr erhaibacklight::DcsCalibration kCalibration{kMaxLevel, kMaxNits, kNit2Level, kNit100Level};
+static_assert(kMinLevel > 0 && kMinLevel <= kNit2Level && kNit100Level > kNit2Level && kMaxLevel >= kNit100Level,
+              "AA569 backlight calibration anchors must be strictly positive and ordered");
+static_assert(kMaxNits > 100, "AA569 backlight max nits must exceed the 100-nit calibration point");
 
 uint32_t milliFixed(uint32_t fixed) { return (uint64_t(fixed) * 1000 + 32768) >> 16; }
 
 uint32_t nitsToLevel(int32_t fixedNits)
 {
     if (fixedNits <= 0) return 0;
-    const uint64_t maxFixed = uint64_t(kMaxNits) << 16;
-    uint64_t level = (uint64_t(uint32_t(fixedNits)) * kMaxLevel + maxFixed / 2) / maxFixed;
-    if (level > kMaxLevel) level = kMaxLevel;
-    if (!level) level = 1;   // any positive nits remains visible
-    return uint32_t(level);
+    const uint32_t level = kCalibration.nitsToLevel(fixedNits);
+    return level < kMinLevel ? kMinLevel : level;
 }
-
-uint32_t levelToNits(uint32_t level)
-{
-    if (level > kMaxLevel) level = kMaxLevel;
-    return uint32_t((uint64_t(level) * (uint64_t(kMaxNits) << 16) + kMaxLevel / 2) / kMaxLevel);
-}
+uint32_t levelToNits(uint32_t level) { return kCalibration.levelToNits(level); }
 
 class NativeProperties {
  public:
@@ -107,14 +105,14 @@ OSDefineMetaClassAndStructors(ErhaiBacklight, IOService)
 bool ErhaiBacklight::publish(uint32_t level, bool calibration)
 {
     if (level > kMaxLevel) level = kMaxLevel;
-    const uint32_t bootNits = levelToNits(level);
-    const uint32_t maxNits = uint64_t(kMaxNits) << 16;
+    const uint32_t lo = levelToNits(kMinLevel), hi = levelToNits(kMaxLevel);
+    const uint32_t nits = levelToNits(level);
     NativeProperties params(*this);
     if (!params.range("brightness", kMinLevel, kMaxLevel, level) ||
-        !params.range("BrightnessMilliNits", 0, uint64_t(kMaxNits) * 1000, milliFixed(bootNits)) ||
+        !params.range("BrightnessMilliNits", milliFixed(lo), milliFixed(hi), milliFixed(nits)) ||
         !params.commit("IODisplayParameters")) return false;
     if (!calibration) return true;
-    const uint32_t table[] = {0u, maxNits / 2, maxNits};
+    const uint32_t table[] = {lo, levelToNits((kMinLevel + kMaxLevel) / 2), hi};
     NativeProperties props(*this);
     return props.number("lMinProduct", table[0]) && props.number("lMidProduct", table[1]) &&
         props.number("lMaxProduct", table[2]) && props.number("lMinPanel", table[0]) &&

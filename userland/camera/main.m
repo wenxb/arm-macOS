@@ -8,21 +8,25 @@ int main(int argc, const char **argv) { @autoreleasepool {
     unsigned sensor = 0, frames = 1; BOOL probe = NO; NSString *path = nil;
     for (int i=1; i<argc; ++i) {
         if (!strcmp(argv[i], "--probe")) probe = YES;
-        else if ((!strcmp(argv[i], "--rear") || !strcmp(argv[i], "--front")) && i+1<argc) {
-            sensor = !strcmp(argv[i], "--rear") ? kSm8750CameraRear : kSm8750CameraFront;
+        else if ((!strcmp(argv[i], "--rear") || !strcmp(argv[i], "--front") ||
+                  !strcmp(argv[i], "--ultrawide") || !strcmp(argv[i], "--tele")) && i+1<argc) {
+            const char *arg = argv[i];
+            sensor = !strcmp(arg, "--rear") ? kSm8750CameraRear :
+                     !strcmp(arg, "--front") ? kSm8750CameraFront :
+                     !strcmp(arg, "--ultrawide") ? kSm8750CameraUltrawide : kSm8750CameraTele;
             path = @(argv[++i]);
         } else if (!strcmp(argv[i], "--frames") && i+1<argc) {
             char *end = NULL; errno = 0; unsigned long n = strtoul(argv[++i], &end, 10);
             if (errno || !end || *end || !n || n>UINT32_MAX) return 2;
             frames = (unsigned)n;
-        } else { fprintf(stderr, "Usage: erhai-camera --probe | --rear PNG | --front PNG [--frames N]\n"); return 2; }
+        } else { fprintf(stderr, "Usage: erhai-camera --probe | --rear|--front|--ultrawide|--tele PNG [--frames N]\n"); return 2; }
     }
     if (!probe && !sensor) return 2;
     CameraClient *client = [CameraClient new];
     if (![client open]) { fprintf(stderr,"Camera open: 0x%x\n",client.lastError); return 1; }
     // ABI 2 probe takes a real frame on each sensor and reports failure. It does
     // not claim to be a read-only survey or a chip-ID-only diagnostic.
-    for (unsigned s = probe ? 1 : sensor; s <= (probe ? 2 : sensor); ++s) {
+    for (unsigned s = probe ? 1 : sensor; s <= (probe ? kSm8750CameraTele : sensor); ++s) {
         [client close];
         if (![client open] || ![client start:s]) { fprintf(stderr,"Camera start: 0x%x\n",client.lastError); return 1; }
         NSBitmapImageRep *image = nil;

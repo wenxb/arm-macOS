@@ -5,6 +5,8 @@
 #include <stdint.h>
 #include "ErhaiCameraBoard.h"
 #include "SmartSens.h"
+#include "CameraTables.h"
+#include "CameraCphySm8750.h"
 
 namespace sm8750camera {
 
@@ -14,6 +16,7 @@ constexpr uint64_t kCamCc = 0x0ade0000, kCamCcBytes = 0x20000;      // DT clock-
 constexpr uint64_t kMclkCc = 0x01760000, kMclkCcBytes = 0x6000;     // DT clock-controller@1760000 (cambistmclkcc)
 constexpr uint64_t kTlmm = 0x0f100000;                              // DT pinctrl@f100000
 constexpr uint64_t kCci0 = 0x0ac7b000, kCci0Bytes = 0x1000;         // DT cci@ac7b000 (SPI 426 edge; polled here)
+constexpr uint64_t kCci1 = 0x0ac7c000, kCci1Bytes = 0x1000;         // DT cci@ac7c000 (telephoto, master 0)
 constexpr uint64_t kQup2Se1 = 0x00884000;                           // DT i2c@884000 ("i2c9", the front sensor's bus in Ubuntu)
 constexpr uint64_t kSmmu = 0x15000000, kSmmuBytes = 0x100000;       // apps SMMU (MMU-500), read only here
 constexpr uint16_t kCamStream = 0x1c00;                             // DT camss iommus = <&apps_smmu 0x1c00 0x0>
@@ -85,7 +88,8 @@ constexpr unsigned kBranchPollUs = 500;
 // RCGs (CMD at +0: bit 31 ROOT_OFF, bit 1 ROOT_EN, bit 0 UPDATE; CFG at +4: 4:0 half divider (2 d - 1; 0 and 1 divide by 1), 10:8
 // source, 13:12 M/N mode; M +8, N +0xc, D +0x10). Source 0 is the XO (19.2 MHz) in every camcc parent map and in cambistmclkcc's;
 // the reset value of CFG is 0: XO, undivided.
-constexpr uint32_t kCcSlowAhbRcg = 0x10100, kCcFastAhbRcg = 0x100dc, kCcCci0Rcg = 0x1126c, kCcCphyRxRcg = 0x11068, kCcCsidRcg = 0x112c0,
+constexpr uint32_t kCcSlowAhbRcg = 0x10100, kCcFastAhbRcg = 0x100dc, kCcCci0Rcg = 0x1126c, kCcCci1Rcg = 0x11288,
+                   kCcCphyRxRcg = 0x11068, kCcCsidRcg = 0x112c0,
                    kCcRearTimerRcg = erhaicamera::phyTimerRcg(ERHAI_CAMERA_REAR_PHY), kCcFrontTimerRcg = erhaicamera::phyTimerRcg(ERHAI_CAMERA_FRONT_PHY), kCcCamnocRtAxiRcg = 0x112e8, kCcIfeLiteRcg = 0x11150,
                    kCcIfeLiteCsidRcg = 0x1117c, kCcXoRcg = 0x11364;
 constexpr uint32_t kRcgRootOff = 1u << 31, kRcgRootEn = 1u << 1, kRcgUpdate = 1u << 0;
@@ -114,7 +118,8 @@ constexpr Reg kCcBranches[] = {
   {"tfe0", kCcTfe0Main},
 };
 constexpr Reg kCcRcgs[] = {
-  {"slow-ahb", kCcSlowAhbRcg}, {"fast-ahb", kCcFastAhbRcg}, {"cci0", kCcCci0Rcg},        {"cphy-rx", kCcCphyRxRcg},
+  {"slow-ahb", kCcSlowAhbRcg}, {"fast-ahb", kCcFastAhbRcg}, {"cci0", kCcCci0Rcg},        {"cci1", kCcCci1Rcg},
+  {"cphy-rx", kCcCphyRxRcg},
   {"csid", kCcCsidRcg},        {"rear-timer", kCcRearTimerRcg}, {"front-timer", kCcFrontTimerRcg}, {"camnoc-rt-axi", kCcCamnocRtAxiRcg},
   {"ife-lite", kCcIfeLiteRcg}, {"ife-lite-csid", kCcIfeLiteCsidRcg}, {"xo", kCcXoRcg},
 };
@@ -156,18 +161,28 @@ struct Pin {
   uint8_t driveMa;    // KDTS default state
   uint8_t pull;       // KDTS default state (SM8750 TLMM: 0 bias-disable, 3 bias-pull-up)
 };
-// Sensor bus and clock pads from the generated board header (sm8750.dtsi cci0_1_default, qup_i2c9_data_clk, cam1/4_default).
+// Sensor bus and clock pads from the generated board header: CCI0 m1 (rear),
+// CCI0 m0 (ultrawide), CCI1 m0 (tele), software I2C (front), and MCLK/reset pads.
 constexpr Pin kPins[] = {
- {"cci-sda", ERHAI_CAMERA_REAR_SDA, PinRole::i2cSda, 1, 2, 3},
- {"cci-scl", ERHAI_CAMERA_REAR_SCL, PinRole::i2cScl, 1, 2, 3},
+ {"cci0-m1-sda", ERHAI_CAMERA_REAR_SDA, PinRole::i2cSda, 1, 2, 3},
+ {"cci0-m1-scl", ERHAI_CAMERA_REAR_SCL, PinRole::i2cScl, 1, 2, 3},
+ {"cci0-m0-sda", ERHAI_CAMERA_ULTRAWIDE_SDA, PinRole::i2cSda, 1, 2, 3},
+ {"cci0-m0-scl", ERHAI_CAMERA_ULTRAWIDE_SCL, PinRole::i2cScl, 1, 2, 3},
+ {"cci1-m0-sda", ERHAI_CAMERA_TELE_SDA, PinRole::i2cSda, 1, 2, 3},
+ {"cci1-m0-scl", ERHAI_CAMERA_TELE_SCL, PinRole::i2cScl, 1, 2, 3},
  {"rear-mclk", ERHAI_CAMERA_REAR_MCLK_GPIO, PinRole::mclk, 1, 2, 0},
  {"front-sda", ERHAI_CAMERA_FRONT_SDA, PinRole::i2cSda, 1, 2, 3},
  {"front-scl", ERHAI_CAMERA_FRONT_SCL, PinRole::i2cScl, 1, 2, 3},
  {"front-mclk", ERHAI_CAMERA_FRONT_MCLK_GPIO, PinRole::mclk, 1, 2, 0},
  {"front-reset", ERHAI_CAMERA_FRONT_RESET_GPIO, PinRole::reset, 0, 2, 0},
+ {"ultrawide-mclk", ERHAI_CAMERA_ULTRAWIDE_MCLK_GPIO, PinRole::mclk, 1, 2, 0},
+ {"ultrawide-reset", ERHAI_CAMERA_ULTRAWIDE_RESET_GPIO, PinRole::reset, 0, 2, 0},
+ {"tele-mclk", ERHAI_CAMERA_TELE_MCLK_GPIO, PinRole::mclk, 1, 2, 0},
 };
 constexpr unsigned kPinCount = sizeof kPins / sizeof kPins[0];
-enum : unsigned { kPinCciSda, kPinCciScl, kPinRearMclk, kPinFrontSda, kPinFrontScl, kPinFrontMclk, kPinFrontReset };
+enum : unsigned { kPinCciSda, kPinCciScl, kPinUltraSda, kPinUltraScl, kPinTeleSda, kPinTeleScl,
+                  kPinRearMclk, kPinFrontSda, kPinFrontScl, kPinFrontMclk, kPinFrontReset,
+                  kPinUltraMclk, kPinUltraReset, kPinTeleMclk };
 constexpr uint32_t drvField(unsigned ma) { return uint32_t(ma / 2 - 1) << kTlmmDrvShift; }
 constexpr unsigned drvMa(uint32_t cfg) { return (((cfg & kTlmmDrvMask) >> kTlmmDrvShift) + 1) * 2; }
 constexpr unsigned pinFunction(uint32_t cfg) { return (cfg & kTlmmFuncMask) >> kTlmmFuncShift; }
@@ -185,11 +200,17 @@ constexpr Rail kRails[] = {
  ERHAI_CAMERA_RAIL_0, ERHAI_CAMERA_RAIL_1, ERHAI_CAMERA_RAIL_2,
  ERHAI_CAMERA_RAIL_3, ERHAI_CAMERA_RAIL_4, ERHAI_CAMERA_RAIL_5,
  ERHAI_CAMERA_RAIL_6, ERHAI_CAMERA_RAIL_7, ERHAI_CAMERA_RAIL_8,
+ ERHAI_CAMERA_RAIL_9, ERHAI_CAMERA_RAIL_10, ERHAI_CAMERA_RAIL_11, ERHAI_CAMERA_RAIL_12,
+ ERHAI_CAMERA_RAIL_13, ERHAI_CAMERA_RAIL_14, ERHAI_CAMERA_RAIL_15, ERHAI_CAMERA_RAIL_16,
+ ERHAI_CAMERA_RAIL_17, ERHAI_CAMERA_RAIL_18,
 };
 constexpr unsigned kRailCount = sizeof kRails / sizeof kRails[0];
-enum : unsigned { kRailRearVddd, kRailRearVddio, kRailRearAfvdd, kRailFrontVddio, kRailFrontDvdd, kRailFrontAvdd,
- kRailCsiphy1p2, kRailL1f, kRailL3i };
-constexpr bool sharedRail(unsigned i) { return i >= kRailCsiphy1p2; }
+enum : unsigned { kRailRearVddio, kRailRearVddd, kRailRearAfvdd, kRailFrontVddio, kRailFrontDvdd, kRailFrontAvdd,
+ kRailCsiphy1p2, kRailL1f, kRailL3i,
+ kRailUltraVddio, kRailUltraDvdd, kRailUltraAvdd, kRailUltraVaf,
+ kRailTeleVddio, kRailTeleDvdd, kRailTeleAvdd, kRailTeleVaf,
+ kRailRearCustom1, kRailRearCustom2 };
+constexpr bool sharedRail(unsigned i) { return i == kRailCsiphy1p2 || i == kRailL1f || i == kRailL3i; }
 constexpr uint8_t ldoPage(unsigned n) { return uint8_t(0xc0 + n); }
 constexpr uint8_t ldoPageAlt(unsigned n) { return uint8_t(0x40 + n - 1); }
 constexpr uint8_t kPmicType = 0x04, kPmicSubtype = 0x05, kPmicStatus1 = 0x08, kPmicVset = 0x40, kPmicMode = 0x45, kPmicEnCtl = 0x46;
@@ -201,7 +222,7 @@ constexpr uint32_t kVrmVoltage = 0, kVrmEnable = 4, kVrmMode = 8, kVrmModeHpm = 
 // the XO (19.2 MHz: the RCG's reset source, no PLL) and so takes the timing set Linux has for a 19.2 MHz CCI clock (the msm8916/
 // msm8974 parts' "fast" set: 400 kHz) or its "standard" set (100 kHz).
 constexpr uint32_t kCciHwVersion = 0x000, kCciResetCmd = 0x004, kCciQueueStart = 0x008, kCciHaltReq = 0x034;
-constexpr uint32_t kCciResetAll = 0x0f73f3f7, kCciResetM1 = 0x0003f001;
+constexpr uint32_t kCciResetAll = 0x0f73f3f7, kCciResetM0 = 0x000003f1, kCciResetM1 = 0x0003f001;
 constexpr uint32_t cciSclCtl(unsigned m) { return 0x100u + 0x100u * m; }
 constexpr uint32_t cciSdaCtl0(unsigned m) { return 0x104u + 0x100u * m; }
 constexpr uint32_t cciSdaCtl1(unsigned m) { return 0x108u + 0x100u * m; }
@@ -234,11 +255,11 @@ struct CciTiming {
 };
 constexpr CciTiming kCciXo100k = {78, 114, 28, 28, 10, 77, 118, 0, 6, 1};   // 19.2 MHz CCI clock, 100 kHz
 constexpr CciTiming kCciXo400k = {20, 28, 21, 21, 13, 18, 32, 0, 6, 3};     // 19.2 MHz CCI clock, 400 kHz
-constexpr unsigned kCciMaster = 1;
+constexpr unsigned kCciMaster = 1;   // rear LYT-808 on CCI0 master 1
 
 // ------------------------------------------------------------------------------------------------------------------ sensors
 // SmartSens identities; board routing is generated.
-enum class Sensor : uint8_t { rear, front };
+using erhaicamera::Sensor;
 struct SensorFacts {
   const char *name, *part;
   uint8_t address;
@@ -249,15 +270,50 @@ struct SensorFacts {
   unsigned csiphy, lanes;
   uint32_t linkHz;
   bool cphy;
+  const CsiphyCphyReg *cphyRate;
+  unsigned cphyRateCount;
+  uint16_t idAlt;
+  const CsiphyCphyReg *cphy3ph;
+  unsigned cphy3phCount;
 };
-constexpr SensorFacts kSensors[2] = {
- {"rear", "LYT808", ERHAI_CAMERA_REAR_ADDRESS, 0x0016, 0x9186, 1, 0, ERHAI_CAMERA_REAR_MCLK, ERHAI_CAMERA_MCLK_HZ, ERHAI_CAMERA_REAR_PHY, 3, 731200000u, true},
- {"front", "IMX615", ERHAI_CAMERA_FRONT_ADDRESS, 0x0016, 0x0615, 1, 0, ERHAI_CAMERA_FRONT_MCLK, ERHAI_CAMERA_MCLK_HZ, ERHAI_CAMERA_FRONT_PHY, ERHAI_CAMERA_LANES, ERHAI_CAMERA_FRONT_LINK_HZ, false},
+constexpr SensorFacts kSensors[4] = {
+ {"rear", "LYT808", ERHAI_CAMERA_REAR_ADDRESS, 0x0016, 0x9186, 1, 0, ERHAI_CAMERA_REAR_MCLK, ERHAI_CAMERA_MCLK_HZ, ERHAI_CAMERA_REAR_PHY, 3, ERHAI_CAMERA_REAR_LINK_HZ, true, kCsiphyCphyRate20GspsUltrawide, sizeof kCsiphyCphyRate20GspsUltrawide / sizeof kCsiphyCphyRate20GspsUltrawide[0], 0, kCsiphyCphy3ph8750, sizeof kCsiphyCphy3ph8750 / sizeof kCsiphyCphy3ph8750[0]},
+ {"front", "IMX615", ERHAI_CAMERA_FRONT_ADDRESS, 0x0016, 0x0615, 1, 0, ERHAI_CAMERA_FRONT_MCLK, ERHAI_CAMERA_MCLK_HZ, ERHAI_CAMERA_FRONT_PHY, ERHAI_CAMERA_LANES, ERHAI_CAMERA_FRONT_LINK_HZ, false, nullptr, 0, 0, nullptr, 0},
+ {"ultrawide", "S5KJN5", ERHAI_CAMERA_ULTRAWIDE_ADDRESS, 0x0000, 0x38e5, 1, 0, ERHAI_CAMERA_ULTRAWIDE_MCLK, ERHAI_CAMERA_MCLK_HZ, ERHAI_CAMERA_ULTRAWIDE_PHY, ERHAI_CAMERA_ULTRAWIDE_LANES, ERHAI_CAMERA_ULTRAWIDE_LINK_HZ, true, kCsiphyCphyRate20GspsUltrawide, sizeof kCsiphyCphyRate20GspsUltrawide / sizeof kCsiphyCphyRate20GspsUltrawide[0], 0, kCsiphyCphy3ph8750, sizeof kCsiphyCphy3ph8750 / sizeof kCsiphyCphy3ph8750[0]},
+ {"tele", "LYT600", ERHAI_CAMERA_TELE_ADDRESS, 0x0016, 0x8202, 1, 0, ERHAI_CAMERA_TELE_MCLK, ERHAI_CAMERA_MCLK_HZ, ERHAI_CAMERA_TELE_PHY, ERHAI_CAMERA_TELE_LANES, ERHAI_CAMERA_TELE_LINK_HZ, true, kCsiphyCphyRate17GspsTele, sizeof kCsiphyCphyRate17GspsTele / sizeof kCsiphyCphyRate17GspsTele[0], 0x8206, kCsiphyCphy3phTele, sizeof kCsiphyCphy3phTele / sizeof kCsiphyCphy3phTele[0]},
 };
 constexpr erhaicamera::BoardSensor kSensorBoards[] = {
- {ERHAI_CAMERA_REAR_ADDRESS,ERHAI_CAMERA_REAR_MCLK,ERHAI_CAMERA_MCLK_HZ,ERHAI_CAMERA_REAR_PHY,ERHAI_CAMERA_REAR_LINK_HZ,ERHAI_CAMERA_LANES,ERHAI_CAMERA_REAR_SDA,ERHAI_CAMERA_REAR_SCL,0,ERHAI_CAMERA_REAR_RESET_PPID},
- {ERHAI_CAMERA_FRONT_ADDRESS,ERHAI_CAMERA_FRONT_MCLK,ERHAI_CAMERA_MCLK_HZ,ERHAI_CAMERA_FRONT_PHY,ERHAI_CAMERA_FRONT_LINK_HZ,ERHAI_CAMERA_LANES,ERHAI_CAMERA_FRONT_SDA,ERHAI_CAMERA_FRONT_SCL,ERHAI_CAMERA_FRONT_RESET_GPIO,0},
+ {ERHAI_CAMERA_REAR_ADDRESS,ERHAI_CAMERA_REAR_MCLK,ERHAI_CAMERA_MCLK_HZ,ERHAI_CAMERA_REAR_PHY,ERHAI_CAMERA_REAR_LINK_HZ,ERHAI_CAMERA_LANES,
+  kPinCciSda,kPinCciScl,kPinRearMclk,erhaicamera::kNoPin,ERHAI_CAMERA_REAR_RESET_PPID,1,1,
+  kRailRearVddio,kRailRearVddd,erhaicamera::kNoRail,kRailRearAfvdd,kRailRearCustom1,kRailRearCustom2,kRailL1f,kRailCsiphy1p2,ERHAI_CAMERA_REAR_VANA_PPID,
+  0x0016,0x9186,0,0,0,12000,0},
+ {ERHAI_CAMERA_FRONT_ADDRESS,ERHAI_CAMERA_FRONT_MCLK,ERHAI_CAMERA_MCLK_HZ,ERHAI_CAMERA_FRONT_PHY,ERHAI_CAMERA_FRONT_LINK_HZ,ERHAI_CAMERA_LANES,
+  kPinFrontSda,kPinFrontScl,kPinFrontMclk,kPinFrontReset,0,0,0,
+  kRailFrontVddio,kRailFrontDvdd,kRailFrontAvdd,erhaicamera::kNoRail,erhaicamera::kNoRail,erhaicamera::kNoRail,kRailL3i,kRailCsiphy1p2,0,
+  0x0016,0x0615,0,0,0,12000,0},
+ {ERHAI_CAMERA_ULTRAWIDE_ADDRESS,ERHAI_CAMERA_ULTRAWIDE_MCLK,ERHAI_CAMERA_MCLK_HZ,ERHAI_CAMERA_ULTRAWIDE_PHY,ERHAI_CAMERA_ULTRAWIDE_LINK_HZ,ERHAI_CAMERA_ULTRAWIDE_LANES,
+  kPinUltraSda,kPinUltraScl,kPinUltraMclk,kPinUltraReset,0,1,0,
+  kRailUltraVddio,kRailUltraDvdd,kRailUltraAvdd,kRailUltraVaf,erhaicamera::kNoRail,erhaicamera::kNoRail,kRailL1f,kRailCsiphy1p2,0,
+  0x0000,0x38e5,0,0xfcfc,0x4000,11000,9000},
+ {ERHAI_CAMERA_TELE_ADDRESS,ERHAI_CAMERA_TELE_MCLK,ERHAI_CAMERA_MCLK_HZ,ERHAI_CAMERA_TELE_PHY,ERHAI_CAMERA_TELE_LINK_HZ,ERHAI_CAMERA_TELE_LANES,
+  kPinTeleSda,kPinTeleScl,kPinTeleMclk,erhaicamera::kNoPin,ERHAI_CAMERA_TELE_RESET_PPID,2,0,
+  kRailTeleVddio,kRailTeleDvdd,kRailTeleAvdd,kRailTeleVaf,erhaicamera::kNoRail,erhaicamera::kNoRail,kRailL1f,kRailCsiphy1p2,0,
+  0x0016,0x8202,0x8206,0,0,160000,0},
 };
+static_assert(sizeof kSensorBoards / sizeof kSensorBoards[0] == 4, "one board binding per camera sensor");
+constexpr const SensorFacts &sensorFacts(Sensor s) { return kSensors[unsigned(s)]; }
+constexpr const erhaicamera::BoardSensor &sensorBoard(Sensor s) { return kSensorBoards[unsigned(s)]; }
+constexpr unsigned sensorAbi(Sensor s) { return unsigned(s) + 1; }
+constexpr const char *sensorModeName(Sensor s)
+{
+  switch (s) {
+  case Sensor::rear: return "lyt808";
+  case Sensor::front: return "imx615";
+  case Sensor::ultrawide: return "s5kjn5";
+  case Sensor::tele: return "lyt600";
+  }
+  return "";
+}
 // Legacy diagnostic timing constants; sensor timing is in SmartSens.h.
 constexpr unsigned kRearVdddToVddaUs = 2000, kRearResetToIdUs = 15000, kRearOffVdddUs = 2000;
 constexpr unsigned kFrontSupplyToMclkUs = 6000, kFrontMclkToResetUs = 12000, kFrontResetToIdUs = 25000;
@@ -413,8 +469,10 @@ struct ExposureFacts {
   uint8_t gBytes;
   uint32_t gMin, gMax, gDefault, gUnit;   // gUnit: the code of 1x
 };
-constexpr ExposureFacts kRearExposure = {0x3e00, 3, 4, 5, 1000, 0x3e09, 1, 1024, 16384, 1024, 1024};
-constexpr ExposureFacts kFrontExposure = {0x3e00, 3, 2, 4, 1000, 0x3e08, 1, 1024, 16384, 1024, 1024};
+constexpr ExposureFacts kRearExposure = {0x0202, 2, 8, 48, 1000, 0x0204, 2, 1024, 16384, 1024, 1024};
+constexpr ExposureFacts kFrontExposure = {0x0202, 2, 8, 48, 1000, 0x0204, 2, 1024, 16384, 1024, 1024};
+constexpr ExposureFacts kUltraExposure = {0x0202, 2, 8, 48, 1000, 0x0204, 2, 1024, 16384, 1024, 1024};
+constexpr ExposureFacts kTeleExposure = {0x0202, 2, 8, 48, 1000, 0x0204, 2, 1024, 16384, 1024, 1024};
 constexpr unsigned kRawBlack = 64;      // SmartSens RAW10 fixed black level
 constexpr unsigned kRawSaturated = 1000;
 

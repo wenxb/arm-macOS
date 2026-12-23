@@ -27,14 +27,19 @@ static_assert(sizeof(Sm8750CameraLiveStatus)==56, "Status ABI");
 }
 
 namespace sm8750camera {
-// Both SmartSens sensors read out BGGR in the binned modes used here (no mirror or flip,
-// 0x3221 = 0, even window start). The Linux reference drivers declare RGGB from Android
-// bus captures without a colour target, which swaps red and blue in the software ISP.
-constexpr uint32_t kSensorBayer = kSm8750CameraBGGR;
+// Per-sensor native Bayer order on OnePlus 13 (matching /odm/etc/camera/config/dodge*
+// NIGHT_SCENE_SENSOR_BAYER_PATTERN and LYT-600's 0x0101=0x02 V-flip):
+// LYT-808 rear & IMX615 front -> RGGB; S5KJN5 ultrawide & LYT-600 tele -> GBRG.
+constexpr uint32_t sensorBayer(uint32_t sensor) {
+    return (sensor == kSm8750CameraUltrawide || sensor == kSm8750CameraTele)
+               ? kSm8750CameraGBRG
+               : kSm8750CameraRGGB;
+}
+constexpr uint32_t kSensorBayer = sensorBayer(kSm8750CameraRear);
 inline bool validAntiBandingHz(uint32_t hz) { return hz == 0u || hz == 50u || hz == 60u; }
 inline Sm8750CameraLiveFrame describeLiveFrame(uint32_t sensor, uint32_t slot, uint32_t width, uint32_t height,
     uint32_t bytes, uint32_t exposure, uint32_t gain, uint64_t sequence, uint64_t sof, uint64_t drops) {
-    return {kSm8750CameraLiveVersion,sensor,slot,width,height,bytes/height,kSensorBayer,64,
+    return {kSm8750CameraLiveVersion,sensor,slot,width,height,bytes/height,sensorBayer(sensor),64,
             exposure,gain,1024,bytes,sequence,sof,drops};
 }
 }

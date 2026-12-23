@@ -21,7 +21,7 @@
     _view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [_window.contentView addSubview:_view];
     _sensor = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(16,12,140,28) pullsDown:NO];
-    [_sensor addItemsWithTitles:@[@"Rear camera", @"Front camera"]];
+    [_sensor addItemsWithTitles:@[@"Rear camera", @"Front camera", @"Ultrawide camera", @"Tele camera"]];
     _sensor.target=self; _sensor.action=@selector(switchCamera:);
     [_window.contentView addSubview:_sensor];
     NSButton *photo = [NSButton buttonWithTitle:@"Take photo" target:self action:@selector(takePhoto:)];

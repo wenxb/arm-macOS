@@ -395,7 +395,7 @@ inline const char *hexBytes(char *out, const uint8_t *p, unsigned n)
 template <class O>
 inline void reportStream(O &ops, const StreamResult &r, bool pattern, unsigned gain)
 {
-  const SensorFacts &f = kSensors[r.which == Sensor::rear ? 0 : 1];
+  const SensorFacts &f = sensorFacts(r.which);
   const uint32_t bpl = raw10Bytes(r.width), padded = (bpl + 15u) & ~15u;
   if (r.failedStep)
     ops.note("level 3 (before the power-down): %s %s %ux%u RAW10: FAILED at step %d: %s%s%s", f.name, f.part, r.width, r.height,
@@ -491,14 +491,15 @@ class Stream {
     for (Target &t : target_) t = Target();
     r_.attempted = true;
     r_.which = which;
-    if (which != Sensor::rear && which != Sensor::front) {
+    if (which != Sensor::rear && which != Sensor::front && which != Sensor::ultrawide && which != Sensor::tele) {
       fail(kStepL3Sensor, StreamFailure::refused, "unknown sensor");
       r_.cleanOff = true;
       return r_;
     }
+    which_ = which;
     rear_ = which == Sensor::rear;
-    f_ = &kSensors[rear_ ? 0 : 1];
-    const auto mode = erhaicamera::mode(rear_ ? erhaicamera::Sensor::rear : erhaicamera::Sensor::front, !opt.full);
+    f_ = &sensorFacts(which);
+    const auto mode = erhaicamera::mode(which, !opt.full);
     r_.width = mode.width;
     r_.height = mode.height;
     if (opt.pattern) {
@@ -506,7 +507,7 @@ class Stream {
       r_.cleanOff = true;
       return r_;
     }
-    mode_ = tableMode(rear_ ? "lyt808" : "imx615", r_.width, r_.height);
+    mode_ = tableMode(sensorModeName(which), r_.width, r_.height);
     if (!mode_) {
       fail(kStepL3Sensor2, StreamFailure::table, "the mode's parameters are missing");
       r_.cleanOff = true;
@@ -529,7 +530,7 @@ class Stream {
         quarantineDma();
         fail(kStepL3Stats, StreamFailure::smmu, "live DMA translation fault; resources quarantined");
       } else if (opt.liveDiagnostics && r_.streamed && r_.wmStopped) {
-        ops.note("dma final sensor=%u phase=%s frames=%u guard=intact fsr=%08x", rear_ ? 1 : 2,
+        ops.note("dma final sensor=%u phase=%s frames=%u guard=intact fsr=%08x", id(),
                  livePhase(), r_.bufDone, r_.fault.fsr);
       }
     }
@@ -541,7 +542,7 @@ class Stream {
     } else {
       // Keep the translating bank, tables, DMA lease, clocks and rails pinned.
       // No speculative clock/power teardown with unconfirmed bus ownership.
-      ops.note("dma quarantine sensor=%u pending=%u wm-stopped=%u bytes=%llu policy=live-dma-fence-v1", rear_ ? 1 : 2,
+      ops.note("dma quarantine sensor=%u pending=%u wm-stopped=%u bytes=%llu policy=live-dma-fence-v1", id(),
                targetPending_, r_.wmStopped, (unsigned long long)r_.bytes);
     }
     r_.sensor = s.result();
@@ -621,7 +622,7 @@ class Stream {
 
   void checkpoint(int step)
   {
-    const unsigned sensor = rear_ ? 1 : 2;
+    const unsigned sensor = id();
     switch (step) {
     case kStepL3Sensor:
       ops.note("checkpoint step=%d sensor=%u id=%04x mclk-hz=%u", step, sensor, s.result().id, s.result().mclkHz);
@@ -697,7 +698,7 @@ class Stream {
   // --------------------------------------------------------------------------------------------------------------- up
   bool up(Sensor which, const Loader &loader, const Pmic &pmic, const SurveyOptions &so, Survey &survey)
   {
-    ops.step(kStepL3Sensor, "the sensor: level 2's power-up and chip ID (TITAN_TOP, CAMCC's domains, the rear's MCLK at 24 MHz)");
+    ops.step(kStepL3Sensor, "the sensor: level 2's power-up and chip ID (TITAN_TOP, CAMCC's domains, its MCLK)");
     if (!s.begin(which, loader, pmic, so, survey)) return fail(kStepL3Sensor, StreamFailure::sensor, failureName(s.result().failure));
     {   // the chip ID now (level 2's line comes after the power-down: c3rp/c3r never printed it)
       const SensorResult &id = s.result();
@@ -832,7 +833,7 @@ class Stream {
                                     return ++spins > 10000;
                                   });
       if (opt.liveDiagnostics)
-        ops.note("dma context sensor=%u phase=%s bank=%u sctlr=%08x policy=terminate-poll applied=%u", rear_ ? 1 : 2,
+        ops.note("dma context sensor=%u phase=%s bank=%u sctlr=%08x policy=terminate-poll applied=%u", id(),
                  livePhase(), plan_.bank, ops.rd(kSmmu + plan_.window.cb + iova::kCbSctlr), !e);
       if (e) return fail(kStepL3Memory, StreamFailure::smmu, e);
       r_.busAddr = kIovaWindowBase;
@@ -906,8 +907,8 @@ class Stream {
     r_.settle = csiphySettle(f_->linkHz, kL3Rcgs[kL3RcgTimer].hz);
     const uint64_t phy = csiphyBase(f_->csiphy);
     if (f_->cphy) {
-      // SM8750 CSIPHY 2.3.0: stock camera-kernel common + 3ph + datarate tables for
-      // the 731.2 MHz C-PHY link (1.5 Gsps trio table), then release reset.
+      // SM8750 CSIPHY 2.3.0: stock camera-kernel common + per-sensor 3ph and
+      // datarate tables (rear 1.5 Gsps, tele 1.7 Gsps, ultrawide 2.0 Gsps), then release reset.
       put(ctrl(5), 0x2au, "CSIPHY CTRL5: C-PHY trio lanes 0..2");
       put(ctrl(33), 0u, "CSIPHY CTRL33: 0");
       put(ctrl(35), 0u, "CSIPHY CTRL35: 0");
@@ -918,12 +919,14 @@ class Stream {
         ++r_.phyWritten;
         if (e.delay) ops.udelay(e.delay);
       }
-      for (const CsiphyCphyReg &e : kCsiphyCphy3ph8750) {
+      for (unsigned i = 0; i < f_->cphy3phCount; ++i) {
+        const CsiphyCphyReg &e = f_->cphy3ph[i];
         if (!putQuiet(phy + e.addr, e.value)) return fail(kStepL3Phy, StreamFailure::allowlist);
         ++r_.phyWritten;
         if (e.delay) ops.udelay(e.delay);
       }
-      for (const CsiphyCphyReg &e : kCsiphyCphyRate8750) {
+      for (unsigned i = 0; i < f_->cphyRateCount; ++i) {
+        const CsiphyCphyReg &e = f_->cphyRate[i];
         if (!putQuiet(phy + e.addr, e.value)) return fail(kStepL3Phy, StreamFailure::allowlist);
         ++r_.phyWritten;
         if (e.delay) ops.udelay(e.delay);
@@ -931,15 +934,17 @@ class Stream {
       put(ctrl(0), 0x0eu, "CSIPHY CTRL0: C-PHY 0x0e");
       ops.udelay(10);
       for (unsigned n = 11; n <= 21; ++n) putQuiet(ctrl(n), 0);
-      ops.note("csiphy%u: version %08x; stock SM8750 C-PHY 2.3.0 common+3ph+1.5Gsps tables written, interrupts masked",
-               f_->csiphy, r_.phyVersion);
+      const char *rateLabel = f_->cphyRate == kCsiphyCphyRate20GspsUltrawide ? "2.0Gsps"
+                            : f_->cphyRate == kCsiphyCphyRate17GspsTele ? "1.7Gsps" : "1.5Gsps";
+      ops.note("csiphy%u: version %08x; stock SM8750 C-PHY 2.3.0 common+3ph+%s tables written, interrupts masked",
+               f_->csiphy, r_.phyVersion, rateLabel);
     } else {
       put(ctrl(5), csiphyLaneMask(f_->lanes), "CSIPHY CTRL5: clock enable, data lanes 0-3");
       put(ctrl(6), kCsiphyPwrdnB, "CSIPHY CTRL6: COMMON_PWRDN_B");
       put(ctrl(7), kCsiphyCtrl7, "CSIPHY CTRL7: 2");
       put(ctrl(0), 0, "CSIPHY CTRL0: 0");
       for (const CsiphyLaneReg &e : kCsiphyLaneRegs) {
-        if (e.kind == 4 || e.kind == 7) {   // dnp, skew calibration: not written (as the driver)
+        if (e.kind == 4 || e.kind == 7) {   // dnp, skew calibration: not written (as mainline camss)
           ++r_.phySkipped;
           continue;
         }
@@ -1046,7 +1051,7 @@ class Stream {
     r_.streamed = true;
     uint8_t on = 0;
     const bool readOn = s.sensorRead(0x0100, &on, 1);
-    ops.note("checkpoint step=312 sensor=%u event=stream-on reg0100=%02x readback=%u", rear_ ? 1 : 2, on, readOn);
+    ops.note("checkpoint step=312 sensor=%u event=stream-on reg0100=%02x readback=%u", id(), on, readOn);
     return true;
   }
 
@@ -1055,7 +1060,7 @@ class Stream {
   void stream()
   {
     ops.step(kStepL3Stream, "the stream: SOF/EOF/BUF_DONE polled, the write master re-armed after each frame");
-    ops.note("checkpoint step=320 sensor=%u event=poll-start top=%08x buf=%08x rx=%08x rdi=%08x wm=%08x", rear_ ? 1 : 2,
+    ops.note("checkpoint step=320 sensor=%u event=poll-start top=%08x buf=%08x rx=%08x rdi=%08x wm=%08x", id(),
              ops.rd(kCsidLite0 + kCsidTopStatus), ops.rd(kCsidLite0 + kCsidBufStatus),
              ops.rd(kCsidLite0 + kCsidRxStatus), ops.rd(kCsidLite0 + kCsidRdiStatus), ops.rd(kTfeLite0 + kWm0 + kWmCfg));
     t0_ = ops.nowUs();
@@ -1123,12 +1128,12 @@ class Stream {
     const uint32_t ping = ops.rd(c + kCsidRdiBytesPing), pong = ops.rd(c + kCsidRdiBytesPong);
     ops.note("dma frame sensor=%u phase=%s n=%u bus=%#llx payload=%u window=%llu wm=%08x addr=%08x incr=%08x size0=%08x size2=%08x "
              "consumed=%08x last=%08x fifo=%08x current=%08x",
-             rear_ ? 1 : 2, livePhase(), r_.bufDone, (unsigned long long)r_.busAddr, r_.frameBytes, (unsigned long long)r_.bytes,
+             id(), livePhase(), r_.bufDone, (unsigned long long)r_.busAddr, r_.frameBytes, (unsigned long long)r_.bytes,
              ops.rd(wm + kWmCfg), ops.rd(wm + kWmImageAddr), ops.rd(wm + kWmFrameIncr), ops.rd(wm + kWmImageCfg0),
              ops.rd(wm + kWmImageCfg2), ops.rd(wm + kWmLastConsumed), ops.rd(wm + kWmLastFrame), ops.rd(wm + kWmFifoCount),
              ops.rd(wm + kWmCurrentAddr));
     ops.note("dma rdi sensor=%u phase=%s n=%u lines=%u measure=%08x bytes-ping=%08x bytes-pong=%08x target=%u armed=%u",
-             rear_ ? 1 : 2, livePhase(), r_.bufDone, measure >> 16, measure, ping, pong, done_, armed_);
+             id(), livePhase(), r_.bufDone, measure >> 16, measure, ping, pong, done_, armed_);
   }
 
   // Called on the detecting thread before any error log, sensor transaction or
@@ -1145,10 +1150,10 @@ class Stream {
     if (!smmuGuard.held) { quarantined_ = true; return; }
     putQuiet(kSmmu + iova::s2crOffset(plan_.slot), kS2crFault);
     if (!(r_.fault.fsr & iova::kFsrFaults)) readDmaFault();
-    ops.note("dma fault sensor=%u fsr=%08x far=%08x%08x fsynr=%08x gfsr=%08x phase=%s frame=%u", rear_ ? 1 : 2,
+    ops.note("dma fault sensor=%u fsr=%08x far=%08x%08x fsynr=%08x gfsr=%08x phase=%s frame=%u", id(),
              r_.fault.fsr, r_.fault.farHi, r_.fault.farLo, r_.fault.fsynr0, r_.fault.gfsr, livePhase(), r_.bufDone);
     const uint32_t blocked = ops.rd(kSmmu + iova::s2crOffset(plan_.slot));
-    ops.note("dma fence sensor=%u wm-stopped=%u s2cr=%08x pending=%u guard-offset=%u value=%02x target=%u armed=%u", rear_ ? 1 : 2,
+    ops.note("dma fence sensor=%u wm-stopped=%u s2cr=%08x pending=%u guard-offset=%u value=%02x target=%u armed=%u", id(),
              r_.wmStopped, blocked, targetPending_, r_.stats.guardFirstBad, guardBadValue_, guardBadTarget_, armed_);
   }
 
@@ -1207,7 +1212,7 @@ class Stream {
         current.gain = r_.gain;
         aeSample(current);
         const auto &f = xf();
-        const uint32_t vts = mode_ ? (rear_ ? mode_->b : mode_->c) : 0;
+        const uint32_t vts = mode_ ? mode_->c : 0;
         if (opt.antiBandingHz && firstBufUs && r_.bufDone > 1 && last_ > firstBufUs) {
           const uint64_t spanFrames = (sequence_ > firstSeq) ? (sequence_ - firstSeq) : uint64_t(r_.bufDone - 1);
           const unsigned wantStage = spanFrames >= 30 ? 2u : spanFrames >= 6 ? 1u : 0u;
@@ -1321,7 +1326,7 @@ class Stream {
           ++r_.staleBufDone;
         } else {
           if (!r_.firstFrameUs) {
-            ops.note("checkpoint step=320 sensor=%u event=first-done top=%08x buf=%08x rx=%08x rdi=%08x after-us=%llu", rear_ ? 1 : 2,
+            ops.note("checkpoint step=320 sensor=%u event=first-done top=%08x buf=%08x rx=%08x rdi=%08x after-us=%llu", id(),
                      top, buf, rx, rdi, (unsigned long long)at);
             r_.firstFrameUs = at;
             readPhyStatus(r_.phyStatusFirst);
@@ -1368,8 +1373,15 @@ class Stream {
       }
       if (now >= frameDeadline_ || ((!opt.live || (opt.liveProbeFrames && !draining_)) && now >= deadline_)) {
         if (opt.live && targetPending_) quarantineDma();
-        ops.note("checkpoint step=320 sensor=%u event=timeout top=%08x buf=%08x rx=%08x rdi=%08x wm=%08x polls=%u", rear_ ? 1 : 2,
-                 top, buf, rx, rdi, ops.rd(wm + kWmCfg), r_.polls);
+        uint8_t fc = 0xff;
+        const bool fcOk = s.sensorRead(0x0005, &fc, 1);
+        const uint64_t phy = csiphyBase(f_->csiphy);
+        ops.note("checkpoint step=320 sensor=%u event=timeout top=%08x buf=%08x rx=%08x rdi=%08x wm=%08x polls=%u fc=%02x(%u) phy=%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x ln=%02x,%02x,%02x,%02x,%02x", id(),
+                 top, buf, rx, rdi, ops.rd(wm + kWmCfg), r_.polls, fc, fcOk,
+                 ops.rd(status(0)) & 0xffu, ops.rd(status(1)) & 0xffu, ops.rd(status(2)) & 0xffu, ops.rd(status(3)) & 0xffu,
+                 ops.rd(status(4)) & 0xffu, ops.rd(status(5)) & 0xffu, ops.rd(status(6)) & 0xffu, ops.rd(status(7)) & 0xffu,
+                 ops.rd(phy + 0x00c0) & 0xffu, ops.rd(phy + 0x04c0) & 0xffu, ops.rd(phy + 0x08c0) & 0xffu, ops.rd(phy + 0x0cc0) & 0xffu,
+                 ops.rd(phy + 0x0ec0) & 0xffu);
         fail(kStepL3Stream, r_.bufDone || r_.aeFrames ? StreamFailure::frameTimeout : StreamFailure::noFrame);
         return false;
       }
@@ -1378,12 +1390,20 @@ class Stream {
   }
 
   // ------------------------------------------------------------------------------------------------------- exposure loop
-  bool aeOn() const { return opt.ae && (!rear_ || !opt.pattern); }
-  const ExposureFacts &xf() const { return rear_ ? kRearExposure : kFrontExposure; }
-  uint32_t eMax() const { return mode_ ? (rear_ ? mode_->b : mode_->c) - xf().eMargin : xf().eDefault; }
+  bool aeOn() const { return opt.ae && (which_ != Sensor::rear || !opt.pattern); }
+  const ExposureFacts &xf() const {
+    switch (which_) {
+    case Sensor::rear: return kRearExposure;
+    case Sensor::front: return kFrontExposure;
+    case Sensor::ultrawide: return kUltraExposure;
+    case Sensor::tele: return kTeleExposure;
+    }
+    return kFrontExposure;
+  }
+  uint32_t eMax() const { return mode_ ? mode_->c - xf().eMargin : xf().eDefault; }
   bool aeApply(uint32_t e, uint32_t g)
   {
-    if (rear_) e &= ~1u;
+    if (which_ == Sensor::rear) e &= ~1u;
     if (!s.controlSensor(e, g)) return false;
     r_.aeWrites += 2;
     r_.exposure = e;
@@ -1575,7 +1595,7 @@ class Stream {
       u_.csid = false;
       targetPending_ = false;
     }
-    ops.note("checkpoint step=330 sensor=%u wm=%08x stopped=%u rdi-ctrl=%08x phy-ctrl5=%08x late=%u", rear_ ? 1 : 2,
+    ops.note("checkpoint step=330 sensor=%u wm=%08x stopped=%u rdi-ctrl=%08x phy-ctrl5=%08x late=%u", id(),
              ops.rd(wm + kWmCfg), r_.wmStopped, ops.rd(c + kCsidRdiCtrl), ops.rd(ctrl(5)), r_.lateFrames);
   }
 
@@ -1661,7 +1681,7 @@ class Stream {
     r_.cleanOff = s.result().cleanOff && !u_.mm1 && !u_.hfAxi && !u_.pll && !u_.route && !u_.dma && !u_.streaming && !u_.phy && !u_.wm;
     for (bool b : u_.branch) r_.cleanOff = r_.cleanOff && !b;
     for (bool b : u_.rcg) r_.cleanOff = r_.cleanOff && !b;
-    ops.note("checkpoint step=340 sensor=%u route-released=%u dma-returned=%u clean=%u hf-axi=%08x", rear_ ? 1 : 2,
+    ops.note("checkpoint step=340 sensor=%u route-released=%u dma-returned=%u clean=%u hf-axi=%08x", id(),
              !u_.route, r_.bufferFreed, r_.cleanOff, ops.rd(kGcc + kGccCameraHfAxi));
   }
 
@@ -1672,8 +1692,10 @@ class Stream {
   iova::Window window_;
   uint32_t rup_ = 0;
   bool wmEver_ = false;
+  Sensor which_ = Sensor::rear;
   bool rear_ = true;
   const SensorFacts *f_ = &kSensors[0];
+  unsigned id() const { return sensorAbi(which_); }
   const CameraTableMode *mode_ = nullptr;
   uint32_t aeStride_ = 0;
   uint64_t sofTicks_ = 0, sequence_ = 0, completedSequence_ = 0;

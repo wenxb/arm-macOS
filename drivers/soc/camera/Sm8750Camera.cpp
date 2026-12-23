@@ -504,12 +504,16 @@ void reportControllers(const Survey &s)
     else
       note("camss %s: not read (%s)", kBlocks[i].name, b.why);
   }
-  if (s.cci.read)
-    note("cci0: HW_VERSION %08x; irq mask %08x status %08x; m1 scl %08x sda0 %08x misc %08x; queues %u/%u words; read level %u",
-         s.cci.version, s.cci.irqMask, s.cci.irqStatus, s.cci.sclCtl, s.cci.sdaCtl0, s.cci.miscCtl, s.cci.curCount[0],
-         s.cci.curCount[1], s.cci.readLevel);
-  else
-    note("cci0: not read (%s)", s.cci.why);
+  for (unsigned ci = 0; ci < 2; ++ci) {
+    const CciState &c = s.cci[ci];
+    const unsigned m = ci == 0 ? kCciMaster : 0u;
+    if (c.read)
+      note("cci%u: HW_VERSION %08x; irq mask %08x status %08x; m%u scl %08x sda0 %08x misc %08x; queues %u/%u words; read level %u",
+           ci, c.version, c.irqMask, c.irqStatus, m, c.m[m].sclCtl, c.m[m].sdaCtl0, c.m[m].miscCtl,
+           c.m[m].curCount[0], c.m[m].curCount[1], c.m[m].readLevel);
+    else
+      note("cci%u: not read (%s)", ci, c.why);
+  }
 }
 
 // --------------------------------------------------------------------------------------------------------------- level 2 ops
@@ -536,8 +540,6 @@ class Ops {
     unmapRegion(channel);
     return ok;
   }
-  bool rearReset(bool high) { return pmicGpio(ERHAI_CAMERA_REAR_RESET_PPID, high); }
-  bool rearVana(bool high) { return ERHAI_CAMERA_REAR_VANA_PPID ? pmicGpio(ERHAI_CAMERA_REAR_VANA_PPID, high) : true; }
   static bool managedPage(uint64_t pa) { return pmap_valid_address(pa) != 0; }
   uint32_t rd(uint64_t pa) { return load(pa); }
   void wr(uint64_t pa, uint32_t v, const char *what)
@@ -965,7 +967,9 @@ void Sm8750Camera::serveLive(uint32_t sensor, uint32_t antiBandingHz)
     k.o.live = true;
     k.o.antiBandingHz = validAntiBandingHz(antiBandingHz) ? antiBandingHz : 0u;
     k.ops.survey = &k.survey;
-    const Sensor which = sensor == kSm8750CameraRear ? Sensor::rear : Sensor::front;
+    const Sensor which = sensor == kSm8750CameraRear ? Sensor::rear :
+                         sensor == kSm8750CameraFront ? Sensor::front :
+                         sensor == kSm8750CameraUltrawide ? Sensor::ultrawide : Sensor::tele;
     Session<Ops> &session = k.session.make(k.ops, k.po);
     Stream<Ops> &stream = k.stream.make(k.ops, session, k.o);
     result = &stream.run(which, gLoader, gPmic, k.so, k.survey);
@@ -1122,7 +1126,9 @@ void Sm8750CameraUserClient::free()
 
 IOReturn Sm8750CameraUserClient::startLive(const Sm8750CameraLiveStartArgs &args)
 {
-  if (args.version != kSm8750CameraLiveVersion || (args.sensor != kSm8750CameraRear && args.sensor != kSm8750CameraFront)) {
+  if (args.version != kSm8750CameraLiveVersion ||
+      (args.sensor != kSm8750CameraRear && args.sensor != kSm8750CameraFront &&
+       args.sensor != kSm8750CameraUltrawide && args.sensor != kSm8750CameraTele)) {
     note("abi2 start failed sensor=%u step=arguments version=%u result=%#x", args.sensor, args.version, kIOReturnBadArgument);
     return kIOReturnBadArgument;
   }

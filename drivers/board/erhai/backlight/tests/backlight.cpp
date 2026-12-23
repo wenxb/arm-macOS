@@ -2,7 +2,8 @@
 // Host tests for ErhaiBacklight synchronous sleep-off, dark wake, and KTZ8868 verification.
 
 #include "BacklightLogic.h"
-
+#include "BacklightDcsCalibration.h"
+#include "ErhaiBacklightBoard.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -339,6 +340,56 @@ static void testRequestDeduplication()
   CHECK(e2e.seq == 2u && hw.writes.empty());
 }
 
+static void testDcsCalibration()
+{
+  // Stock OnePlus 13 AA569 anchors generated from boards/erhai/board.toml via generate.py.
+  const erhaibacklight::DcsCalibration cal{kMaxLevel, kMaxNits, kNit2Level, kNit100Level};
+  CHECK(kMinLevel > 0u && kMinLevel <= kNit2Level);
+  CHECK(cal.levelToNits(kMinLevel) == (2u << 16));
+  CHECK(cal.levelToNits((kMinLevel + kMaxLevel) / 2) > cal.levelToNits(kMinLevel));
+  CHECK(cal.levelToNits((kMinLevel + kMaxLevel) / 2) < cal.levelToNits(kMaxLevel));
+
+  CHECK(cal.nitsToLevel(0) == 0u);
+  CHECK(cal.nitsToLevel(-1) == 0u);
+  CHECK(cal.nitsToLevel(2 << 16) == kNit2Level);
+  CHECK(cal.nitsToLevel(100 << 16) == kNit100Level);
+  CHECK(cal.nitsToLevel(int32_t(kMaxNits << 16)) == kMaxLevel);
+  CHECK(cal.nitsToLevel(int32_t((kMaxNits + 1) << 16)) == kMaxLevel);
+  CHECK(cal.nitsToLevel(INT32_MAX) == kMaxLevel);
+  // Any positive nits stays visible, including inside the 0..2 nit segment.
+  CHECK(cal.nitsToLevel(1) == 1u);
+  CHECK(cal.nitsToLevel(1 << 16) == 20u);
+  // The old linear code=nits*4.094 sent 409 at 100 nits; stock calibration needs 1314.
+  CHECK(cal.nitsToLevel(50 << 16) == 664u);
+  CHECK(cal.nitsToLevel(500 << 16) == 2292u);
+
+  CHECK(cal.levelToNits(0) == 0u);
+  CHECK(cal.levelToNits(kNit2Level) == (2u << 16));
+  CHECK(cal.levelToNits(kNit100Level) == (100u << 16));
+  CHECK(cal.levelToNits(kMaxLevel) == (kMaxNits << 16));
+  CHECK(cal.levelToNits(kMaxLevel + 500) == (kMaxNits << 16));
+  CHECK(cal.levelToNits(20) == (1u << 16));
+
+  // Monotonic and every practical nit maps to a level whose inverse stays within 1 nit.
+  uint32_t prev = 0;
+  for (uint32_t nits = 0; nits <= kMaxNits; ++nits) {
+    const uint32_t level = cal.nitsToLevel(int32_t(nits << 16));
+    CHECK(level >= prev);
+    prev = level;
+    const uint32_t back = cal.levelToNits(level);
+    if (nits == 0) CHECK(back == 0u);
+    else if (nits >= 2) CHECK(back + (1u << 16) >= (nits << 16) && back <= ((nits + 1) << 16));
+  }
+  // Every 12-bit code in the normal range is monotonic and round-trips through nitsToLevel.
+  prev = 0;
+  for (uint32_t level = 0; level <= kMaxLevel; ++level) {
+    const uint32_t nits = cal.levelToNits(level);
+    CHECK(nits >= prev);
+    prev = nits;
+    CHECK(cal.nitsToLevel(int32_t(nits)) == level);
+  }
+}
+
 int main()
 {
   testSleepForcesOffEvenWithLitDisplayPower();
@@ -346,6 +397,7 @@ int main()
   testRetryAndFailureReporting();
   testConcurrentSequenceCoalescing();
   testRequestDeduplication();
+  testDcsCalibration();
   if (gFailures) {
     std::fprintf(stderr, "erhai-backlight: %u failures in %u checks\n", gFailures, gChecks);
     return 1;

@@ -466,7 +466,7 @@ static void test_camera_app_matches_extension_bgra(void)
                                    bgraApp, bgraStride, dw, dh) == 0);
       const float sensorGain = erhaiIspSensorGain(f.gain, f.gainUnit);
       assert(erhaiIspRenderEx(raw, f.bytes, f.width, f.height, f.stride, f.bayer, f.black,
-                              1 /* rotate180 */, linExt, (size_t)sw * sh, &awbExt, sensorGain, &dnExt,
+                              0 /* rotate180 */, linExt, (size_t)sw * sh, &awbExt, sensorGain, &dnExt,
                               0 /* BGRA */, bgraExt, bgraStride, NULL, 0, dw, dh) == 0);
 
       assert(memcmp(bgraApp, bgraExt, bgraStride * dh) == 0);

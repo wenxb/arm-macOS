@@ -97,9 +97,10 @@ struct Undo {
   bool ccCritical[4] = {};
   bool titan = false;
   uint32_t titanFound = 0;
-  bool topAhb = false, cci0 = false;
-  bool slowAhbRcg = false, cci0Rcg = false;
-  uint32_t slowAhbCfg = 0, cci0Words[4] = {};   // CFG, M, N, D as found
+  bool topAhb = false;
+  bool cciBranch[2] = {};
+  bool cciRcgChanged[2] = {}, slowAhbRcg = false;
+  uint32_t slowAhbCfg = 0, cciRcgWords[2][4] = {};   // CFG, M, N, D as found
   bool mclkRcg = false, mclkBranch = false, pll = false, pllConfigured = false;
   uint32_t mclkWords[4] = {};
   bool pin[kPinCount] = {};
@@ -133,39 +134,56 @@ class Session {
     renew(u_);
     r_.attempted = true;
     r_.which = which;
+    which_ = which;
     rear_ = which == Sensor::rear;
-    f_ = &kSensors[rear_ ? 0 : 1];
-    r_.bus = rear_ ? (opt.rearCci ? "CCI0 master 1" : "software I2C gpio115/116") : "software I2C gpio4/5";
+    board_ = &kSensorBoards[unsigned(which)];
+    f_ = &kSensors[unsigned(which)];
+    const unsigned cci = board_->cci;
+    if (cciEnabled()) {
+      const unsigned c = cci - 1, m = board_->cciMaster;
+      r_.bus = c == 0 ? (m ? "CCI0 master 1" : "CCI0 master 0") : (m ? "CCI1 master 1" : "CCI1 master 0");
+    } else {
+      r_.bus = which == Sensor::rear ? "software I2C gpio115/116" : "software I2C gpio4/5";
+    }
     found_ = s;
     bringUp(loader, pmic, so, s);
     return r_.idOk;
   }
   void end() { powerDown(); }
   const SensorResult &result() const { return r_; }
-  bool viaCci() const { return rear_ && opt.rearCci; }
+  bool cciEnabled() const { return board_->cci != 0 && (which_ != Sensor::rear || opt.rearCci); }
+  unsigned cciController() const { return board_->cci - 1; }   // 0: CCI0, 1: CCI1
+  bool viaCci() const { return cciEnabled(); }
   bool ownsTitan() const { return u_.titan; }   // TITAN_TOP was found collapsed and powered by this session
   void assertReset()
   {
-    if (rear_) { if (sensorConstructed_ && !ops.rearReset(false)) ++r_.offWarnings; }
-    else if (u_.pin[kPinFrontReset]) pinLevel(kPinFrontReset, false, "reset asserted");
+    if (board_->resetPpid) {
+      if (sensorConstructed_ && !ops.pmicGpio(board_->resetPpid, false)) ++r_.offWarnings;
+    } else if (board_->resetPin != erhaicamera::kNoPin && u_.pin[board_->resetPin]) {
+      pinLevel(board_->resetPin, false, "reset asserted");
+    }
+  }
+  // A pre-ID register write (S5KJN5 needs 0xfcfc = 0x4000 before reading 0x0000).
+  bool rawWrite(uint16_t reg, unsigned bytes, uint32_t value)
+  {
+    if (!bytes || bytes > 3) return false;
+    uint8_t b[5] = {uint8_t(reg >> 8), uint8_t(reg)};
+    for (unsigned i = 0; i < bytes; ++i) b[2 + i] = uint8_t(value >> (8 * (bytes - 1 - i)));
+    if (viaCci()) {
+      quietBus_ = true;
+      r_.cci = cci_.write(f_->address, b, 2 + bytes);
+      quietBus_ = false;
+      return r_.cci == CciResult::ok;
+    }
+    r_.i2c = bit_.write(f_->address, b, 2 + bytes);
+    return r_.i2c == I2c::ok;
   }
   // One register write over the sensor's bus (level 3: its tables and controls): the 16-bit register address, then `bytes` (1..3)
   // of the value, big-endian. Only while begin()'s bus is up.
   bool sensorWrite(uint16_t reg, unsigned bytes, uint32_t value)
   {
     if (!bytes || bytes > 3 || !r_.idOk) return false;
-    uint8_t b[5] = {uint8_t(reg >> 8), uint8_t(reg)};
-    for (unsigned i = 0; i < bytes; ++i) b[2 + i] = uint8_t(value >> (8 * (bytes - 1 - i)));
-    bool ok;
-    if (viaCci()) {
-      quietBus_ = true;
-      r_.cci = cci_.write(f_->address, b, 2 + bytes);
-      quietBus_ = false;
-      ok = r_.cci == CciResult::ok;
-    } else {
-      r_.i2c = bit_.write(f_->address, b, 2 + bytes);
-      ok = r_.i2c == I2c::ok;
-    }
+    const bool ok = rawWrite(reg, bytes, value);
     ++r_.sensorWrites;
     if (!ok) ++r_.sensorWriteFailures;
     return ok;
@@ -180,7 +198,7 @@ class Session {
 
   bool configureSensor(bool bin) { return sensorConstructed_ && device().configure(bin); }
   bool controlSensor(unsigned exposure, unsigned gain) {
-    if (rear_) exposure &= ~1u;
+    if (which_ == Sensor::rear) exposure &= ~1u;
     return sensorConstructed_ && device().controls(exposure, gain);
   }
   bool startSensor() { return sensorConstructed_ && device().start(); }
@@ -191,12 +209,13 @@ class Session {
     const uint64_t gcc[3] = {kGccCameraAhb, kGccCameraXo, kGccMclkAhb};
     for (uint64_t o : gcc)
       if (pa == kGcc + o) return true;
-    const uint64_t cc[] = {kGdscTitanTop, kCcDrvAhb, kCcDrvXo, kCcGdscClk, kCcSleepClk, kCcCamTopAhb, kCcCci0,
-                           kCcSlowAhbRcg, kCcSlowAhbRcg + kRcgCfg, kCcCci0Rcg, kCcCci0Rcg + kRcgCfg, kCcCci0Rcg + kRcgM,
-                           kCcCci0Rcg + kRcgN, kCcCci0Rcg + kRcgD};
+    const uint64_t cc[] = {kGdscTitanTop, kCcDrvAhb, kCcDrvXo, kCcGdscClk, kCcSleepClk, kCcCamTopAhb, kCcCci0, kCcCci1,
+                           kCcSlowAhbRcg, kCcSlowAhbRcg + kRcgCfg,
+                           kCcCci0Rcg, kCcCci0Rcg + kRcgCfg, kCcCci0Rcg + kRcgM, kCcCci0Rcg + kRcgN, kCcCci0Rcg + kRcgD,
+                           kCcCci1Rcg, kCcCci1Rcg + kRcgCfg, kCcCci1Rcg + kRcgM, kCcCci1Rcg + kRcgN, kCcCci1Rcg + kRcgD};
     for (uint64_t o : cc)
       if (pa == kCamCc + o) return true;
-    const unsigned mclks[2] = {1, 4};
+    const unsigned mclks[4] = {0, 1, 3, 4};
     const uint32_t rcgRegs[5] = {0, kRcgCfg, kRcgM, kRcgN, kRcgD};
     for (unsigned n : mclks) {
       for (uint32_t o : rcgRegs)
@@ -208,7 +227,8 @@ class Session {
       if (pa == kMclkCc + kMclkPll + o) return true;
     for (unsigned i = 0; i < kPinCount; ++i)
       if (pa == tlmmCfg(kPins[i].gpio) || pa == tlmmIo(kPins[i].gpio)) return true;
-    return pa >= kCci0 && pa < kCci0 + 0xc10 && !(pa & 3);
+    const auto inCci = [pa](uint64_t base) { return pa >= base && pa < base + 0xc10 && !(pa & 3); };
+    return inCci(kCci0) || inCci(kCci1);
   }
 
  private:
@@ -261,7 +281,7 @@ class Session {
 
   // Completion evidence, only from registers whose clocks this step has made
   // available. PMIC values are the actual railOn() readbacks, not vote requests.
-  void checkpoint(int step) { ops.note("checkpoint step=%d sensor=%u", step, rear_ ? 1 : 2); }
+  void checkpoint(int step) { ops.note("checkpoint step=%d sensor=%u", step, unsigned(which_) + 1); }
 
   // --------------------------------------------------------------------------------------------------------- branches
   bool branchOn(uint64_t cbcr, const char *what)
@@ -530,59 +550,74 @@ class Session {
         u_.ccCritical[i] = false;
       }
   }
-  // The CCI's clocks: the slow AHB source and CCI0's source on the XO (their reset state; programmed only if found otherwise), the
-  // top AHB and CCI0 branches. withCci false (level 3 without CCI0): the AHB part only.
-  bool cciClocksOn(int step, bool withCci = true)
+  // The CCI's clocks: the slow AHB source and the selected controller's source on the XO (their reset state; programmed only if
+  // found otherwise), the top AHB branch, and that controller's branch. controller < 0: the AHB part only.
+  bool cciClocksOn(int step, int controller)
   {
-    const uint64_t slow = kCamCc + kCcSlowAhbRcg, cci = kCamCc + kCcCci0Rcg;
-    const uint32_t slowCfg = ops.rd(slow + kRcgCfg), cciCfg = withCci ? ops.rd(cci + kRcgCfg) : 0;
+    const uint64_t slow = kCamCc + kCcSlowAhbRcg;
+    const uint32_t slowCfg = ops.rd(slow + kRcgCfg);
     if (!rcgIsXoUndivided(slowCfg)) {
       u_.slowAhbRcg = true;
       u_.slowAhbCfg = slowCfg;
       if (!rcgSet(slow, kRcgCfgXo, false, 0, 0, 0, "slow AHB RCG CFG: XO / 1")) return fail(step, Failure::rcg);
     }
-    if (withCci && !rcgIsXoUndivided(cciCfg)) {
-      u_.cci0Rcg = true;
-      u_.cci0Words[0] = cciCfg;
-      u_.cci0Words[1] = ops.rd(cci + kRcgM);
-      u_.cci0Words[2] = ops.rd(cci + kRcgN);
-      u_.cci0Words[3] = ops.rd(cci + kRcgD);
-      if (!rcgSet(cci, kRcgCfgXo, false, 0, 0, 0, "CCI0 RCG CFG: XO / 1 (19.2 MHz)")) return fail(step, Failure::rcg);
+    if (controller >= 0) {
+      const unsigned c = unsigned(controller & 1);
+      const uint32_t rcgOff = c ? kCcCci1Rcg : kCcCci0Rcg;
+      const uint64_t cci = kCamCc + rcgOff;
+      const uint32_t cciCfg = ops.rd(cci + kRcgCfg);
+      if (!rcgIsXoUndivided(cciCfg)) {
+        u_.cciRcgChanged[c] = true;
+        u_.cciRcgWords[c][0] = cciCfg;
+        u_.cciRcgWords[c][1] = ops.rd(cci + kRcgM);
+        u_.cciRcgWords[c][2] = ops.rd(cci + kRcgN);
+        u_.cciRcgWords[c][3] = ops.rd(cci + kRcgD);
+        if (!rcgSet(cci, kRcgCfgXo, false, 0, 0, 0, c ? "CCI1 RCG CFG: XO / 1 (19.2 MHz)" : "CCI0 RCG CFG: XO / 1 (19.2 MHz)"))
+          return fail(step, Failure::rcg);
+      }
     }
-    const uint32_t top = ops.rd(kCamCc + kCcCamTopAhb), c0 = withCci ? ops.rd(kCamCc + kCcCci0) : 0;
+    const uint32_t top = ops.rd(kCamCc + kCcCamTopAhb);
     if (!((top & kCbcrEnable) && branchRunning(top))) {
       u_.topAhb = true;
       if (!branchOn(kCamCc + kCcCamTopAhb, "camera top AHB branch on")) return fail(step, Failure::branch);
     }
-    if (withCci && !((c0 & kCbcrEnable) && branchRunning(c0))) {
-      u_.cci0 = true;
-      if (!branchOn(kCamCc + kCcCci0, "CCI0 branch on")) return fail(step, Failure::branch);
+    if (controller >= 0) {
+      const unsigned c = unsigned(controller & 1);
+      const uint32_t off = c ? kCcCci1 : kCcCci0, v = ops.rd(kCamCc + off);
+      if (!((v & kCbcrEnable) && branchRunning(v))) {
+        u_.cciBranch[c] = true;
+        if (!branchOn(kCamCc + off, c ? "CCI1 branch on" : "CCI0 branch on")) return fail(step, Failure::branch);
+      }
     }
     return true;
   }
   void cciClocksOff()
   {
-    if (u_.cci0) branchOff(kCamCc + kCcCci0, "CCI0 branch off");
-    if (u_.cci0Rcg)
-      rcgSet(kCamCc + kCcCci0Rcg, u_.cci0Words[0] & kRcgCfgMask, rcgMode(u_.cci0Words[0]) != 0, u_.cci0Words[1], u_.cci0Words[2],
-             u_.cci0Words[3], "CCI0 RCG CFG: as found");
+    for (int c = 1; c >= 0; --c) {
+      if (u_.cciBranch[c]) branchOff(kCamCc + (c ? kCcCci1 : kCcCci0), c ? "CCI1 branch off" : "CCI0 branch off");
+      if (u_.cciRcgChanged[c])
+        rcgSet(kCamCc + (c ? kCcCci1Rcg : kCcCci0Rcg), u_.cciRcgWords[c][0] & kRcgCfgMask, rcgMode(u_.cciRcgWords[c][0]) != 0,
+               u_.cciRcgWords[c][1], u_.cciRcgWords[c][2], u_.cciRcgWords[c][3], c ? "CCI1 RCG CFG: as found" : "CCI0 RCG CFG: as found");
+      u_.cciBranch[c] = u_.cciRcgChanged[c] = false;
+    }
     if (u_.topAhb) branchOff(kCamCc + kCcCamTopAhb, "camera top AHB branch off");
     if (u_.slowAhbRcg) rcgSet(kCamCc + kCcSlowAhbRcg, u_.slowAhbCfg & kRcgCfgMask, false, 0, 0, 0, "slow AHB RCG CFG: as found");
-    u_.cci0 = u_.cci0Rcg = u_.topAhb = u_.slowAhbRcg = false;
+    u_.topAhb = u_.slowAhbRcg = false;
   }
 
   // -------------------------------------------------------------------------------------------------------------- bus
-  static uint32_t cciRd(void *c, uint32_t off) { return static_cast<Session *>(c)->ops.rd(kCci0 + off); }
+  static uint32_t cciRd(void *c, uint32_t off) { return static_cast<Session *>(c)->ops.rd(static_cast<Session *>(c)->cciBase_ + off); }
   // The CCI's register stores: logged, except during level 3's table writes (counted: several hundred transfers)
   static void cciWr(void *c, uint32_t off, uint32_t v, const char *what)
   {
     Session *s = static_cast<Session *>(c);
-    if (s->quietBus_) s->putQuiet(kCci0 + off, v);
-    else s->put(kCci0 + off, v, what);
+    const uint64_t pa = s->cciBase_ + off;
+    if (s->quietBus_) s->putQuiet(pa, v);
+    else s->put(pa, v, what);
   }
   static void cciDelay(void *c, unsigned us) { static_cast<Session *>(c)->ops.udelay(us); }
-  unsigned sdaPin() const { return rear_ ? kPinCciSda : kPinFrontSda; }
-  unsigned sclPin() const { return rear_ ? kPinCciScl : kPinFrontScl; }
+  unsigned sdaPin() const { return board_->sdaPin; }
+  unsigned sclPin() const { return board_->sclPin; }
   void line(unsigned pin, bool release)
   {
     const uint64_t cfg = tlmmCfg(kPins[pin].gpio);
@@ -605,20 +640,24 @@ class Session {
 
   bool busUp(int step)
   {
-    if (rear_ && opt.rearCci) {
-      if (!titanOn(step) || !cciClocksOn(step)) return false;
-      if (!pinFunc(kPinCciSda, "CCI SDA: cci_i2c_sda, 2 mA, pull-up") || !pinFunc(kPinCciScl, "CCI SCL: cci_i2c_scl, 2 mA, pull-up"))
+    if (cciEnabled()) {
+      const unsigned c = cciController();
+      const uint64_t base = c ? kCci1 : kCci0;
+      if (!titanOn(step) || !cciClocksOn(step, int(c))) return false;
+      if (!pinFunc(board_->sdaPin, "CCI SDA: cci_i2c_sda, 2 mA, pull-up") ||
+          !pinFunc(board_->sclPin, "CCI SCL: cci_i2c_scl, 2 mA, pull-up"))
         return fail(step, Failure::allowlist);
-      u_.cciIrqMask = ops.rd(kCci0 + kCciIrqMask);
+      u_.cciIrqMask = ops.rd(base + kCciIrqMask);
       u_.cciUp = true;
-      cci_ = CciMaster(CciIo{this, cciRd, cciWr, cciDelay});
+      cciBase_ = base;
+      cci_ = CciMaster(CciIo{this, cciRd, cciWr, cciDelay}, board_->cciMaster);
       const CciResult rc = cci_.init(opt.cciKhz == 100 ? kCciXo100k : kCciXo400k);
       r_.cciVersion = cci_.version;
       r_.cci = rc;
       if (rc != CciResult::ok) return fail(step, Failure::cci);
       return true;
     }
-    if (opt.camss && (!titanOn(step) || !cciClocksOn(step, false))) return false;   // level 3: CAMSS without CCI0
+    if (opt.camss && (!titanOn(step) || !cciClocksOn(step, -1))) return false;   // level 3: CAMSS without CCI
     if (!pinOpenDrain(sdaPin(), "I2C SDA: GPIO, open drain (released)") || !pinOpenDrain(sclPin(), "I2C SCL: GPIO, open drain (released)"))
       return fail(step, Failure::allowlist);
     bit_.configure(LineIo{this, sdaLine, sclLine, sdaRead, sclRead, lineDelay}, opt.bitHalfUs, 20000);
@@ -632,14 +671,14 @@ class Session {
     }
     pinRestore(sdaPin());
     pinRestore(sclPin());
-    cciClocksOff();   // each part only when it was ours (the rear on CCI0, or level 3's CAMSS)
+    cciClocksOff();   // each part only when it was ours
     titanOff();
   }
 
   // ------------------------------------------------------------------------------------------------------------ the run
   bool bringUp(const Loader &loader, const Pmic &pmic, const SurveyOptions &so, Survey &s)
   {
-    const bool camcc = (rear_ && opt.rearCci) || opt.camss;   // this path touches CAMCC
+    const bool camcc = cciEnabled() || opt.camss;   // this path touches CAMCC
     ops.step(kStepGcc, camcc ? (opt.votes ? "CAMCC's domains (MXC, MMCX: shared votes); GCC: camera AHB, camera XO, MCLK controller AHB (on where off)"
                                           : "GCC: camera AHB, camera XO, MCLK controller AHB (on where off)")
                              : "GCC: camera XO, MCLK controller AHB (on where off)");
@@ -669,15 +708,15 @@ class Session {
     }
     if (stopHere(kStepRefusals)) return false;
     // The bus first, as in Linux (the controller and its pins are up from its probe, before any sensor is powered).
-    ops.step(kStepBus, rear_ && opt.rearCci ? "the bus: TITAN_TOP, CCI0's clocks from the XO, its pins, the controller"
-                                            : "the bus: software I2C pins (GPIO, released)");
+    ops.step(kStepBus, cciEnabled() ? (cciController() ? "the bus: TITAN_TOP, CCI1's clocks from the XO, its pins, the controller"
+                                                         : "the bus: TITAN_TOP, CCI0's clocks from the XO, its pins, the controller")
+                                    : "the bus: software I2C pins (GPIO, released)");
     if (!busUp(kStepBus)) return false;
     if (stopHere(kStepBus)) return false;
-    const unsigned mclkPin = rear_ ? kPinRearMclk : kPinFrontMclk;
+    const unsigned mclkPin = board_->mclkPin;
     if (!pinFunc(mclkPin, "MCLK pin")) return fail(kStepPins, Failure::allowlist);
     if (stopHere(kStepPins)) return false;
-    new (sensorStorage_) erhaicamera::SmartSens<Adapter>(adapter_, kSensorBoards[rear_ ? 0 : 1],
-        rear_ ? erhaicamera::Sensor::rear : erhaicamera::Sensor::front);
+    new (sensorStorage_) erhaicamera::SmartSens<Adapter>(adapter_, *board_, which_);
     sensorConstructed_ = true;
     if (!device().powerOn()) return fail(kStepId, r_.id && r_.id != f_->idValue ? Failure::idMismatch : Failure::idRead);
     r_.idOk = true;
@@ -694,8 +733,8 @@ class Session {
       sensorConstructed_ = false;
     }
     busDown();
-    pinRestore(rear_ ? kPinRearMclk : kPinFrontMclk);
-    if (!rear_) pinRestore(kPinFrontReset);
+    pinRestore(board_->mclkPin);
+    if (board_->resetPin != erhaicamera::kNoPin) pinRestore(board_->resetPin);
     gccBranchOff(2, kGccMclkAhb, "GCC MCLK controller AHB off (as found)");
     gccBranchOff(1, kGccCameraXo, "GCC camera XO off (as found)");
     gccBranchOff(0, kGccCameraAhb, "GCC camera AHB off (as found)");
@@ -706,7 +745,9 @@ class Session {
     bool clean = true;
     for (bool b : u_.rail) clean = clean && !b;
     for (bool b : u_.pin) clean = clean && !b;
-    r_.cleanOff = clean && !r_.offWarnings && !u_.titan && !u_.mclkBranch && !u_.pll && !u_.cciUp && !u_.votes;
+    clean = clean && !u_.titan && !u_.mclkBranch && !u_.pll && !u_.cciUp && !u_.votes &&
+            !u_.cciBranch[0] && !u_.cciBranch[1] && !u_.cciRcgChanged[0] && !u_.cciRcgChanged[1];
+    r_.cleanOff = clean && !r_.offWarnings;
     checkpoint(kStepDown);
   }
 
@@ -714,30 +755,40 @@ class Session {
     Session *session;
     bool vote(erhaicamera::Rail rail, bool on) {
       auto &s = *session;
-      if (rail == erhaicamera::Rail::avdd && s.rear_) return s.ops.rearVana(on) && (!on || !s.stopHere(kStepRails));
-      unsigned i = 0;
+      const auto &b = *s.board_;
+      if (rail == erhaicamera::Rail::avdd && b.vanaPpid)
+        return s.ops.pmicGpio(b.vanaPpid, on) && (!on || !s.stopHere(kStepRails));
+      unsigned i = erhaicamera::kNoRail;
       switch (rail) {
-      case erhaicamera::Rail::dovdd: i=s.rear_ ? kRailRearVddio : kRailFrontVddio; break;
-      case erhaicamera::Rail::rearDvdd: i=kRailRearVddd; break;
-      case erhaicamera::Rail::frontDvdd: i=kRailFrontDvdd; break;
-      case erhaicamera::Rail::avdd: i=s.rear_ ? kRailRearAfvdd : kRailFrontAvdd; break;
-      case erhaicamera::Rail::phyRear: i=kRailL3i; break;
-      case erhaicamera::Rail::phyFront: i=kRailL1f; break;
-      case erhaicamera::Rail::phyPll: i=kRailCsiphy1p2; break;
+      case erhaicamera::Rail::dovdd: i = b.railDovdd; break;
+      case erhaicamera::Rail::dvdd: i = b.railDvdd; break;
+      case erhaicamera::Rail::avdd: i = b.railAvdd; break;
+      case erhaicamera::Rail::vaf: i = b.railVaf; break;
+      case erhaicamera::Rail::custom1: i = b.railCustom1; break;
+      case erhaicamera::Rail::custom2: i = b.railCustom2; break;
+      case erhaicamera::Rail::phy09: i = b.railPhy09; break;
+      case erhaicamera::Rail::phy12: i = b.railPhy12; break;
       default: return false;
       }
+      if (i == erhaicamera::kNoRail) return false;
       if (on) {
-        const int step = rail==erhaicamera::Rail::dovdd ? kStepRailFirst :
-            (rail==erhaicamera::Rail::rearDvdd || rail==erhaicamera::Rail::frontDvdd) ? kStepAvdd : kStepRails;
+        const int step = rail == erhaicamera::Rail::dovdd ? kStepRailFirst :
+            rail == erhaicamera::Rail::dvdd ? kStepAvdd : kStepRails;
         if (!s.railOn(i, step)) return false;
         return sharedRail(i) || !s.stopHere(step);
       }
-      unsigned before=s.r_.offWarnings; s.railOff(i); return s.r_.offWarnings==before;
+      unsigned before = s.r_.offWarnings; s.railOff(i); return s.r_.offWarnings == before;
     }
-    bool reset(const erhaicamera::BoardSensor &, bool high) {
-      auto &s=*session;
-      const bool ok = s.rear_ ? s.ops.rearReset(high) : !s.u_.pin[kPinFrontReset] ?
-          s.pinOut(kPinFrontReset, high, "front reset") : s.pinLevel(kPinFrontReset, high, "front reset");
+    bool reset(const erhaicamera::BoardSensor &b, bool high) {
+      auto &s = *session;
+      bool ok;
+      if (b.resetPpid) {
+        ok = s.ops.pmicGpio(b.resetPpid, high);
+      } else if (b.resetPin != erhaicamera::kNoPin) {
+        ok = !s.u_.pin[b.resetPin] ? s.pinOut(b.resetPin, high, "reset") : s.pinLevel(b.resetPin, high, "reset");
+      } else {
+        ok = false;
+      }
       return ok && (!high || !s.stopHere(kStepReset));
     }
     bool mclk(unsigned, unsigned, bool on) {
@@ -755,6 +806,9 @@ class Session {
       s.r_.id=uint16_t(value); ++s.r_.tries; return ok;
     }
     bool write(unsigned, unsigned reg, unsigned bytes, unsigned value) { return session->sensorWrite(reg,bytes,value); }
+    bool page(const erhaicamera::BoardSensor &, unsigned reg, unsigned bytes, unsigned value) {
+      return session->rawWrite(reg, bytes, value);
+    }
   } adapter_{this};
   alignas(erhaicamera::SmartSens<Adapter>) unsigned char sensorStorage_[sizeof(erhaicamera::SmartSens<Adapter>)];
   bool sensorConstructed_ = false;
@@ -762,9 +816,12 @@ class Session {
   SensorResult r_;
   Undo u_;
   Survey found_;
+  Sensor which_ = Sensor::rear;
+  const erhaicamera::BoardSensor *board_ = &kSensorBoards[0];
   bool rear_ = true;
   bool quietBus_ = false;
   const SensorFacts *f_ = &kSensors[0];
+  uint64_t cciBase_ = kCci0;
   CciMaster cci_{CciIo{}};
   BitI2c bit_;
 };

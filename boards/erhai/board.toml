@@ -410,12 +410,18 @@ connectors = [
 ]
 
 [display.backlight]
-# OnePlus 13 AA569: DCS 0x51, inverted-DBV little-endian payload (0 off .. 0xffe).
+# OnePlus 13 AA569: DCS 0x51, 12-bit big-endian wire DBV (0 off .. 0xffe HBM).
+# Stock panel data: /odm/etc/p_3_a0019_backlight_data.xml maps 2 nits -> 40,
+# 100 nits -> 1314, max normal brightness -> 3515; DTS normal max is 0xdbb.
+# min_level is the minimum lit DBV (2 nits, matching Backlight.cpp's 2.19-nit floor):
+# publishing BrightnessMilliNits.min = 0 makes CoreBrightness's log slider collapse 0..40% to <0.5 nits.
 kind = "dcs"
-min_level = 0
-max_level = 4094
+min_level = 40
+max_level = 3515
 default_level = 3515
 max_nits = 1000
+nit_2_level = 40
+nit_100_level = 1314
 
 [desktop]
 # Keyboard types written to /Library/Preferences/com.apple.keyboardtype.plist, keyed
@@ -637,7 +643,7 @@ rear_mclk_gpio = 90
 rear_reset_ppid = 0x88c
 rear_vana_ppid = 0x88e
 rear_phy = 5
-rear_link_hz = 600000000
+rear_link_hz = 731200000
 front_address = 0x10
 front_sda = 4
 front_scl = 5
@@ -646,12 +652,38 @@ front_mclk_gpio = 93
 front_reset_gpio = 7
 front_phy = 4
 front_link_hz = 368000000
+# OnePlus 13 live DT cam-sensor1 (S5KJN5 ultrawide): CCI0 master0, MCLK0 GPIO89,
+# reset TLMM GPIO178, CSIPHY1, C-PHY 3 trios (dodgeultrawideS/L 1996.8 Msps).
+ultrawide_address = 0x2d
+ultrawide_sda = 113
+ultrawide_scl = 114
+ultrawide_mclk = 0
+ultrawide_mclk_gpio = 89
+ultrawide_reset_gpio = 178
+ultrawide_phy = 1
+ultrawide_link_hz = 1996800000
+ultrawide_lanes = 3
+# OnePlus 13 live DT cam-sensor2 (LYT-600 tele): CCI1 master0, MCLK3 GPIO92,
+# reset PMIC PPID 0x68c (PM8550VE_G SID 6 GPIO5), CSIPHY3, C-PHY 3 lanes.
+tele_address = 0x1a
+tele_sda = 117
+tele_scl = 118
+tele_mclk = 3
+tele_mclk_gpio = 92
+tele_reset_ppid = 0x68c
+tele_phy = 3
+tele_link_hz = 782400000
+tele_lanes = 3
 mclk_hz = 19200000
 lanes = 4
-# cmd-db name, SPMI SID, LDO number, minimum millivolts
-rails = [["ldom5", 12, 5, 1800], ["ldom2", 12, 2, 1200], ["ldom3", 12, 3, 2800],
+# cmd-db name, SPMI SID, LDO number, minimum millivolts.
+# 0..2 rear, 3..5 front, 6..8 shared CSIPHY rails, 9..12 ultrawide, 13..16 tele, 17..18 rear custom1/custom2.
+rails = [["ldom5", 12, 5, 1800], ["ldom2", 12, 2, 1100], ["ldom7", 12, 7, 2960],
          ["ldom5", 12, 5, 1800], ["ldom1", 12, 1, 1100], ["ldom3", 12, 3, 2800],
-         ["ldog3", 6, 3, 1200], ["ldof1", 5, 1, 880], ["ldoi3", 8, 3, 880]]
+         ["ldog3", 6, 3, 1200], ["ldof1", 5, 1, 880], ["ldoi3", 8, 3, 880],
+         ["ldom5", 12, 5, 1800], ["ldoi1", 8, 1, 1000], ["ldom4", 12, 4, 2200], ["ldom7", 12, 7, 2960],
+         ["ldom5", 12, 5, 1800], ["ldom1", 12, 1, 1100], ["ldom3", 12, 3, 2900], ["ldob16", 1, 16, 3100],
+         ["ldom6", 12, 6, 1800], ["ldob14", 1, 14, 2800]]
 
 [gpu]
 # GPU memory model (sm8750-gpu-mem): "paged" maps each buffer with one record and builds the

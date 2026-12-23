@@ -125,10 +125,14 @@ struct BlockState {
   const char *why = "not surveyed";
   uint32_t version = 0;
 };
+struct CciMasterState {
+  uint32_t sclCtl = 0, sdaCtl0 = 0, miscCtl = 0, curCount[2] = {}, readLevel = 0;
+};
 struct CciState {
   bool read = false;
   const char *why = "not surveyed";
-  uint32_t version = 0, irqMask = 0, irqStatus = 0, sclCtl = 0, sdaCtl0 = 0, miscCtl = 0, curCount[2] = {}, readLevel = 0;
+  uint32_t version = 0, irqMask = 0, irqStatus = 0;
+  CciMasterState m[2];
 };
 struct Se1State {
   bool read = false;
@@ -170,7 +174,7 @@ struct Survey {
   CcState cc;
   MclkState mclk;
   BlockState blocks[kBlockCount];
-  CciState cci;
+  CciState cci[2];
   Se1State se1;
   PinState pins[kPinCount];
   RailState rails[kRailCount];
@@ -258,7 +262,7 @@ class Surveyor {
     }
     for (unsigned i = 0; i < kCcBranchCount; ++i) c.branch[i] = ld(kCamCc + kCcBranches[i].off);
     for (unsigned i = 0; i < kCcRcgCount; ++i)
-      c.rcg[i] = rcg(kCamCc + kCcRcgs[i].off, kCcRcgs[i].off == kCcCci0Rcg ? 8 : 0);
+      c.rcg[i] = rcg(kCamCc + kCcRcgs[i].off, (kCcRcgs[i].off == kCcCci0Rcg || kCcRcgs[i].off == kCcCci1Rcg) ? 8 : 0);
     for (unsigned n = 0; n < kCcPllCount; ++n) {
       c.pllMode[n] = ld(kCamCc + ccPll(n) + kPllMode);
       c.pllOpmode[n] = ld(kCamCc + ccPll(n) + kPllOpmode);
@@ -311,23 +315,29 @@ class Surveyor {
         st.why = "read";
       }
     }
-    CciState &c = s.cci;
-    if (gate) {
-      c.why = gate;
-    } else if (!branchRunning(s.cc.branchAt(kCcCci0))) {
-      c.why = "the CCI0 clock is off";
-    } else {
-      c.version = ld(kCci0 + kCciHwVersion);
-      c.irqMask = ld(kCci0 + kCciIrqMask);
-      c.irqStatus = ld(kCci0 + kCciIrqStatus);
-      c.sclCtl = ld(kCci0 + cciSclCtl(kCciMaster));
-      c.sdaCtl0 = ld(kCci0 + cciSdaCtl0(kCciMaster));
-      c.miscCtl = ld(kCci0 + cciMiscCtl(kCciMaster));
-      c.curCount[0] = ld(kCci0 + cciCurCount(kCciMaster, 0));
-      c.curCount[1] = ld(kCci0 + cciCurCount(kCciMaster, 1));
-      c.readLevel = ld(kCci0 + cciReadLevel(kCciMaster));
-      c.read = true;
-      c.why = "read";
+    for (unsigned ci = 0; ci < 2; ++ci) {
+      CciState &c = s.cci[ci];
+      const uint64_t base = ci ? kCci1 : kCci0;
+      const uint32_t br = ci ? kCcCci1 : kCcCci0;
+      if (gate) {
+        c.why = gate;
+      } else if (!branchRunning(s.cc.branchAt(br))) {
+        c.why = ci ? "the CCI1 clock is off" : "the CCI0 clock is off";
+      } else {
+        c.version = ld(base + kCciHwVersion);
+        c.irqMask = ld(base + kCciIrqMask);
+        c.irqStatus = ld(base + kCciIrqStatus);
+        for (unsigned m = 0; m < 2; ++m) {
+          c.m[m].sclCtl = ld(base + cciSclCtl(m));
+          c.m[m].sdaCtl0 = ld(base + cciSdaCtl0(m));
+          c.m[m].miscCtl = ld(base + cciMiscCtl(m));
+          c.m[m].curCount[0] = ld(base + cciCurCount(m, 0));
+          c.m[m].curCount[1] = ld(base + cciCurCount(m, 1));
+          c.m[m].readLevel = ld(base + cciReadLevel(m));
+        }
+        c.read = true;
+        c.why = "read";
+      }
     }
   }
 
@@ -468,19 +478,26 @@ inline const char *railRefusal(const Survey &s, unsigned i, bool blind)
 }
 inline const char *sensorRefusal(const Survey &s, Sensor which, const BusChoice &bus)
 {
-  const bool rear = which == Sensor::rear;
-  const SensorFacts &f = kSensors[rear ? 0 : 1];
+  const unsigned idx = unsigned(which);
+  const SensorFacts &f = kSensors[idx];
+  const erhaicamera::BoardSensor &b = kSensorBoards[idx];
   if (!s.mclk.read) return s.mclk.why && !strcmp(s.mclk.why, "not surveyed") ? "the MCLK controller was not surveyed"
                                                                                        : "the MCLK controller was not read (its GCC AHB is off)";
   if (branchEnabled(s.mclk.branch[f.mclk]) || branchRunning(s.mclk.branch[f.mclk])) return "its MCLK branch is already on";
-  if (!rear && pinDrivenHigh(s.pins[kPinFrontReset].cfg, s.pins[kPinFrontReset].io)) return "sensor reset already released";
-  const unsigned first = rear ? kRailRearVddd : kRailFrontVddio, count = 3;
-  for (unsigned i = first; i < first + count; ++i)
-    if (const char *why = railRefusal(s, i, bus.blind)) return why;
-  if (rear && bus.rearCci) {
-    if (!s.cc.read) return "CAMCC was not read: the rear's CCI0 cannot be checked";
-    if (branchEnabled(s.cc.branchAt(kCcCci0)) && s.cci.read && (s.cci.curCount[0] || s.cci.curCount[1]))
-      return "CCI0 is running with queued words (someone else drives it)";
+  if (b.resetPin != erhaicamera::kNoPin && pinDrivenHigh(s.pins[b.resetPin].cfg, s.pins[b.resetPin].io))
+    return "sensor reset already released";
+  const unsigned rails[6] = {b.railDovdd, b.railDvdd, b.railAvdd, b.railVaf, b.railCustom1, b.railCustom2};
+  for (unsigned i : rails)
+    if (i != erhaicamera::kNoRail)
+      if (const char *why = railRefusal(s, i, bus.blind)) return why;
+  if (b.cci && (which != Sensor::rear || bus.rearCci)) {
+    if (!s.cc.read) return "CAMCC was not read: its CCI cannot be checked";
+    const unsigned ci = b.cci - 1, cm = b.cciMaster & 1u;
+    const uint32_t br = ci ? kCcCci1 : kCcCci0;
+    if (ci < 2 && branchEnabled(s.cc.branchAt(br)) && s.cci[ci].read &&
+        (s.cci[ci].m[cm].curCount[0] || s.cci[ci].m[cm].curCount[1]))
+      return ci ? "CCI1 is running with queued words (someone else drives it)"
+                : "CCI0 is running with queued words (someone else drives it)";
   }
   return nullptr;
 }

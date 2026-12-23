@@ -4,7 +4,7 @@
 #pragma once
 #include <stdint.h>
 
-enum { kSm8750CameraRear = 1, kSm8750CameraFront = 2 };
+enum { kSm8750CameraRear = 1, kSm8750CameraFront = 2, kSm8750CameraUltrawide = 3, kSm8750CameraTele = 4 };
 // Bayer order of the first two rows (the kext reports the sensors' order in each frame description).
 enum { kSm8750CameraRGGB = 0, kSm8750CameraGRBG = 1, kSm8750CameraGBRG = 2, kSm8750CameraBGGR = 3 };
 

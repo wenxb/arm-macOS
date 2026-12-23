@@ -45,7 +45,7 @@ struct CciIo {
 
 class CciMaster {
  public:
-  explicit CciMaster(const CciIo &io) : io_(io) {}
+  explicit CciMaster(const CciIo &io, unsigned master = 0) : io_(io), master_(master & 1u) {}
   uint32_t version = 0, lastStatus = 0;
   unsigned transfers = 0, failures = 0, resets = 0;
   bool ready = false;
@@ -53,18 +53,18 @@ class CciMaster {
   CciResult init(const CciTiming &t)
   {
     version = io_.rd(io_.ctx, kCciHwVersion);
-    const unsigned m = kCciMaster;
+    const unsigned m = master_;
     io_.wr(io_.ctx, kCciIrqMask, cciRdDone(m) | cciQReport(m, 0) | cciQReport(m, 1) | kCciRstDone | cciHaltAck(m) | cciErrors(m),
-           "CCI IRQ mask: master 1 done/report/error, reset and halt acknowledgements");
+           "CCI IRQ mask: this master done/report/error, reset and halt acknowledgements");
     clearIrq(0xffffffffu);
-    io_.wr(io_.ctx, kCciResetCmd, kCciResetAll, "CCI RESET_CMD: the whole controller");
+    io_.wr(io_.ctx, kCciResetCmd, kCciResetAll, "CCI RESET_CMD: all");
     if (!waitBits(kCciRstDone)) return CciResult::resetTimeout;
     clearIrq(lastStatus);
-    io_.wr(io_.ctx, cciSclCtl(m), uint32_t(t.thigh) << 16 | t.tlow, "CCI M1 SCL_CTL: thigh, tlow");
-    io_.wr(io_.ctx, cciSdaCtl0(m), uint32_t(t.tsuSto) << 16 | t.tsuSta, "CCI M1 SDA_CTL_0: tsu_sto, tsu_sta");
-    io_.wr(io_.ctx, cciSdaCtl1(m), uint32_t(t.thdDat) << 16 | t.thdSta, "CCI M1 SDA_CTL_1: thd_dat, thd_sta");
-    io_.wr(io_.ctx, cciSdaCtl2(m), t.tbuf, "CCI M1 SDA_CTL_2: tbuf");
-    io_.wr(io_.ctx, cciMiscCtl(m), uint32_t(t.stretch) << 8 | uint32_t(t.trdhld) << 4 | t.tsp, "CCI M1 MISC_CTL: stretch, trdhld, tsp");
+    io_.wr(io_.ctx, cciSclCtl(m), uint32_t(t.thigh) << 16 | t.tlow, m ? "CCI M1 SCL_CTL: thigh, tlow" : "CCI M0 SCL_CTL: thigh, tlow");
+    io_.wr(io_.ctx, cciSdaCtl0(m), uint32_t(t.tsuSto) << 16 | t.tsuSta, m ? "CCI M1 SDA_CTL_0: tsu_sto, tsu_sta" : "CCI M0 SDA_CTL_0: tsu_sto, tsu_sta");
+    io_.wr(io_.ctx, cciSdaCtl1(m), uint32_t(t.thdDat) << 16 | t.thdSta, m ? "CCI M1 SDA_CTL_1: thd_dat, thd_sta" : "CCI M0 SDA_CTL_1: thd_dat, thd_sta");
+    io_.wr(io_.ctx, cciSdaCtl2(m), t.tbuf, m ? "CCI M1 SDA_CTL_2: tbuf" : "CCI M0 SDA_CTL_2: tbuf");
+    io_.wr(io_.ctx, cciMiscCtl(m), uint32_t(t.stretch) << 8 | uint32_t(t.trdhld) << 4 | t.tsp, m ? "CCI M1 MISC_CTL: stretch, trdhld, tsp" : "CCI M0 MISC_CTL: stretch, trdhld, tsp");
     ready = true;
     return CciResult::ok;
   }
@@ -75,15 +75,15 @@ class CciMaster {
     if (!ready) return CciResult::notReady;
     if (!count || count > kCciMaxWrite) return CciResult::tooLong;
     ++transfers;
-    const unsigned m = kCciMaster, q = 0;
+    const unsigned m = master_, q = 0;
     if (io_.rd(io_.ctx, cciCurCount(m, q))) return fail(CciResult::queueBusy);
-    load(q, kCciSetParam | uint32_t(address & 0x7f) << 4, "CCI M1 Q0: SET_PARAM address");
+    load(q, kCciSetParam | uint32_t(address & 0x7f) << 4, "CCI Q0: SET_PARAM address");
     uint8_t packed[12] = {uint8_t(kCciWrite | count << 4)};
     for (unsigned i = 0; i < count; ++i) packed[1 + i] = bytes[i];
     for (unsigned i = 0; i < count + 1; i += 4)
       load(q, uint32_t(packed[i]) | uint32_t(packed[i + 1]) << 8 | uint32_t(packed[i + 2]) << 16 | uint32_t(packed[i + 3]) << 24,
-           "CCI M1 Q0: WRITE command and data");
-    load(q, kCciReport | kCciReportIrq, "CCI M1 Q0: REPORT");
+           "CCI Q0: WRITE command and data");
+    load(q, kCciReport | kCciReportIrq, "CCI Q0: REPORT");
     return run(q, cciQReport(m, q));
   }
 
@@ -95,10 +95,10 @@ class CciMaster {
     CciResult r = write(address, a, regBytes);
     if (r != CciResult::ok) return r;
     ++transfers;
-    const unsigned m = kCciMaster, q = 1;
+    const unsigned m = master_, q = 1;
     if (io_.rd(io_.ctx, cciCurCount(m, q))) return fail(CciResult::queueBusy);
-    load(q, kCciSetParam | uint32_t(address & 0x7f) << 4, "CCI M1 Q1: SET_PARAM address");
-    load(q, kCciRead | count << 4, "CCI M1 Q1: READ count");
+    load(q, kCciSetParam | uint32_t(address & 0x7f) << 4, "CCI Q1: SET_PARAM address");
+    load(q, kCciRead | count << 4, "CCI Q1: READ count");
     r = run(q, cciRdDone(m));
     if (r != CciResult::ok) return r;
     const unsigned words = io_.rd(io_.ctx, cciReadLevel(m)), want = count / 4 + 1;
@@ -130,7 +130,7 @@ class CciMaster {
   }
 
  private:
-  void load(unsigned q, uint32_t word, const char *what) { io_.wr(io_.ctx, cciLoad(kCciMaster, q), word, what); }
+  void load(unsigned q, uint32_t word, const char *what) { io_.wr(io_.ctx, cciLoad(master_, q), word, what); }
   void clearIrq(uint32_t bits)
   {
     io_.wr(io_.ctx, kCciIrqClear, bits, "CCI IRQ clear");
@@ -141,15 +141,15 @@ class CciMaster {
   {
     for (unsigned waited = 0;; waited += 10) {
       lastStatus = io_.rd(io_.ctx, kCciIrqStatus);
-      if (lastStatus & (bits | cciErrors(kCciMaster))) return (lastStatus & bits) && !(lastStatus & cciErrors(kCciMaster));
+      if (lastStatus & (bits | cciErrors(master_))) return (lastStatus & bits) && !(lastStatus & cciErrors(master_));
       if (waited >= kCciTimeoutMs * 1000) return false;
       io_.udelay(io_.ctx, 10);
     }
   }
   CciResult run(unsigned q, uint32_t doneBit)
   {
-    const unsigned m = kCciMaster;
-    io_.wr(io_.ctx, cciExecCount(m, q), io_.rd(io_.ctx, cciCurCount(m, q)), "CCI M1: EXEC_WORD_CNT := CUR_WORD_CNT");
+    const unsigned m = master_;
+    io_.wr(io_.ctx, cciExecCount(m, q), io_.rd(io_.ctx, cciCurCount(m, q)), "CCI: EXEC_WORD_CNT := CUR_WORD_CNT");
     io_.wr(io_.ctx, kCciQueueStart, 1u << (2 * m + q), "CCI QUEUE_START");
     const bool done = waitBits(doneBit);
     const uint32_t status = lastStatus;
@@ -166,11 +166,11 @@ class CciMaster {
   void recover()
   {
     ++resets;
-    const unsigned m = kCciMaster;
-    io_.wr(io_.ctx, kCciHaltReq, 1u << m, "CCI HALT_REQ: master 1");
+    const unsigned m = master_;
+    io_.wr(io_.ctx, kCciHaltReq, 1u << m, "CCI HALT_REQ: this master");
     waitBits(cciHaltAck(m));
     clearIrq(lastStatus);
-    io_.wr(io_.ctx, kCciResetCmd, kCciResetM1, "CCI RESET_CMD: master 1");
+    io_.wr(io_.ctx, kCciResetCmd, m ? kCciResetM1 : kCciResetM0, "CCI RESET_CMD: this master");
     waitBits(kCciRstDone);
     clearIrq(lastStatus);
   }
@@ -181,6 +181,7 @@ class CciMaster {
   }
 
   CciIo io_;
+  unsigned master_ = 0;
 };
 
 }  // namespace sm8750camera

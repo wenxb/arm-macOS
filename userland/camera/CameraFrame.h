@@ -46,6 +46,6 @@ static inline int erhaiCameraRenderBgra(const Sm8750CameraLiveFrame *f,
   if (bgraStride < (uint64_t)dstW * 4u) return -1;
   const float sensorGain = erhaiIspSensorGain(f->gain, f->gainUnit);
   return erhaiIspRenderEx(raw, f->bytes, f->width, f->height, f->stride, f->bayer, f->black,
-                          1 /* rotate180 */, lin, linCap, awb, sensorGain, NULL,
+                          0 /* rotate180 */, lin, linCap, awb, sensorGain, NULL,
                           0 /* BGRA */, bgra, bgraStride, NULL, 0, dstW, dstH);
 }
