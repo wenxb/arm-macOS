@@ -526,6 +526,12 @@ lid_enabled = true
 kbd_gpio = 96
 # pmk8550_sdam_2 nvmem 0x40..0x7f (pmk8550.dtsi): 0x48 reboot_reason, 0x50..0x51 one-shot request ([boot.stage0]), 0x68..0x6f s2idle elapsed_s+poll_count (0x6e's high half the reset cause, [reset]), 0x72..0x75 USB host trace ([usb.host]).
 sdam_poll_offset = 0x68
+# OnePlus 13: vendor's WFI path (suspend state 1) is the verified one. State 3 fails at the
+# first entry (no wake), so keep the working WFI state as the default while ss3 is debugged.
+state = 1
+# The boot guard's CPU-quiet check treats a CPU parked in WFI as hung; disable only that
+# check for the WFI state. The full boot guard and reset policy stay enabled.
+guard_cpus = 0
 
 [video]
 carveout_base = 0x9c300000
