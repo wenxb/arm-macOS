@@ -239,6 +239,8 @@ bool premap()
 IOService *gService;
 IOLock *gLock;
 IOLock *gDcsLock;
+IOMemoryMap *gDcsDsiMap;
+uintptr_t gDcsDsiVa;
 struct Shared {
   bool wake = false;
   pcc::State color;
@@ -1173,6 +1175,14 @@ void coldSpmiDelay(void *, unsigned us) { IODelay(us); }
 const char *initColdPanelGpio()
 {
   if (!kPanelHasGpio1) return nullptr;
+  struct ScopedColdSpmi {
+    ~ScopedColdSpmi()
+    {
+      if (gColdSpmi.coreMap) { gColdSpmi.coreMap->release(); gColdSpmi.coreMap = nullptr; gColdSpmi.core = 0; }
+      if (gColdSpmi.cnfgMap) { gColdSpmi.cnfgMap->release(); gColdSpmi.cnfgMap = nullptr; gColdSpmi.cnfg = 0; }
+      if (gColdSpmi.obsMap) { gColdSpmi.obsMap->release(); gColdSpmi.obsMap = nullptr; gColdSpmi.obs = 0; }
+    }
+  } releaseSpmi;
   if (!mapColdSpmiWindow(sm8750spmi::kSpmiCore, sm8750spmi::kSpmiCoreBytes, &gColdSpmi.coreMap, &gColdSpmi.core) ||
       !mapColdSpmiWindow(sm8750spmi::kSpmiCnfg, sm8750spmi::kSpmiCnfgBytes, &gColdSpmi.cnfgMap, &gColdSpmi.cnfg) ||
       !mapColdSpmiWindow(sm8750spmi::kSpmiObsv, sm8750spmi::kSpmiObsvBytes, &gColdSpmi.obsMap, &gColdSpmi.obs))
@@ -1498,7 +1508,15 @@ void sleepScanoutPostResume()
 void dpuSlicesStart(IOService *dpu)
 {
   if (!__atomic_load_n(&gDcsLock, __ATOMIC_ACQUIRE)) {
-    if (IOLock *lock = IOLockAlloc()) __atomic_store_n(&gDcsLock, lock, __ATOMIC_RELEASE);
+    if (!gDcsDsiMap) {
+      IODeviceMemory *m = IODeviceMemory::withRange(dsiReg(0, 0), 0x1000);
+      gDcsDsiMap = m ? m->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+      if (m) m->release();
+      gDcsDsiVa = gDcsDsiMap ? uintptr_t(gDcsDsiMap->getVirtualAddress()) : 0;
+    }
+    if (gDcsDsiVa) {
+      if (IOLock *lock = IOLockAlloc()) __atomic_store_n(&gDcsLock, lock, __ATOMIC_RELEASE);
+    }
   }
   const bool wantSlices = dpuSlicesWanted() && gA.level && !gService;
   if (wantSlices && !__atomic_load_n(&gLock, __ATOMIC_ACQUIRE)) {
@@ -1547,7 +1565,8 @@ bool dpuSlicesPlatformFunction(const OSSymbol *name, void *p1, void *p2, void *p
   if (name && name->isEqualTo("IOPlatformWakeAction")) { sleepScanoutPostResume(); *result = kIOReturnSuccess; return true; }
   if (!name) return false;
   if (name->isEqualTo("Sm8750DpuBacklight")) {
-    if (!gDcsLock) {
+    IOLock *dcsLock = __atomic_load_n(&gDcsLock, __ATOMIC_ACQUIRE);
+    if (!dcsLock || !gDcsDsiVa) {
       *result = kIOReturnNotReady;
       return true;
     }
@@ -1556,13 +1575,30 @@ bool dpuSlicesPlatformFunction(const OSSymbol *name, void *p1, void *p2, void *p
       *result = kIOReturnBadArgument;
       return true;
     }
-    IOLockLock(gDcsLock);
+    struct DcsIo {
+      uintptr_t va;
+      uint32_t rd(uint64_t pa) const
+      {
+        if ((pa & 3u) || pa < dsiReg(0, 0) || pa >= dsiReg(0, 0x1000)) return 0xffffffffu;
+        return rd32(va + uintptr_t(pa - dsiReg(0, 0)));
+      }
+      bool wr(uint64_t pa, uint32_t v) const
+      {
+        if ((pa & 3u) || pa < dsiReg(0, 0) || pa >= dsiReg(0, 0x1000) || !storeAllowed(pa, v, -1)) return false;
+        wr32(va + uintptr_t(pa - dsiReg(0, 0)), v);
+        return true;
+      }
+      void delayUs(uint32_t us) const { IODelay(us); }
+      void sleepMs(uint32_t ms) const { IOSleep(ms); }
+      uint64_t nowUs() const { return ::nowUs(); }
+    } dcsIo{gDcsDsiVa};
+    IOLockLock(dcsLock);
     panel::Packet pk;
     const uint8_t bytes[3] = {0x51, uint8_t(code), uint8_t(code >> 8)};
     panel::Options options;
     options.lowPower = false;   // OnePlus 13 AA569 sends DCS 0x51 in high-speed mode.
     panel::Sent sent;
-    if (panel::dcsWrite(bytes, sizeof bytes, &pk)) sent = panel::sendCommandOne(gIo, pk, 0x51, options);
+    if (panel::dcsWrite(bytes, sizeof bytes, &pk)) sent = panel::sendCommandOne(dcsIo, pk, 0x51, options);
     else sent.why = "the brightness DCS packet could not be built";
     static uint32_t calls, failures;
     static int lastCode = -1;
@@ -1577,7 +1613,7 @@ bool dpuSlicesPlatformFunction(const OSSymbol *name, void *p1, void *p2, void *p
            code, sent.doneUs, sent.before[0].ack, sent.ackAfter[0], sent.before[0].ctrl, sent.before[0].trig);
     }
     lastCode = int(code);
-    IOLockUnlock(gDcsLock);
+    IOLockUnlock(dcsLock);
     *result = sent.ok ? kIOReturnSuccess : kIOReturnIOError;
     return true;
   }

@@ -175,10 +175,10 @@ struct Board {
   // injections
   bool titanStuck = false, rearAbsent = false, frontAbsent = false, sdaStuck = false, pllNoLock = false;
   bool requireMxc = false, mxcVoted = false;   // CAMCC stalls without MXC (the tablet's case is unknown: the strict model)
-  uint16_t rearId = 0xc658, frontId = 0x0615;
+  uint16_t rearId = 0x9186, frontId = 0x0615;
   int vrmFail = -1, wrongMv = -1;
   uint16_t wrongMvValue = 0;
-  bool rearReleased = false, smmuHeld = false;
+  bool rearReleased = false, rearVanaOn = false, smmuHeld = false;
   std::map<unsigned,uint8_t> resetRegs;
   bool noCmdDb[kRailCount] = {};
   // PMIC
@@ -246,15 +246,12 @@ struct Board {
   {
     const Slave &s = rear ? rearSlave : frontSlave;
     auto at = [&](uint16_t a) -> uint64_t { return s.reg.count(a) ? s.reg.at(a) : 0; };
-    if (!rear) {
-      const unsigned exposure = unsigned(at(0x0202)) << 8 | at(0x0203);
-      const unsigned code = unsigned(at(0x0204)) << 8 | at(0x0205);
-      const unsigned gain = code >= 1024 ? 1024 : (1024u * 1024u) / (1024u - code);
-      return uint64_t(exposure) * gain / 1024;
-    }
-    const auto code=at(rear ? 0x3e09 : 0x3e08);
-    unsigned stage=code==0 ? 0 : code==8 ? 1 : code==9 ? 2 : code==11 ? 3 : 4;
-    return ((at(0x3e00)<<16|at(0x3e01)<<8|at(0x3e02))>>5) * (at(0x3e07)<<3<<stage)/1024;
+    // Both OnePlus 13 sensors (rear LYT-808, front IMX615) use Sony exposure/gain registers.
+    const unsigned exposure = unsigned(at(0x0202)) << 8 | at(0x0203);
+    const unsigned code = unsigned(at(0x0204)) << 8 | at(0x0205);
+    const unsigned gain = code >= 1024 ? 1024 : (1024u * 1024u) / (1024u - code);
+    const unsigned dgain = (unsigned(at(0x020e)) << 8 | at(0x020f)) ? (unsigned(at(0x020e)) << 8 | at(0x020f)) : 256u;
+    return uint64_t(exposure) * gain / 1024 * dgain / 256;
   }
 
   Board()
@@ -322,9 +319,9 @@ struct Board {
       l.en = t.voted ? 0 : 0x80;
       ldo.push_back(l);
     }
-    rearSlave.address=0x36;
-    rearSlave.reg[0x3107] = 0xc6;
-    rearSlave.reg[0x3108] = 0x58;
+    rearSlave.address=0x1a;
+    rearSlave.reg[0x0016] = 0x91;
+    rearSlave.reg[0x0017] = 0x86;
     frontSlave.reg[0x0016] = 0x06;
     frontSlave.reg[0x0017] = 0x15;
     rearSlave.ready = [this] { return sensorReady(true); };
@@ -350,7 +347,7 @@ struct Board {
   {
     if (rear) {
       if (rearAbsent) return false;
-      return railOn(kRailRearVddd) && railOn(kRailRearVddio) && railOn(kRailRearAfvdd) && mclkRunning(1) && rearReleased && at[tRearReset] >= 0 &&
+      return railOn(kRailRearVddd) && railOn(kRailRearVddio) && rearVanaOn && mclkRunning(1) && rearReleased && at[tRearReset] >= 0 &&
              int64_t(now) >= at[tRearReset] + 12000;
     }
     if (frontAbsent) return false;
@@ -759,13 +756,22 @@ struct Board {
   unsigned phyOf() const
   {
     const uint32_t cfg = v(kCsidLite0 + kCsidRxCfg0);
-    return (cfg >> 20) ? (cfg >> 20) - 1 : 99;
+    const unsigned sel = (cfg >> 20) & 0xfu;
+    return sel ? sel - 1 : 99;
   }
   bool phyReady(unsigned n) const
   {
     const uint64_t b = csiphyBase(n), cm = b + kCsiphyTableCommon;
+    const SensorFacts &sf = kSensors[n == 5 ? 0 : 1];
+    if (sf.cphy) {
+      if (v(cm + 4 * 5) != 0x2au || v(cm + 4 * 6) != kCsiphyPwrdnB || v(cm + 4 * 7) != 0x7au || v(cm + 4 * 0) != 0x0eu)
+        return false;
+      for (const CsiphyCphyReg &e : kCsiphyCphyRate8750)
+        if (v(b + e.addr) != e.value) return false;
+      return true;
+    }
     if (v(cm + 4 * 5) != 0xd5 || v(cm + 4 * 6) != 1 || v(cm + 4 * 7) != 2) return false;
-    const uint8_t settle = csiphySettle(kSensors[n == 5 ? 0 : 1].linkHz, 400000000);
+    const uint8_t settle = csiphySettle(sf.linkHz, 400000000);
     for (const CsiphyLaneReg &e : kCsiphyLaneRegs) {
       if (e.kind == 7) continue;
       if (v(b + e.offset) != (e.kind == 2 ? settle : e.value)) {
@@ -783,12 +789,15 @@ struct Board {
     const unsigned n = phyOf();
     if (n != 4 && n != 5) return false;
     const bool rear = n == 5;
+    const SensorFacts &sf = kSensors[rear ? 0 : 1];
     const Slave &s = rear ? rearSlave : frontSlave;
     auto it = s.reg.find(0x0100);
+    const unsigned expectSrc = sf.mclkHz == kXoHz ? 0u : 3u;
     const bool sensorOn = it != s.reg.end() && (it->second & 1) && !sensorMute && sensorReady(rear) &&
-                          (!rear || rcgSource(v(kMclkCc + mclkRcg(1) + kRcgCfg)) == 3);   // the rear streams only at 24 MHz
+                          (!rear || rcgSource(v(kMclkCc + mclkRcg(1) + kRcgCfg)) == expectSrc);
     const uint64_t c = kCsidLite0;
-    const bool csid = v(c + kCsidRxCfg0) == csidRxCfg0(4, n) && (v(c + kCsidRdiCfg0) & kRdiCfg0Enable) && v(c + kCsidRdiCtrl) == 1 &&
+    const uint32_t expectRxCfg0 = sf.cphy ? csidRxCfg0Cphy(n) : csidRxCfg0(sf.lanes, n);
+    const bool csid = v(c + kCsidRxCfg0) == expectRxCfg0 && (v(c + kCsidRdiCfg0) & kRdiCfg0Enable) && v(c + kCsidRdiCtrl) == 1 &&
                       running(kCamCc + kCcIfeLiteCsid) && running(kCamCc + kCcIfeLiteCphyRx);
     const bool wm = v(kTfeLite0 + kWm0 + kWmCfg) == (kWmEnable | kWmFrameMode) && running(kCamCc + kCcIfeLite) &&
                     running(kCamCc + kCcCamnocRtAxi) && (v(kGcc + kGccCameraHfAxi) & kCbcrEnable) && mm1On;
@@ -869,9 +878,9 @@ struct Board {
     const bool rear = phyOf() == 5;
     const auto &sensor = rear ? rearSlave.reg : frontSlave.reg;
     auto at = [&](uint16_t a) -> unsigned { return sensor.count(a) ? sensor.at(a) : 0; };
-    const unsigned width = rear ? unsigned(at(0x3208))<<8 | at(0x3209) : unsigned(at(0x034c))<<8 | at(0x034d);
+    const unsigned width = unsigned(at(0x034c)) << 8 | at(0x034d);
     const unsigned frame = framesWritten + 1;
-    unsigned height = rear ? unsigned(at(0x320a))<<8 | at(0x320b) : unsigned(at(0x034e))<<8 | at(0x034f);
+    unsigned height = unsigned(at(0x034e)) << 8 | at(0x034f);
     if (!extraLinesAtFrame || frame == extraLinesAtFrame) height += extraLines;
     r[c + kCsidRdiStatus] |= kRdiInputSof | kRdiCamifSof;
     if (rupPending) {
@@ -983,7 +992,7 @@ struct Board {
           bytes.push_back(uint8_t(queue[q][word] >> (8 * (b % 4))));
         }
         i += (count + 1 + 3) / 4 - 1;
-        const bool exposure = count >= 2 && uint16_t(bytes[0] << 8 | bytes[1]) == 0x3e00;
+        const bool exposure = count >= 2 && uint16_t(bytes[0] << 8 | bytes[1]) == 0x0202;
         if (exposure) ++exposureWrites;
         if (!cciPinsPulled || address != rearSlave.address || !sensorReady(true) ||
             (exposure && controlFailAfter && exposureWrites == controlFailAfter)) {
@@ -1004,8 +1013,8 @@ struct Board {
         for (unsigned b = 0; b < count; ++b) {
           const uint16_t p = rearSlave.pointer++;
           uint8_t val = rearSlave.reg.count(p) ? rearSlave.reg[p] : 0;
-          if (p == 0x3107) val = uint8_t(rearId >> 8);
-          if (p == 0x3108) val = uint8_t(rearId);
+          if (p == 0x0016) val = uint8_t(rearId >> 8);
+          if (p == 0x0017) val = uint8_t(rearId);
           data.push_back(val);
         }
         readFifo.clear();
@@ -1116,7 +1125,7 @@ struct TestOps {
     b.at[high ? Board::tRearReset : Board::tRearResetLow]=b.now;
     return ok;
   }
-  bool rearVana(bool) { return true; }   // camera_vana_wide_ldo on PM8550VE@8 GPIO7 (OnePlus main)
+  bool rearVana(bool high) { CHECK(ERHAI_CAMERA_REAR_VANA_PPID == 0x88e); b.rearVanaOn = high; return true; }
 
   explicit TestOps(Board &board) : b(board) {}
   Board &b;
@@ -1408,9 +1417,9 @@ static void verify(const Board &b) {
   CHECK(!b.smmuHeld);
 }
 static void testBoard() {
-  CHECK(kSensors[0].address==0x36 && kSensors[0].idValue==0xc658 && kSensors[0].csiphy==5);
-  CHECK(kSensors[1].address==0x10 && kSensors[1].idValue==0x0615 && kSensors[1].csiphy==4);
-  CHECK(kSensors[0].mclkHz==24000000 && kSensors[1].mclkHz==19200000);
+  CHECK(kSensors[0].address==0x1a && kSensors[0].idValue==0x9186 && kSensors[0].csiphy==5 && kSensors[0].cphy);
+  CHECK(kSensors[1].address==0x10 && kSensors[1].idValue==0x0615 && kSensors[1].csiphy==4 && !kSensors[1].cphy);
+  CHECK(kSensors[0].mclkHz==19200000 && kSensors[1].mclkHz==19200000);
   CHECK(csiphyBase(4)==0xadb1000 && csiphyBase(5)==0xadb3000);
   CHECK(csiTimerRcg(4)==0x10084 && csiTimerBranch(5)==0x100bc && csiphyBranch(5)==0x100c0);
   Rig r; auto before=r.b.stores; auto survey=r.survey();
@@ -1421,13 +1430,13 @@ static void testSensors() {
     Rig r; PowerOptions po; po.rearCci=!gpio;
     auto res=r.run(which,po);
     if (!res.idOk) printf("L2 sensor=%u failure=%s step=%d id=%x\n",unsigned(which),failureName(res.failure),res.failedStep,res.id);
-    CHECK(res.idOk && res.cleanOff && res.mclkHz==(which==Sensor::rear ? 24000000u : 19200000u) && res.sensorWrites==0);
+    CHECK(res.idOk && res.cleanOff && res.mclkHz==19200000u && res.sensorWrites==0);
     CHECK(!r.b.rearReleased && !r.b.pinHigh(7));
     for (unsigned i=0;i<kRailCsiphy1p2;++i) CHECK(!r.b.railOn(i));
     CHECK(r.b.railOn(kRailCsiphy1p2) && r.b.railOn(which==Sensor::rear ? kRailL3i:kRailL1f));
     verify(r.b);
   }
-  for (int failedRail:{int(kRailRearVddd),int(kRailRearVddio),int(kRailRearAfvdd),int(kRailL3i),int(kRailCsiphy1p2)}) {
+  for (int failedRail:{int(kRailRearVddd),int(kRailRearVddio),int(kRailL3i),int(kRailCsiphy1p2)}) {
     Rig r; r.b.vrmFail=failedRail; auto res=r.run(Sensor::rear,PowerOptions{});
     CHECK(!res.idOk); CHECK(!r.b.rearReleased);
     for (unsigned i=0;i<kRailCsiphy1p2;++i) CHECK(!r.b.railOn(i));
@@ -1455,13 +1464,8 @@ static void testStream(bool front, bool live, bool full=false) {
   CHECK(r.b.railOn(kRailCsiphy1p2) && r.b.railOn(front ? kRailL1f:kRailL3i));
   const auto &reg=front ? r.b.frontSlave.reg:r.b.rearSlave.reg;
   CHECK(reg.at(0x0100)==0);
-  if (front) {
-    CHECK(reg.count(0x0200) == 0 || reg.at(0x0200) == 0);
-    CHECK(reg.at(0x0204) >= 0 && reg.at(0x0205) >= 0);
-  } else {
-    CHECK(reg.at(0x3221)==0);
-    CHECK(reg.at(0x3e09)==0 && reg.at(0x3e07)==128);
-  }
+  CHECK(reg.count(0x0200) == 0 || reg.at(0x0200) == 0);
+  CHECK(reg.at(0x0204) >= 0 && reg.at(0x0205) >= 0);
   if(live) CHECK(r.ops.liveFrames==4);
   else if (!r.ops.kept.empty()) {
     const uint32_t ow=(res.width/2u)&~1u, oh=(res.height/2u)&~1u;
@@ -1564,36 +1568,24 @@ static void dumpOnFailure(const LiveRun &l, const StreamResult &res, const char 
 }
 
 static void testLiveTargets() {
-  for (bool front : {false, true}) {   // T4: alternating targets and exact drain before WM stop
+  for (bool front : {false, true}) {   // T4: single-target live streaming on OnePlus 13 (LYT-808 4096x3072, IMX615 3280x2464)
     LiveRun l(front);
     l.r.ops.contiguous = true;
-    PairLayout pair;
-    CHECK(pairLayout(front ? 1632 : 2104, front ? 1224 : 1560, pair));
     unsigned aupChecked = 0;
     l.r.b.aupHook = [&](uint32_t addr) {
       const uint64_t off = (uint64_t(addr) << 8) - kIovaWindowBase;
-      CHECK(off == ((aupChecked & 1u) ? pair.second : 0u));
+      CHECK(off == 0u);
       ++aupChecked;
     };
     const auto &res = l.run();
     dumpOnFailure(l, res, "T4");
-    CHECK(res.ok && res.cleanOff && res.bufferFreed && l.r.b.frees == 1 && res.liveTargets == 2);
+    CHECK(res.ok && res.cleanOff && res.bufferFreed && l.r.b.frees == 1 && res.liveTargets == 1u);
     CHECK(l.r.ops.liveFrames == 8 && l.r.ops.liveSkips == 0 && l.r.ops.missingSum == 0);
-    CHECK(l.r.b.framesDropped == 0 && l.r.b.aupWhilePending == 0 && res.liveDrained == 1);
-    CHECK(aupChecked == 9);
+    CHECK(l.r.b.framesDropped == 0 && l.r.b.aupWhilePending == 0 && res.liveDrained == 0u);
+    CHECK(aupChecked == 8u);
     verify(l.r.b);
   }
-  {   // T6a: two targets absorb a single 40 ms liveFrame delay without dropping the next sensor frame
-    LiveRun l(false);
-    l.r.ops.liveFrameDelayUs = 40000;
-    l.r.ops.liveFrameDelayAt = 4;
-    l.r.ops.contiguous = true;
-    const auto &res = l.run();
-    CHECK(res.ok && res.liveTargets == 2 && l.r.ops.liveFrames == 8);
-    CHECK(l.r.b.framesDropped == 0 && l.r.ops.missingSum == 0);
-    verify(l.r.b);
-  }
-  {   // T6b: single-target fallback (full readout) drops a sensor frame under the same 40 ms delay
+  {   // T6b: single-target live drops a sensor frame under a single 40 ms liveFrame delay
     LiveRun l(true);
     l.opt.full = true;
     l.r.ops.liveLimit = 3;
@@ -1606,34 +1598,23 @@ static void testLiveTargets() {
     verify(l.r.b);
   }
   {   // T6c: every liveFrame takes 40 ms: frames are lost, counted at most once each, and nothing fails
-    LiveRun l(false);
+    LiveRun l(true);
     l.r.ops.liveFrameDelayUs = 40000;
     l.r.ops.allowMissing = true;
     const auto &res = l.run();
     CHECK(res.ok && l.r.b.framesDropped > 0 && l.r.ops.missingSum <= l.r.b.framesDropped);
     verify(l.r.b);
   }
-  for (unsigned frame : {4u, 3u}) {   // T8a (target_[1] overflows), T8b (target_[0]: its guard keeps B's payload)
-    LiveRun l(false);
-    l.r.b.framePadded = true;   // the tablet's rear: two more padded lines run past the payload
+  {   // T8: single-target guard detects extra lines past payload and fences DMA
+    LiveRun l(true);
+    l.r.b.framePadded = true;
     l.r.b.extraLines = 2;
-    l.r.b.extraLinesAtFrame = frame;
-    PairLayout pair;
-    CHECK(pairLayout(2104, 1560, pair));
-    std::vector<uint8_t> before;
-    bool bIntact = true;
-    l.r.b.frameHook = [&](unsigned k, bool start) {
-      if (k != frame) return;
-      const auto *bp = l.r.b.mem.data() + pair.second;
-      if (start) before.assign(bp, bp + pair.payload);
-      else bIntact = std::equal(before.begin(), before.end(), bp);
-    };
+    l.r.b.extraLinesAtFrame = 3;
     const auto &res = l.run();
     CHECK(!res.ok && res.failure == StreamFailure::guard && l.quarantined() && !res.bufferFreed);
     const long fenceIdx = l.r.ops.logIndex("dma fence ");
     CHECK(fenceIdx >= 0);
-    CHECK(l.r.ops.log[size_t(fenceIdx)].find(frame == 4 ? " target=1 " : " target=0 ") != std::string::npos);
-    if (frame == 3) CHECK(bIntact && !before.empty());
+    CHECK(l.r.ops.log[size_t(fenceIdx)].find(" target=0 ") != std::string::npos);
     verifyFenced(l.r.b);
   }
   {   // T9: cancelled mid-stream
@@ -1657,14 +1638,14 @@ static void testLiveTargets() {
     LiveRun l(front);
     l.opt.ae = true;
     l.r.ops.liveLimit = 14;
-    PairLayout pair;
-    CHECK(pairLayout(front ? 1632 : 2104, front ? 1224 : 1560, pair));
+    FrameLayout fl{};
+    CHECK(frameLayout(front ? 3280 : 4096, front ? 2464 : 3072, fl));
     unsigned overlaps = 0;
     l.r.ops.invalidateHook = [&](const void *p, uint64_t n) {
       if (l.r.b.aupFifo.empty() || l.r.b.mem.empty()) return;
       const uintptr_t q = reinterpret_cast<uintptr_t>(l.r.b.mem.data()) + ((uint64_t(l.r.b.aupFifo.front()) << 8) - kIovaWindowBase);
       const uintptr_t a = reinterpret_cast<uintptr_t>(p);
-      if (a < q + pair.payload && q < a + uintptr_t(n)) ++overlaps;
+      if (a < q + fl.payload && q < a + uintptr_t(n)) ++overlaps;
     };
     const auto &res = l.run();
     dumpOnFailure(l, res, "T12");
@@ -1676,7 +1657,7 @@ static void testLiveTargets() {
     l.r.ops.liveLimit = 0;
     l.opt.liveProbeFrames = 10;
     const auto &res = l.run();
-    CHECK(res.ok && res.bufferFreed && res.bufDone == 10 && res.liveDrained == 1 && l.r.ops.liveFrames == 0);
+    CHECK(res.ok && res.bufferFreed && res.bufDone == 10 && res.liveDrained == 0 && l.r.ops.liveFrames == 0);
     verify(l.r.b);
   }
   {   // T14a: a failed exposure write drains the armed target, then stops normally
@@ -1686,7 +1667,7 @@ static void testLiveTargets() {
       if (step == kStepL3Stream) l.r.b.controlFailAfter = l.r.b.exposureWrites + 1;
     };
     const auto &res = l.run();
-    CHECK(!res.ok && res.failure == StreamFailure::table && res.liveDrained == 1);
+    CHECK(!res.ok && res.failure == StreamFailure::table && res.liveDrained == 0);
     CHECK(!l.quarantined() && res.cleanOff && res.bufferFreed);
     verify(l.r.b);
   }
@@ -1706,9 +1687,9 @@ static void testLiveTargets() {
     CHECK(!res.ok && res.failure == StreamFailure::frameTimeout && l.quarantined() && !res.bufferFreed);
     verifyFenced(l.r.b);
   }
-  {   // T14d: after leaving the live loop with an armed target, no BUF_DONE within frameMs (200 ms) quarantines and keeps DMA
-    LiveRun l(false);
-    l.r.ops.liveLimit = 5;
+  {   // T14d: sensor stops mid-stream on front single-target: quarantine and keep DMA
+    LiveRun l(true);
+    l.r.ops.liveLimit = 8;
     l.r.ops.muteAfter = 5;
     const auto &res = l.run();
     CHECK(!res.ok && res.failure == StreamFailure::frameTimeout && l.quarantined() && !res.bufferFreed && l.r.b.frees == 0);
@@ -1727,38 +1708,15 @@ static void testLiveTargets() {
   }
 }
 static void testPllStandbyReopen() {
-  Rig r;
   PowerOptions po;
-  // 1) Cold open zeroes non-zero USER_CTL_U / CONFIG_CTL_U2, configures Rivian ELU, and parks it in standby on close.
-  r.b.r[kMclkCc + kMclkPll + 0x18] = 0x12345678u;
-  r.b.r[kMclkCc + kMclkPll + 0x28] = 0x87654321u;
-  const auto res1 = r.run(Sensor::front, po);
-  CHECK(res1.idOk && res1.cleanOff && res1.mclkHz == 24000000);
-  CHECK((r.b.v(kMclkCc + kMclkPll) & 7u) == 6u && (r.b.v(kMclkCc + kMclkPll) & kPllLockDet) == 0);
-  CHECK(r.b.v(kMclkCc + kMclkPll + 4) == 0 && r.b.v(kMclkCc + kMclkPll + kPllRivianL) == 0x32);
-  CHECK(r.b.v(kMclkCc + kMclkPll + 0x18) == 0 && r.b.v(kMclkCc + kMclkPll + 0x28) == 0);
-  CHECK(r.b.mclkPllConfigWrites == 6 && r.b.mclkPllResetClears == 0);
-  verify(r.b);
-
-  // 2) Reopen from standby must reuse existing config with zero config writes and zero RESET_N clears.
-  r.b.mclkPllConfigWrites = 0;
-  r.b.mclkPllResetClears = 0;
-  const auto res2 = r.run(Sensor::front, po);
-  CHECK(res2.idOk && res2.cleanOff && res2.mclkHz == 24000000);
-  CHECK(r.b.mclkPllConfigWrites == 0 && r.b.mclkPllResetClears == 0);
-  verify(r.b);
-
-  // 3) Foreign state with RESET_N high and wrong L_VAL must assert reset (RESET_N=0) before reconfiguring.
-  r.b.r[kMclkCc + kMclkPll] = 6u;
-  r.b.r[kMclkCc + kMclkPll + 4] = 0u;
-  r.b.r[kMclkCc + kMclkPll + kPllRivianL] = 0x20u;
-  r.b.mclkPllConfigWrites = 0;
-  r.b.mclkPllResetClears = 0;
-  const auto res3 = r.run(Sensor::front, po);
-  CHECK(res3.idOk && res3.cleanOff && r.b.v(kMclkCc + kMclkPll + kPllRivianL) == 0x32);
-  CHECK(r.b.mclkPllResetClears == 1 && r.b.mclkPllConfigWrites == 6);
-  verify(r.b);
-
+  // Both OnePlus 13 sensors use XO/1 (19.2 MHz) so MCLK PLL0 stays idle on sensor runs; verify clean 19.2 MHz runs.
+  {
+    Rig r;
+    const auto res1 = r.run(Sensor::front, po);
+    CHECK(res1.idOk && res1.cleanOff && res1.mclkHz == 19200000u && r.b.mclkPllConfigWrites == 0);
+    verify(r.b);
+  }
+  // Sibling CAMCC PLL0 (Taycan ELU): cold stream, standby reopen (zero config/reset writes), and foreign L_VAL recovery.
   // 4) Sibling CAMCC PLL0 (Taycan ELU): cold stream, standby reopen (zero config/reset writes), and foreign L_VAL recovery.
   Rig sr;
   auto runStream = [&]() {
@@ -1833,11 +1791,12 @@ static void testAntiBanding() {
       l.opt.ae = true;
       l.opt.antiBandingHz = hz;
       l.opt.pollUs = 100;
-      l.r.b.scene[front ? 1 : 0] = 160;
+      l.r.b.scene[front ? 1 : 0] = 60;
       l.r.ops.liveLimit = 36;
       const auto &res = l.run();
       dumpOnFailure(l, res, "AntiBanding");
-      const uint32_t expectedBand = front ? (hz == 50u ? 750u : 625u) : (hz == 50u ? 960u : 800u);
+      uint32_t expectedBand = aeBandLines(front ? 7642u : 6417u, 33333u, hz);
+      if (!front && (expectedBand & 1u)) expectedBand = (expectedBand + 1u) & ~1u;
       CHECK(res.ok && res.cleanOff && res.exposure >= expectedBand && (res.exposure % expectedBand) == 0);
       if (!front) CHECK((res.exposure & 1u) == 0);
       CHECK(l.r.ops.logIndex("abi2 live anti-banding stage=2") >= 0);
@@ -1920,7 +1879,7 @@ static void testSmmuL3ScatterGatherAndLifecycle() {
     CHECK(r.b.allocs == 0 && r.b.frees == 0 && r.b.liveAllocatedBytes == 0 && r.b.peakAllocatedBytes == 0);
 
     const Sensor seq[4] = {Sensor::front, Sensor::rear, Sensor::front, Sensor::rear};
-    const uint64_t wantArena[4] = {6u << 20, 10u << 20, 6u << 20, 10u << 20};
+    const uint64_t wantArena[4] = {10u << 20, 16u << 20, 10u << 20, 16u << 20};
     for (unsigned i = 0; i < 4; ++i) {
       const unsigned prevCtxSyncs = r.b.tlbContextSyncs;
       const unsigned prevGlobalSyncs = r.b.tlbGlobalSyncs;
@@ -1952,8 +1911,8 @@ static void testSmmuL3ScatterGatherAndLifecycle() {
       CHECK(r.b.tablePaToIdx.empty());
       verify(r.b);
     }
-    // Peak on-demand allocation stayed at 10 MiB (+ 28 KiB L3 tables), never the old 16 MiB boot reserve.
-    CHECK(r.b.peakAllocatedBytes < (11u << 20));
+    // Peak on-demand allocation matches the larger single-target rear LYT-808 arena (16 MiB + L3 tables).
+    CHECK(r.b.peakAllocatedBytes < (17u << 20));
   }
 
   // 3) releaseRoute() "context TLB sync timeout" error path: direct check + Stream::down() quarantine.

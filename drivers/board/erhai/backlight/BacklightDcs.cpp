@@ -191,6 +191,8 @@ void ErhaiBacklight::workerEntry(void *arg, wait_result_t)
 
 void ErhaiBacklight::workerLoop()
 {
+    uint32_t retryMs = 100;
+    uint64_t lastSeq = ~0ull;
     for (;;) {
         IOLockLock(stateLock);
         while (!workerStop && ready && appliedOk && seq == appliedSeq)
@@ -202,9 +204,28 @@ void ErhaiBacklight::workerLoop()
             IOLockUnlock(stateLock);
             return;
         }
+        const uint64_t curSeq = seq;
+        const bool active = systemAwake && displayPower;
         IOLockUnlock(stateLock);
+        if (curSeq != lastSeq) {
+            retryMs = 100;
+            lastSeq = curSeq;
+        }
         const bool ok = syncNow();
-        if (!ok) IOSleep(100);
+        if (ok) {
+            retryMs = 100;
+        } else {
+            // Back off retries while DPU is still coming up or the display is powered down.
+            const uint32_t capMs = active ? 2000 : 5000;
+            IOLockLock(stateLock);
+            if (!workerStop && seq == curSeq) {
+                uint64_t deadline = 0;
+                clock_interval_to_deadline(retryMs, kMillisecondScale, &deadline);
+                IOLockSleepDeadline(stateLock, &seq, deadline, THREAD_UNINT);
+            }
+            IOLockUnlock(stateLock);
+            retryMs = retryMs * 2 < capMs ? retryMs * 2 : capMs;
+        }
     }
 }
 
@@ -251,7 +272,8 @@ IOReturn ErhaiBacklight::setPowerState(unsigned long powerStateOrdinal, IOServic
         IOLockWakeup(stateLock, &seq, true);
     }
     IOLockUnlock(stateLock);
-    (void)syncNow();
+    // Blank synchronously on sleep; let the worker thread apply power-on without stalling start/wake.
+    if (!wake) (void)syncNow();
     return kIOPMAckImplied;
 }
 

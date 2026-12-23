@@ -6,6 +6,7 @@ import tomllib
 
 config = tomllib.loads(Path(sys.argv[1]).read_text())
 board = dict(config['keyboard'])
+enabled = bool(board.pop('enabled', True))
 layout = board.pop('layout')
 sleep = config['sleep']
 board.update(hall_gpio=sleep['hall_gpio'], hall_active_low=int(sleep['hall_active_low']))
@@ -38,6 +39,7 @@ consumer_map = usages(layout['consumer_map'], 0x01, 0x3ff)
 
 lines = ['// SPDX-License-Identifier: BSD-2-Clause-Patent', '#pragma once', '#include <stdint.h>',
          'namespace erhaiboard {']
+lines.append(f'constexpr bool enabled = {"true" if enabled else "false"};')
 for key, value in board.items():
     lines.append(f'constexpr unsigned {key} = {value:#x}u;')
 lines.append('constexpr uint8_t modifier_map[8] = {' + ', '.join(map(str, modifier_map)) + '};')

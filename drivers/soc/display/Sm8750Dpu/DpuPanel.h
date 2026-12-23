@@ -341,8 +341,10 @@ Sent sendCommandOne(Io &io, const Packet &pk, uint8_t command, const Options &o)
   for (;;) {
     s.intrPoll[0] = io.rd(dsiReg(0, kDsiIntrCtrl));
     s.done[0] = (s.intrPoll[0] & kIntDmaDone) != 0;
-    if (s.done[0] || io.nowUs() - t0 >= kDmaDoneTimeoutUs) break;
-    io.sleepMs(1);
+    const uint64_t elapsed = io.nowUs() - t0;
+    if (s.done[0] || elapsed >= kDmaDoneTimeoutUs) break;
+    if (elapsed < 1000) io.delayUs(50);
+    else io.sleepMs(1);
   }
   s.doneUs = uint32_t(io.nowUs() - t0);
   if (s.done[0]) {

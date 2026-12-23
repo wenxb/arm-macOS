@@ -6,6 +6,7 @@
 #include "Hardware.h"
 #include "ErhaiAudioBoard.h"
 #include "AwProfile.h"
+#include "AwSysst.h"
 #include "Sm8750BitI2c.h"
 namespace erhai {
 namespace {
@@ -46,11 +47,11 @@ void delayUs(void *, unsigned us) {
     const uint64_t start = mach_absolute_time();
     while (mach_absolute_time() - start < interval) asm volatile("yield");
 }
-bool mapPin(Pin &pin, unsigned number) {
+bool mapPin(Pin &pin, unsigned number, bool allowEgpio = false) {
     if (pin.reg.map) return true;
     if (!pin.reg.open(ERHAI_AUDIO_TLMM+number*0x1000,4096)) return false;
     pin.ctl=pin.reg.read(0); pin.io=pin.reg.read(4);
-    if (foreign(pin.ctl)) {
+    if (!allowEgpio && foreign(pin.ctl)) {
         IOLog("ErhaiAudio: gpio%u is routed to island TLMM (ctl %#x), refusing\n", number, pin.ctl);
         pin.reg.close();
         return false;
@@ -134,7 +135,7 @@ bool waitStatus(unsigned n, unsigned want) {
             IOLog("ErhaiAudio: amp %u SYSST fault %#x\n",n,value);
             return false;
         }
-        if((value & want)==want) return true;
+        if (aw88261_sysst_ready(value) && (value & want) == want) return true;
         IOSleep(2);
     }
     IOLog("ErhaiAudio: amp %u SYSST %#x, wanted %#x\n",n,value,want);
@@ -156,8 +157,14 @@ bool tdmPins(bool enable) {
 bool resetAmps() {
     for (unsigned i = 0; i < ERHAI_AUDIO_AMP_RESETS; ++i) {
         Pin &pin = ampResets[i];
-        if (!mapPin(pin, erhai_amp_reset_pins[i])) return false;
-        pin.reg.write(0, (pin.ctl & ~0x3ffu) | (1u << 9));
+        if (!mapPin(pin, erhai_amp_reset_pins[i], true)) {
+            for (unsigned j = 0; j < i; ++j) restore(ampResets[j]);
+            return false;
+        }
+        // Explicit board reset pins (e.g. OnePlus 13 GPIO2) may boot with EGPIO_PRESENT=1, EGPIO_ENABLE=0;
+        // set bit 12 (EGPIO_ENABLE) to hand the pad to Apps TLMM before driving output low/high.
+        const uint32_t cfg = (pin.ctl & ~0x3ffu) | (1u << 9) | ((pin.ctl & (1u << 11)) ? (1u << 12) : 0u);
+        pin.reg.write(0, cfg);
         pin.reg.write(4, 0);
     }
     IOSleep(1);
@@ -204,6 +211,9 @@ failed:
     if(programmed) ampsOff(nullptr);
     finishBurst();
     for(auto &b:buses) { restore(b.sda); restore(b.scl); }
+#if ERHAI_AUDIO_AMP_RESETS > 0
+    for(auto &pin:ampResets) restore(pin);
+#endif
     identified=0;
     return false;
 }

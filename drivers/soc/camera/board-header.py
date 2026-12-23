@@ -14,6 +14,7 @@ def generate(source, target):
     lines = ['// SPDX-License-Identifier: BSD-2-Clause-Patent', '// Generated from board.toml; do not edit.', '#pragma once']
     for name in names:
         lines.append(f'#define ERHAI_CAMERA_{name.upper()} {int(c[name])}u')
+    lines.append(f'#define ERHAI_CAMERA_REAR_VANA_PPID {int(c.get("rear_vana_ppid", 0))}u')
     if len(c['rails']) != 9:
         raise ValueError('Expected six sensor rail records and three shared PHY rails')
     for i, (name, sid, ldo, mv) in enumerate(c['rails']):

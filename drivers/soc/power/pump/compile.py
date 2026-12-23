@@ -29,6 +29,7 @@ work.mkdir(exist_ok=True)
     '#include <stdint.h>',
     '#include "PumpSession.h"',
     'namespace erhaipump {',
+    f'constexpr bool kPumpsEnabled = {"true" if pump.get("pumps_enabled", True) else "false"};',
     f'constexpr uint64_t kTlmm = {pump["tlmm"]:#x}ULL;',
     f'constexpr uint8_t kPumpAddress = {pump["address"]:#x};',
     f'constexpr unsigned kPumpPins[2][2] = {{{pins(pump["primary_pins"])}, {pins(pump["secondary_pins"])}}};',

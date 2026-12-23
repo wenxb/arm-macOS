@@ -914,15 +914,18 @@ class Stream {
       put(ctrl(7), 0x7au, "CSIPHY CTRL7: C-PHY 0x7a");
       put(ctrl(6), kCsiphyPwrdnB, "CSIPHY CTRL6: COMMON_PWRDN_B");
       for (const CsiphyCphyReg &e : kCsiphyCphyCommon8750) {
-        putQuiet(phy + e.addr, e.value);
+        if (!putQuiet(phy + e.addr, e.value)) return fail(kStepL3Phy, StreamFailure::allowlist);
+        ++r_.phyWritten;
         if (e.delay) ops.udelay(e.delay);
       }
       for (const CsiphyCphyReg &e : kCsiphyCphy3ph8750) {
-        putQuiet(phy + e.addr, e.value);
+        if (!putQuiet(phy + e.addr, e.value)) return fail(kStepL3Phy, StreamFailure::allowlist);
+        ++r_.phyWritten;
         if (e.delay) ops.udelay(e.delay);
       }
       for (const CsiphyCphyReg &e : kCsiphyCphyRate8750) {
-        putQuiet(phy + e.addr, e.value);
+        if (!putQuiet(phy + e.addr, e.value)) return fail(kStepL3Phy, StreamFailure::allowlist);
+        ++r_.phyWritten;
         if (e.delay) ops.udelay(e.delay);
       }
       put(ctrl(0), 0x0eu, "CSIPHY CTRL0: C-PHY 0x0e");

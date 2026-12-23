@@ -1203,6 +1203,7 @@ class ErhaiKeyboard : public IOService {
     OSDeclareDefaultStructors(ErhaiKeyboard);
 public:
     bool start(IOService *provider) override {
+        if(!erhaiboard::enabled)return false;
         if(!IOService::start(provider) || coverSession().owner)return false;
         uint32_t trace=0, sim=0;
         coverSession().traceTransfers=PE_parse_boot_argn("erhai-keyboard-trace",&trace,sizeof(trace)) && trace==1;

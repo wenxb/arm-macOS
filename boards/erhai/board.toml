@@ -345,6 +345,8 @@ ucsi_connector = 1
 # Linux sm8750-erhai.dts: SC8547A charge pumps at 0x6f, the primary on i2c_hub_8 (gpio206/207,
 # i2chub0_se8) and the secondary on i2c_hub_2 (gpio68/69, i2chub0_se2); the primary's interrupt
 # is gpio163, falling edge (pps_cp_irq_default: function gpio, bias-pull-up).
+# OnePlus 13 does not carry SC8547A charge pumps on gpio206/207/68/69/163; keep only WCD939x USBSS on gpio44/45.
+pumps_enabled = false
 tlmm = 0x0f100000
 address = 0x6f
 primary_pins = [206, 207]
@@ -363,6 +365,8 @@ connectors = ["battery-connector", "usb-connector"]
 # Linux sm8750-erhai.dts &i2c_hub_3 / pen-charger@41 (CPS8601), sm8750.dtsi hub_i2c3_data_clk,
 # and stock OPD2413 DTBO fragment@76/77 (project 24926): 100 kHz I2C at 0x41 on gpio70/71,
 # falling-edge IRQ on gpio172 (bias-pull-up), and four active-high TLMM control lines.
+# OnePlus 13 has no inductive stylus charger; never claim gpio56/70/71/105/106/107/172.
+enabled = false
 tlmm = 0x0f100000
 address = 0x41
 i2c_pins = [70, 71]
@@ -382,12 +386,11 @@ hboost_default_mv = 7000
 hboost_attach_mv = 10000
 
 [thermal]
-# Linux sm8750-erhai.dts pmk8550_vadc channel@747 and channel@74c: the connector NTCs on PMIH0108
-# (SID 7), qcom,adc5-gen4, ratiometric (100 kOhm pull-up), hw-settle-time 200 us and no
-# qcom,decimation (the Gen4 default, 340).
+# OnePlus 13 live DTS pmk8550_vadc channel@747 (usb_con_therm_adc) and channel@744 (batt_con_therm_adc)
+# on PMIH0108 (SID 7), qcom,adc5-gen4, ratiometric (100 kOhm pull-up), hw-settle-time 200 us, decimation 340.
 connectors = [
     { name = "usb-connector", label = "usb_con_therm_adc", reg = 0x747, gen = 4, settle_us = 200, decimation = 340 },
-    { name = "battery-connector", label = "batt_con_therm_adc", reg = 0x74c, gen = 4, settle_us = 200, decimation = 340 },
+    { name = "battery-connector", label = "batt_con_therm_adc", reg = 0x744, gen = 4, settle_us = 200, decimation = 340 },
 ]
 
 [display.backlight]
@@ -407,6 +410,8 @@ keyboard_types = { "14441-8921-0" = 40, "20565-6900-0" = 40 }
 
 [keyboard]
 # Absolute axis limits and resolution from oneplus-pogo-keyboard.c, linux-sm8750 658c139dd9f3.
+# OnePlus 13 has no pogo cover keyboard; disabling avoids clobbering gpio2 (AW88461 reset), gpio96 (camera MCLK6), and gpio97 (Alert Slider).
+enabled = false
 touchpad_x_max = 2764
 touchpad_y_max = 1630
 touchpad_counts_per_mm = 23
@@ -521,8 +526,8 @@ panic_record_offset = 0x20100
 hall_gpio = 97
 # GPIO_ACTIVE_LOW in the Linux board description: raw 1 is open.
 hall_active_low = true
-# Off until the open reading is confirmed on the device; then on by default.
-lid_enabled = true
+# OnePlus 13 has no magnetic lid (gpio97 is the Alert Slider Hall sensor); keep lid sleep disabled.
+lid_enabled = false
 kbd_gpio = 96
 # pmk8550_sdam_2 nvmem 0x40..0x7f (pmk8550.dtsi): 0x48 reboot_reason, 0x50..0x51 one-shot request ([boot.stage0]), 0x68..0x6f s2idle elapsed_s+poll_count (0x6e's high half the reset cause, [reset]), 0x72..0x75 USB host trace ([usb.host]).
 sdam_poll_offset = 0x68
@@ -612,6 +617,7 @@ rear_scl = 116
 rear_mclk = 1
 rear_mclk_gpio = 90
 rear_reset_ppid = 0x88c
+rear_vana_ppid = 0x88e
 rear_phy = 5
 rear_link_hz = 600000000
 front_address = 0x10

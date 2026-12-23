@@ -492,6 +492,7 @@ void ErhaiPenCharger::tearDown()
 
 bool ErhaiPenCharger::start(IOService *provider)
 {
+    if (!kEnabled) return false;
     if (!IOService::start(provider)) return false;
     lock = IOLockAlloc();
     if (!lock) return false;

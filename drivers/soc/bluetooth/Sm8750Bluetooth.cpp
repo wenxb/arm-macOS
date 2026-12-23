@@ -158,7 +158,7 @@ struct Region {
   IOMemoryMap *map;
   uintptr_t va;
 };
-Region gCore, gCnfg, gObsv, gChnl, gSleepChnl;
+Region gCore, gCnfg, gObsv, gChnl;
 unsigned gSpmiReads, gPmicWrites, gPmicRefused;
 
 bool mapRegion(Region &r, uint64_t pa, uint64_t bytes)
@@ -678,29 +678,35 @@ int driveOnePlusPower()
     uint8_t two[2] = {}, regs[7] = {};
     if (spmiRead(gIo, id.apid, kPgType, two, 2) == ReadResult::ok &&
         spmiRead(gIo, id.apid, kPgMode, regs, 7) == ReadResult::ok &&
-        two[0] == kPgTypeGpio && pgLvMv(two[1]) &&
-        mapRegion(gSleepChnl, kSpmiChnls + uint64_t(kChnlStride) * uint32_t(id.apid), kChnlBytes)) {
-      const uintptr_t va = gSleepChnl.va;
-      const uint8_t reg[5] = {kPgPull, kPgVin, kPgOutSrc, kPgMode, kPgEn};
-      const uint8_t val[5] = {kPgPullNone, 0, 2, kPgModeOutput, kPgEnabled};
-      bool ok = true;
-      for (unsigned i = 0; i < 5 && ok; ++i) {
-        uint8_t v = val[i];
-        uint32_t st = 0;
-        const Result r = write([va](uint32_t off) { return rd32(va + off); },
-                               [va](uint32_t off, uint32_t w) {
-                                 wr32(va + off, w);
-                                 if (off == kCmd) dsb();
-                               },
-                               [](unsigned us) { IODelay(us); }, reg[i], &v, 1, &st);
-        ok = r == Result::ok;
+        two[0] == kPgTypeGpio && pgLvMv(two[1])) {
+      const bool alreadySet = (regs[0] & 3u) == kPgModeOutput && regs[4] == 2u && (regs[6] & kPgEnabled) != 0;
+      if (!alreadySet) {
+        Region sleepChnl = {};
+        if (mapRegion(sleepChnl, kSpmiChnls + uint64_t(kChnlStride) * uint32_t(id.apid), kChnlBytes)) {
+          const uintptr_t va = sleepChnl.va;
+          const uint8_t reg[5] = {kPgPull, kPgVin, kPgOutSrc, kPgMode, kPgEn};
+          const uint8_t val[5] = {kPgPullNone, 0, 2, kPgModeOutput, kPgEnabled};
+          bool ok = true;
+          for (unsigned i = 0; i < 5 && ok; ++i) {
+            uint8_t v = val[i];
+            uint32_t st = 0;
+            const Result r = write([va](uint32_t off) { return rd32(va + off); },
+                                   [va](uint32_t off, uint32_t w) {
+                                     wr32(va + off, w);
+                                     if (off == kCmd) dsb();
+                                   },
+                                   [](unsigned us) { IODelay(us); }, reg[i], &v, 1, &st);
+            ok = r == Result::ok;
+          }
+          if (sleepChnl.map) sleepChnl.map->release();
+          note("sleep clock (PMK8550 gpio3, PPID 0x0ba): APID %d mode %02x out_src %02x en %02x -> source 2 (%s)",
+               id.apid, regs[0], regs[4], regs[6], ok ? "written" : "write failed");
+        }
       }
-      note("sleep clock (PMK8550 gpio3, PPID 0x0ba): APID %d mode %02x out_src %02x en %02x -> source 2 (%s)",
-           id.apid, regs[0], regs[4], regs[6], ok ? "written" : "write failed");
     }
   }
   if (!readCmdDb() || !gRfClockAddress) {
-    note("rfclka1: cmd-db has no VRM resource (cmd-db %s)", readCmdDb() ? "read" : "failed");
+    note("rfclka1: cmd-db has no VRM resource");
     return -19;
   }
   struct sm8750_rpmh_cmd cmd = {gRfClockAddress + 4, 1, 1};
@@ -1356,6 +1362,7 @@ void Sm8750Bluetooth::levels()
   }
   note("level 4: a private address is in this ADT: it will be set (never logged)");
   const Options o = bringupOptions(4, true);
+  (void)driveOnePlusPower();
   stage(200, "level 2: the shared rails and BT_EN");
   rc = powerOn(gB, gHw, o);
   reportPower(gB.power);
@@ -1378,7 +1385,7 @@ void Sm8750Bluetooth::levels()
   if (!rc) {
     unsigned ctsWaitMs = 0;
     uint32_t ios = detail::seRd(gB.port, kGeniIos);
-    while ((ios & kIosCts) && ctsWaitMs < 2000) {
+    while ((ios & kIosCts) && ctsWaitMs < 2000 && !hwCancelled(nullptr)) {
       IOSleep(10);
       ctsWaitMs += 10;
       ios = detail::seRd(gB.port, kGeniIos);

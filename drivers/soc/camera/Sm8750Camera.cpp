@@ -537,7 +537,7 @@ class Ops {
     return ok;
   }
   bool rearReset(bool high) { return pmicGpio(ERHAI_CAMERA_REAR_RESET_PPID, high); }
-  bool rearVana(bool high) { return pmicGpio(0x88e, high); }   // PM8550VE@8 GPIO7, camera_vana_wide_ldo enable (active high)
+  bool rearVana(bool high) { return ERHAI_CAMERA_REAR_VANA_PPID ? pmicGpio(ERHAI_CAMERA_REAR_VANA_PPID, high) : true; }
   static bool managedPage(uint64_t pa) { return pmap_valid_address(pa) != 0; }
   uint32_t rd(uint64_t pa) { return load(pa); }
   void wr(uint64_t pa, uint32_t v, const char *what)

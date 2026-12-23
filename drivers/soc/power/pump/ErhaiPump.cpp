@@ -443,14 +443,21 @@ void ErhaiPump::probeBus(Bus &b, const unsigned pins[2], const I2cTiming &t, Pro
 void ErhaiPump::setUp()
 {
     Props probe, primary, secondary, sw, irq;
-    const I2cTiming fast = i2cTiming(kFastModeNs);
-    probeBus(pumps[0], kPumpPins[0], fast, primary);
-    probeBus(pumps[1], kPumpPins[1], fast, secondary);
+    if (kPumpsEnabled) {
+        const I2cTiming fast = i2cTiming(kFastModeNs);
+        probeBus(pumps[0], kPumpPins[0], fast, primary);
+        probeBus(pumps[1], kPumpPins[1], fast, secondary);
+    } else {
+        primary.text("disabled", "board has no SC8547A charge pumps");
+        secondary.text("disabled", "board has no SC8547A charge pumps");
+    }
     // i2c3 has no clock-frequency in the device tree: the Linux GENI driver runs it at 100 kHz.
     probeBus(usbss, kUsbssPins, i2cTiming(kStandardModeNs), sw);
 
     // The interrupt line: sm8750-erhai.dts pps_cp_irq_default (function gpio, bias-pull-up, drive-strength 2, input).
-    if (irqGpio.open(kTlmm, kIrqGpio)) {
+    if (!kPumpsEnabled) {
+        irq.text("disabled", "board has no SC8547A charge pumps");
+    } else if (irqGpio.open(kTlmm, kIrqGpio)) {
         irqGpio.snapshot();
         irq.num("gpio", kIrqGpio);
         irq.num("ctl-found", irqGpio.ctl);
@@ -857,23 +864,24 @@ bool ErhaiPump::start(IOService *provider)
     thread_t thread = nullptr;
     if (kernel_thread_start(entry, this, &thread) != KERN_SUCCESS) return false;
     threadStarted = true;
-    // Fixed priority (no timeshare decay), then the highest a kernel thread gets.
-    thread_extended_policy_data_t fixed = {FALSE};
-    thread_precedence_policy_data_t precedence = {kImportance};
-    const kern_return_t a = thread_policy_set(thread, THREAD_EXTENDED_POLICY,
-                                              reinterpret_cast<thread_policy_t>(&fixed), THREAD_EXTENDED_POLICY_COUNT);
-    const kern_return_t b = thread_policy_set(thread, THREAD_PRECEDENCE_POLICY,
-                                              reinterpret_cast<thread_policy_t>(&precedence),
-                                              THREAD_PRECEDENCE_POLICY_COUNT);
+    if (kPumpsEnabled) {
+        // Fixed priority (no timeshare decay), then the highest a kernel thread gets.
+        thread_extended_policy_data_t fixed = {FALSE};
+        thread_precedence_policy_data_t precedence = {kImportance};
+        const kern_return_t a = thread_policy_set(thread, THREAD_EXTENDED_POLICY,
+                                                  reinterpret_cast<thread_policy_t>(&fixed), THREAD_EXTENDED_POLICY_COUNT);
+        const kern_return_t b = thread_policy_set(thread, THREAD_PRECEDENCE_POLICY,
+                                                  reinterpret_cast<thread_policy_t>(&precedence),
+                                                  THREAD_PRECEDENCE_POLICY_COUNT);
+        Props p;
+        p.text("Policy", "fixed");
+        p.num("Importance", uint64_t(kImportance));
+        p.num("ExtendedResult", uint32_t(a));
+        p.num("PrecedenceResult", uint32_t(b));
+        p.publish(this, "PumpThread");
+    }
     thread_set_thread_name(thread, "ErhaiPump");
     thread_deallocate(thread);
-    Props p;
-    p.text("Policy", "fixed");
-    p.num("Importance", uint64_t(kImportance));
-    p.num("ExtendedResult", uint32_t(a));
-    p.num("PrecedenceResult", uint32_t(b));
-    p.publish(this, "PumpThread");
-    // Join the power tree rather than registerSleepWakeInterest (gIOGeneralInterest / LegacyApp):
     // LegacyApp receives kIOMessageSystemWillSleep on Full->DarkWake transitions (Capabilities 15->9),
     // which would suspend fast-charge pumps while ErhaiPower holds kPMCPUAssertion to keep charging.
     powerJoined = sm8750power::join(this) == kIOReturnSuccess;

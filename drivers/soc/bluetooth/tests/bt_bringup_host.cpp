@@ -498,7 +498,7 @@ static void testSuccess(bool dfs)
   CHECK(dfs ? b.rcgWrites == 0 : gB.uart.rcgProgrammed);
   CHECK(!b.chip.junk && b.garbage == 0 && b.lostBeforeReady == 0);   // nothing reached the controller unframed or too early
   for (unsigned i = kPinCts; i <= kPinRx; ++i) CHECK(b.pinIsEngine(kPins[i].gpio));
-  CHECK(b.tlmm[26 * kTlmmStride] == pinConfig(1, 1, 2, false) && b.tlmm[24 * kTlmmStride] == pinConfig(-1, 1, 2, false));
+  CHECK(b.tlmm[26 * kTlmmStride] == pinConfig(1, 1, 2, false) && b.tlmm[24 * kTlmmStride] == pinConfig(kPins[kPinCts].pull, 1, 2, false));
   // Level 4: at 3.2 Mbit/s, the firmware sent whole, the address the unit's own and kept over the second reset.
   const SetupResult &r = gB.setup;
   CHECK(r.error == kSetupOk && r.baud == 3200000 && b.hostBaud() == 3200000 && b.chip.chipBaud == 3200000);

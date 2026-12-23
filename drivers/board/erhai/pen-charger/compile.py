@@ -26,6 +26,7 @@ def write_board_header(board_toml: Path, output: Path) -> None:
         '#include <stdint.h>',
         '#include "PenChargerSession.h"',
         'namespace erhaipencharger {',
+        f'constexpr bool kEnabled = {"true" if pen.get("enabled", True) else "false"};',
         f'constexpr uint64_t kTlmm = {pen["tlmm"]:#x}ULL;',
         f'constexpr uint8_t kI2cAddress = {pen["address"]:#x};',
         f'constexpr unsigned kI2cPins[2] = {{{pen["i2c_pins"][0]}, {pen["i2c_pins"][1]}}};',

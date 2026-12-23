@@ -51,7 +51,7 @@ int main()
     {xo, {0x00, 0x80, 0x01, 0xdb, 0x80, 0x44, 0x02}},             // PMK8550 xo-therm, decimation 1360, settle 200 us
     {skin, {0x01, 0x80, 0x01, 0xdb, 0x80, 0x44, 0x02}},           // PM8550 (SID 1) skin-therm, as xo-therm
     {connectors[0], {0x07, 0x80, 0x01, 0xd7, 0x80, 0x47, 0x02}},  // PMIH0108 (SID 7) channel 0x47, decimation 340
-    {connectors[1], {0x07, 0x80, 0x01, 0xd7, 0x80, 0x4c, 0x02}},  // PMIH0108 (SID 7) channel 0x4c, decimation 340
+    {connectors[1], {0x07, 0x80, 0x01, 0xd7, 0x80, 0x44, 0x02}},  // PMIH0108 (SID 7) channel 0x44, decimation 340
   };
   for (const auto &e : expect) {
     uint8_t out[kConfigBytes];
@@ -61,7 +61,7 @@ int main()
     check(!std::memcmp(out, e.bytes, sizeof out), what);
   }
   check(std::strcmp(connectors[0].label, "usb_con_therm_adc") == 0 && connectors[0].reg == 0x747, "usb connector channel");
-  check(std::strcmp(connectors[1].label, "batt_con_therm_adc") == 0 && connectors[1].reg == 0x74c, "battery connector channel");
+  check(std::strcmp(connectors[1].label, "batt_con_therm_adc") == 0 && connectors[1].reg == 0x744, "battery connector channel");
   for (const ChannelDesc &c : connectors) {
     check(c.gen == Gen::gen4 && c.fullScale() == 0xffff, "connector full scale");
     // Every in-range Gen4 code converts as Linux does, 0x8000 (Gen3's no-data marker) included.
