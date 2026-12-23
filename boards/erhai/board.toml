@@ -616,11 +616,11 @@ front_mclk_gpio = 93
 front_reset_gpio = 7
 front_phy = 4
 front_link_hz = 368000000
-mclk_hz = 24000000
+mclk_hz = 19200000
 lanes = 4
 # cmd-db name, SPMI SID, LDO number, minimum millivolts
 rails = [["ldoi1", 8, 1, 1200], ["ldob4", 1, 4, 1800], ["ldob16", 1, 16, 2800],
-         ["ldob4", 1, 4, 1800], ["ldob11", 1, 11, 1200], ["ldob16", 1, 16, 2800],
+         ["ldom5", 12, 5, 1800], ["ldom1", 12, 1, 1100], ["ldom3", 12, 3, 2800],
          ["ldog3", 6, 3, 1200], ["ldof1", 5, 1, 880], ["ldoi3", 8, 3, 880]]
 
 [gpu]

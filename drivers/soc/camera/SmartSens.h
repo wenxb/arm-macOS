@@ -6,6 +6,7 @@
 // commit 9c93b939b3198a82775bbe3fb74f6e647b533825 (GPL-2.0).
 #pragma once
 #include "SmartSensTables.h"
+#include "SmartSensImx615.h"
 #include <stddef.h>
 namespace erhaicamera {
 enum class Sensor { rear, front };
@@ -19,9 +20,9 @@ struct BoardSensor {
 struct Mode { unsigned width, height, hts, vts, pixelRate; };
 constexpr Mode mode(Sensor s, bool bin) {
     return s == Sensor::rear ? Mode{bin ? 2104u : 4160u, bin ? 1560u : 3120u, 1250, 3200, 480000000}
-                            : Mode{bin ? 1632u : 3264u, bin ? 1224u : 2448u, 1760, 2500, 264000000};
+                            : Mode{3280u, 2464u, 3768, 7642, 368000000};
 }
-constexpr unsigned chipId(Sensor s) { return s == Sensor::rear ? 0xc658 : 0xd154; }
+constexpr unsigned chipId(Sensor s) { return s == Sensor::rear ? 0xc658 : 0x0615; }
 constexpr unsigned phyTimerRcg(unsigned phy) { return 0x10004 + 0x20 * phy; }
 constexpr unsigned phyTimerBranch(unsigned phy) { return phyTimerRcg(phy) + 0x18; }
 constexpr unsigned phyBranch(unsigned phy) { return phyTimerRcg(phy) + 0x1c; }
@@ -38,7 +39,10 @@ template<class Ops> class SmartSens {
         return n == 0 ? Rail::dovdd : n == 1 ? (sensor == Sensor::rear ? Rail::rearDvdd : Rail::frontDvdd) : Rail::avdd;
     }
     template<size_t N> bool table(const Register (&entries)[N]) {
-        for (const auto &r : entries) if (!io.write(board.address, r.address, 1, r.value)) return false;
+        for (const auto &r : entries) {
+            if (!io.write(board.address, r.address, 1, r.value)) return false;
+            if (r.delay) io.delay(unsigned(r.delay) * 1000u);
+        }
         return true;
     }
 public:
@@ -60,11 +64,18 @@ public:
         if (!io.reset(board, true)) { powerOff(); return false; }
         io.delay(12000);
         uint32_t id = 0;
-        if (!io.read(board.address, 0x3107, 2, id) || id != chipId(sensor)) { powerOff(); return false; }
+        if (!io.read(board.address, sensor == Sensor::front ? 0x0016 : 0x3107, 2, id) || id != chipId(sensor)) { powerOff(); return false; }
         powered = true;
         return true;
     }
     bool controls(unsigned exposure, unsigned gain) {
+        if (sensor == Sensor::front) {   // Sony IMX615: lines at 0x0202, analogue gain code at 0x0204 (1024 - 1024/gain)
+            const Mode m = mode(sensor, true);
+            if (!powered || exposure < 8 || exposure > m.vts - 48 || gain < 1024 || gain > 16384) return false;
+            const unsigned code = 1024u - (1024u * 1024u) / gain;
+            return io.write(board.address, 0x0202, 2, exposure) && io.write(board.address, 0x0204, 2, code) &&
+                   io.write(board.address, 0x020e, 2, 0x0100);
+        }
         const Mode m = mode(sensor, true);
         const unsigned margin = sensor == Sensor::rear ? 5 : 4;
         if (!powered || exposure < (sensor == Sensor::rear ? 4u : 2u) || exposure > m.vts - margin ||
@@ -80,10 +91,16 @@ public:
     bool configure(bool bin = true) {
         if (!powered || streaming) return false;
         configured = false;
+        if (sensor == Sensor::front) {
+            if (!table(imx615_init) || !table(imx615_mode)) return false;
+            const Mode m = mode(sensor, bin);
+            configured = io.write(board.address, 0x0340, 2, m.vts) && controls(1000, 1024);
+            return configured;
+        }
         if (!io.write(board.address, 0x0103, 1, 1)) return false;
         io.delay(11000);
-        bool ok = sensor == Sensor::rear ? table(sc1300cs_mode) : table(sc820cs_mode);
-        if (ok && bin) ok = sensor == Sensor::rear ? table(sc1300cs_binning) : table(sc820cs_binning);
+        bool ok = table(sc1300cs_mode);
+        if (ok && bin) ok = table(sc1300cs_binning);
         const Mode m = mode(sensor, bin);
         configured = ok && io.write(board.address, 0x320c, 2, m.hts) && io.write(board.address, 0x320e, 2, m.vts) &&
                io.write(board.address, 0x3221, 1, 0) && controls(1000, 1024);

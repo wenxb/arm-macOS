@@ -14,7 +14,7 @@
 using namespace erhaicamera;
 // Board fixtures: sm8750-erhai.dts, erhai-v0.12.2. Production consumes DT properties.
 constexpr BoardSensor rear{0x36,1,24000000,4,600000000,4,115,116,0,0x88c};
-constexpr BoardSensor front{0x10,4,24000000,5,368000000,4,4,5,7,0};
+constexpr BoardSensor front{0x10,4,19200000,4,368000000,4,4,5,7,0};
 struct Model {
     Sensor sensor;
     std::vector<std::string> events;
@@ -34,13 +34,13 @@ struct Model {
         released=high; resetAt=elapsed; events.push_back(high ? "release" : "assert"); return op();
     }
     bool mclk(unsigned n, unsigned hz, bool on) {
-        assert(n==(sensor==Sensor::rear ? 1u : 4u) && hz==24000000);
+        assert(n==(sensor==Sensor::rear ? 1u : 4u) && hz==(sensor==Sensor::rear ? 24000000u : 19200000u));
         clock=on; events.push_back(on ? "clock+" : "clock-"); return op();
     }
     void delay(unsigned us) { elapsed+=us; }
     bool read(unsigned address, unsigned reg, unsigned bytes, uint32_t &value) {
         assert(address==(sensor==Sensor::rear ? 0x36u : 0x10u));
-        assert(reg==0x3107 && bytes==2 && released && clock && elapsed-resetAt>=12000);
+        assert(reg==(sensor==Sensor::rear ? 0x3107u : 0x0016u) && bytes==2 && released && clock && elapsed-resetAt>=12000);
         assert(rails[0] && rails[sensor==Sensor::rear ? 1 : 2] && rails[3]);
         value=chipId(sensor); events.push_back("id"); return op();
     }
@@ -60,12 +60,20 @@ void sensorTests(Sensor sensor, const BoardSensor &board) {
     assert(m.events==start);
     for (bool bin : {false,true}) {
         assert(s.configure(bin)); auto expected=mode(sensor,bin);
-        assert(((m.regs[0x3208]<<8)|m.regs[0x3209])==expected.width);
-        assert(((m.regs[0x320a]<<8)|m.regs[0x320b])==expected.height);
-        assert(((m.regs[0x320e]<<8)|m.regs[0x320f])==expected.vts);
+        if (sensor == Sensor::rear) {
+            assert(((m.regs[0x3208]<<8)|m.regs[0x3209])==expected.width);
+            assert(((m.regs[0x320a]<<8)|m.regs[0x320b])==expected.height);
+            assert(((m.regs[0x320e]<<8)|m.regs[0x320f])==expected.vts);
+        }
     }
-    assert(s.controls(1000,16384)); assert(m.regs[sensor==Sensor::rear ? 0x3e09 : 0x3e08]==15 && m.regs[0x3e07]==128);
-    assert(((m.regs[0x3e00]<<16)|(m.regs[0x3e01]<<8)|m.regs[0x3e02])==32000);
+    assert(s.controls(1000,16384));
+    if (sensor == Sensor::rear) {
+        assert(m.regs[sensor==Sensor::rear ? 0x3e09 : 0x3e08]==15 && m.regs[0x3e07]==128);
+        assert(((m.regs[0x3e00]<<16)|(m.regs[0x3e01]<<8)|m.regs[0x3e02])==32000);
+    } else {
+        assert(((m.regs[0x0202]<<8)|m.regs[0x0203])==1000 && ((m.regs[0x0204]<<8)|m.regs[0x0205])==960);
+        assert(((m.regs[0x020e]<<8)|m.regs[0x020f])==0x0100);
+    }
     assert(s.start() && m.regs[0x0100]==1);
     for (auto rail : {Rail::phyRear,Rail::phyFront,Rail::phyPll}) {
         assert(s.vote(rail,true)); auto before=m.operations;

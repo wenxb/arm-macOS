@@ -505,7 +505,7 @@ class Stream {
       r_.cleanOff = true;
       return r_;
     }
-    mode_ = tableMode(rear_ ? "sc1300cs" : "sc820cs", r_.width, r_.height);
+    mode_ = tableMode(rear_ ? "sc1300cs" : "imx615", r_.width, r_.height);
     if (!mode_) {
       fail(kStepL3Sensor2, StreamFailure::table, "the mode's parameters are missing");
       r_.cleanOff = true;

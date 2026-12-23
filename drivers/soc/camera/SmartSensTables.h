@@ -7,7 +7,7 @@
 #pragma once
 #include <stdint.h>
 namespace erhaicamera {
-struct Register { uint16_t address; uint8_t value; };
+struct Register { uint16_t address; uint8_t value; uint8_t delay = 0; };
 inline constexpr Register sc1300cs_mode[] = {
     {0x36e9, 0x80},
     {0x37f9, 0x80},

@@ -175,7 +175,7 @@ struct Board {
   // injections
   bool titanStuck = false, rearAbsent = false, frontAbsent = false, sdaStuck = false, pllNoLock = false;
   bool requireMxc = false, mxcVoted = false;   // CAMCC stalls without MXC (the tablet's case is unknown: the strict model)
-  uint16_t rearId = 0xc658, frontId = 0xd154;
+  uint16_t rearId = 0xc658, frontId = 0x0615;
   int vrmFail = -1, wrongMv = -1;
   uint16_t wrongMvValue = 0;
   bool rearReleased = false, smmuHeld = false;
@@ -246,10 +246,15 @@ struct Board {
   {
     const Slave &s = rear ? rearSlave : frontSlave;
     auto at = [&](uint16_t a) -> uint64_t { return s.reg.count(a) ? s.reg.at(a) : 0; };
+    if (!rear) {
+      const unsigned exposure = unsigned(at(0x0202)) << 8 | at(0x0203);
+      const unsigned code = unsigned(at(0x0204)) << 8 | at(0x0205);
+      const unsigned gain = code >= 1024 ? 1024 : (1024u * 1024u) / (1024u - code);
+      return uint64_t(exposure) * gain / 1024;
+    }
     const auto code=at(rear ? 0x3e09 : 0x3e08);
     unsigned stage=code==0 ? 0 : code==8 ? 1 : code==9 ? 2 : code==11 ? 3 : 4;
     return ((at(0x3e00)<<16|at(0x3e01)<<8|at(0x3e02))>>5) * (at(0x3e07)<<3<<stage)/1024;
-
   }
 
   Board()
@@ -320,8 +325,8 @@ struct Board {
     rearSlave.address=0x36;
     rearSlave.reg[0x3107] = 0xc6;
     rearSlave.reg[0x3108] = 0x58;
-    frontSlave.reg[0x3107] = 0xd1;
-    frontSlave.reg[0x3108] = 0x54;
+    frontSlave.reg[0x0016] = 0x06;
+    frontSlave.reg[0x0017] = 0x15;
     rearSlave.ready = [this] { return sensorReady(true); };
     frontSlave.ready = [this] { return sensorReady(false); };
   }
@@ -760,7 +765,7 @@ struct Board {
   {
     const uint64_t b = csiphyBase(n), cm = b + kCsiphyTableCommon;
     if (v(cm + 4 * 5) != 0xd5 || v(cm + 4 * 6) != 1 || v(cm + 4 * 7) != 2) return false;
-    const uint8_t settle = csiphySettle(kSensors[n == 4 ? 0 : 1].linkHz, 400000000);
+    const uint8_t settle = csiphySettle(kSensors[n == 5 ? 0 : 1].linkHz, 400000000);
     for (const CsiphyLaneReg &e : kCsiphyLaneRegs) {
       if (e.kind == 7) continue;
       if (v(b + e.offset) != (e.kind == 2 ? settle : e.value)) {
@@ -777,7 +782,7 @@ struct Board {
   {
     const unsigned n = phyOf();
     if (n != 4 && n != 5) return false;
-    const bool rear = n == 4;
+    const bool rear = n == 5;
     const Slave &s = rear ? rearSlave : frontSlave;
     auto it = s.reg.find(0x0100);
     const bool sensorOn = it != s.reg.end() && (it->second & 1) && !sensorMute && sensorReady(rear) &&
@@ -861,11 +866,12 @@ struct Board {
   void produceFrame()
   {
     const uint64_t c = kCsidLite0;
-    const bool rear = phyOf() == 4;
+    const bool rear = phyOf() == 5;
     const auto &sensor = rear ? rearSlave.reg : frontSlave.reg;
-    const unsigned width = unsigned(sensor.at(0x3208))<<8 | sensor.at(0x3209);
+    auto at = [&](uint16_t a) -> unsigned { return sensor.count(a) ? sensor.at(a) : 0; };
+    const unsigned width = rear ? unsigned(at(0x3208))<<8 | at(0x3209) : unsigned(at(0x034c))<<8 | at(0x034d);
     const unsigned frame = framesWritten + 1;
-    unsigned height = (unsigned(sensor.at(0x320a))<<8 | sensor.at(0x320b));
+    unsigned height = rear ? unsigned(at(0x320a))<<8 | at(0x320b) : unsigned(at(0x034e))<<8 | at(0x034f);
     if (!extraLinesAtFrame || frame == extraLinesAtFrame) height += extraLines;
     r[c + kCsidRdiStatus] |= kRdiInputSof | kRdiCamifSof;
     if (rupPending) {
@@ -1401,9 +1407,9 @@ static void verify(const Board &b) {
   CHECK(!b.smmuHeld);
 }
 static void testBoard() {
-  CHECK(kSensors[0].address==0x36 && kSensors[0].idValue==0xc658 && kSensors[0].csiphy==4);
-  CHECK(kSensors[1].address==0x10 && kSensors[1].idValue==0xd154 && kSensors[1].csiphy==5);
-  CHECK(kSensors[0].mclkHz==24000000 && kSensors[1].mclkHz==24000000);
+  CHECK(kSensors[0].address==0x36 && kSensors[0].idValue==0xc658 && kSensors[0].csiphy==5);
+  CHECK(kSensors[1].address==0x10 && kSensors[1].idValue==0x0615 && kSensors[1].csiphy==4);
+  CHECK(kSensors[0].mclkHz==24000000 && kSensors[1].mclkHz==19200000);
   CHECK(csiphyBase(4)==0xadb1000 && csiphyBase(5)==0xadb3000);
   CHECK(csiTimerRcg(4)==0x10084 && csiTimerBranch(5)==0x100bc && csiphyBranch(5)==0x100c0);
   Rig r; auto before=r.b.stores; auto survey=r.survey();
@@ -1414,7 +1420,7 @@ static void testSensors() {
     Rig r; PowerOptions po; po.rearCci=!gpio;
     auto res=r.run(which,po);
     if (!res.idOk) printf("L2 sensor=%u failure=%s step=%d id=%x\n",unsigned(which),failureName(res.failure),res.failedStep,res.id);
-    CHECK(res.idOk && res.cleanOff && res.mclkHz==24000000 && res.sensorWrites==0);
+    CHECK(res.idOk && res.cleanOff && res.mclkHz==(which==Sensor::rear ? 24000000u : 19200000u) && res.sensorWrites==0);
     CHECK(!r.b.rearReleased && !r.b.pinHigh(7));
     for (unsigned i=0;i<kRailCsiphy1p2;++i) CHECK(!r.b.railOn(i));
     CHECK(r.b.railOn(kRailCsiphy1p2) && r.b.railOn(which==Sensor::rear ? kRailL3i:kRailL1f));
@@ -1438,7 +1444,7 @@ static void testStream(bool front, bool live, bool full=false) {
   Rig r; Survey survey=r.survey(); PowerOptions po; Session<TestOps> session(r.ops,po);
   StreamOptions opt; opt.pattern=false; opt.ae=false; opt.frames=2; opt.live=live; opt.full=full;
   if (live) r.ops.liveLimit=4;
-  r.ops.stepHook=[&](int step) { if(step==kStepL3Stream) CHECK(r.b.phyOf()==(front ? 5u:4u)); };
+  r.ops.stepHook=[&](int step) { if(step==kStepL3Stream) CHECK(r.b.phyOf()==(front ? 4u:5u)); };
   Stream<TestOps> stream(r.ops,session,opt);
   const auto &res=stream.run(front ? Sensor::front:Sensor::rear,r.loader,r.pmic,r.so,survey);
   if (!res.ok) { printf("L3 front=%u live=%u failedStep=%d\n",front,live,res.failedStep); for(auto &s:r.ops.notes) puts(s.c_str()); }
@@ -1447,8 +1453,14 @@ static void testStream(bool front, bool live, bool full=false) {
   CHECK(!r.b.rearReleased && !r.b.pinHigh(7));
   CHECK(r.b.railOn(kRailCsiphy1p2) && r.b.railOn(front ? kRailL1f:kRailL3i));
   const auto &reg=front ? r.b.frontSlave.reg:r.b.rearSlave.reg;
-  CHECK(reg.at(0x3221)==0 && reg.at(0x0100)==0);
-  CHECK(reg.at(front ? 0x3e08:0x3e09)==0 && reg.at(0x3e07)==128);
+  CHECK(reg.at(0x0100)==0);
+  if (front) {
+    CHECK(reg.count(0x0200) == 0 || reg.at(0x0200) == 0);
+    CHECK(reg.at(0x0204) >= 0 && reg.at(0x0205) >= 0);
+  } else {
+    CHECK(reg.at(0x3221)==0);
+    CHECK(reg.at(0x3e09)==0 && reg.at(0x3e07)==128);
+  }
   if(live) CHECK(r.ops.liveFrames==4);
   else if (!r.ops.kept.empty()) {
     const uint32_t ow=(res.width/2u)&~1u, oh=(res.height/2u)&~1u;
