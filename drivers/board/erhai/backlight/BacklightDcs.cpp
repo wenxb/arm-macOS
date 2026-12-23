@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // CoreBrightness service for the OnePlus 13 AA569 panel: DCS 0x51 brightness through
 // Sm8750Dpu's single-link command-mode DSI0 sender. The panel's MIPI payload is the
-// captured inverted-DBV little-endian DBV (0 off .. 0xffe maximum).
+// captured inverted-DBV big-endian wire DBV (MSB first: 0 off .. 0xffe maximum).
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLib.h>

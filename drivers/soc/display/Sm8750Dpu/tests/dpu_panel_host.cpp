@@ -32,6 +32,12 @@ static void testPacket()
   CHECK(p.words[0] == 0x80050028u && p.words[1] == 0 && p.count == 2 && p.bytes == 4);
   CHECK(dcsShort(kDcsSleepOut).words[0] == 0x80050011u);
   CHECK(dcsAllowed(0x28) && dcsAllowed(0x10) && dcsAllowed(0x11) && dcsAllowed(0x29) && !dcsAllowed(0x51) && !dcsAllowed(0x01));
+  // OnePlus 13 BOE AA569 (qcom,mdss-dsi-bl-inverted-dbv): big-endian wire DBV (51 HI LO)
+  Packet bl{};
+  CHECK(dcsBrightness(0x0ffe, &bl) && bl.count == 2 && bl.bytes == 8 && bl.words[0] == 0xc0390003u && bl.words[1] == 0xfffe0f51u);
+  CHECK(dcsBrightness(0x0dbb, &bl) && bl.words[1] == 0xffbb0d51u);
+  CHECK(dcsBrightness(0x044d, &bl) && bl.words[1] == 0xff4d0451u);
+  CHECK(dcsBrightness(0x0000, &bl) && bl.words[1] == 0xff000051u);
 }
 
 static void testSend()

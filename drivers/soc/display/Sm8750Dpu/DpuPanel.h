@@ -128,6 +128,14 @@ inline bool dcsWrite(const uint8_t *bytes, unsigned n, Packet *out)
   return true;
 }
 
+// BOE AA569 (qcom,mdss-dsi-bl-inverted-dbv) takes big-endian 12-bit DBV on the wire
+// (live DTS: 39 ... 03 51 0f fe, 39 ... 03 51 04 4d, 39 ... 05 51 0d bb 0d bb).
+inline bool dcsBrightness(uint16_t code, Packet *out)
+{
+  const uint8_t bytes[3] = {0x51, uint8_t(code >> 8), uint8_t(code)};
+  return dcsWrite(bytes, sizeof bytes, out);
+}
+
 struct Options {
   bool lowPower = true;   // the panel's MIPI_DSI_MODE_LPM (sm8750-dpu-panel-hs=1: high speed)
   bool engines = true;    // stop the timing engines (sm8750-dpu-panel-engines=0: DCS only)

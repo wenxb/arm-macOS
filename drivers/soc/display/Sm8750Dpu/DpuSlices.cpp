@@ -1594,11 +1594,10 @@ bool dpuSlicesPlatformFunction(const OSSymbol *name, void *p1, void *p2, void *p
     } dcsIo{gDcsDsiVa};
     IOLockLock(dcsLock);
     panel::Packet pk;
-    const uint8_t bytes[3] = {0x51, uint8_t(code), uint8_t(code >> 8)};
     panel::Options options;
     options.lowPower = false;   // OnePlus 13 AA569 sends DCS 0x51 in high-speed mode.
     panel::Sent sent;
-    if (panel::dcsWrite(bytes, sizeof bytes, &pk)) sent = panel::sendCommandOne(dcsIo, pk, 0x51, options);
+    if (panel::dcsBrightness(uint16_t(code), &pk)) sent = panel::sendCommandOne(dcsIo, pk, 0x51, options);
     else sent.why = "the brightness DCS packet could not be built";
     static uint32_t calls, failures;
     static int lastCode = -1;
@@ -1608,7 +1607,7 @@ bool dpuSlicesPlatformFunction(const OSSymbol *name, void *p1, void *p2, void *p
       if (failures <= 8)
         note("backlight: DCS 0x51 %#x failed: %s (done %u, ack %#x->%#x, intr %#x)",
              code, sent.why, unsigned(sent.done[0]), sent.before[0].ack, sent.ackAfter[0], sent.intrPoll[0]);
-    } else if (lastCode < 0 || code == 0 || calls <= 4) {
+    } else if (lastCode < 0 || code == 0 || (lastCode == 0 && code != 0) || calls <= 4) {
       note("backlight: DCS 0x51 %#x ok in %u us (ack %#x->%#x, ctrl %#x, trig %#x)",
            code, sent.doneUs, sent.before[0].ack, sent.ackAfter[0], sent.before[0].ctrl, sent.before[0].trig);
     }
