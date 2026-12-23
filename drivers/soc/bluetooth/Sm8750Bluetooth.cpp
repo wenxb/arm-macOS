@@ -158,7 +158,7 @@ struct Region {
   IOMemoryMap *map;
   uintptr_t va;
 };
-Region gCore, gCnfg, gObsv, gChnl;
+Region gCore, gCnfg, gObsv, gChnl, gSleepChnl;
 unsigned gSpmiReads, gPmicWrites, gPmicRefused;
 
 bool mapRegion(Region &r, uint64_t pa, uint64_t bytes)
@@ -514,6 +514,7 @@ int hwVoteLock(void *, int take)
 // ---- the rails: cmd-db for the six resources, one VRM transaction on apps DRV-2 under the DRV-2 lock (BtRpmh.h), the regulators over
 // the observer channel. Wrapped by the shared helper (Sm8750WcnRails.h), whose words are Sm8750Gpu's.
 uint32_t gRailAddress[SM8750_WCN_VOTED_RAILS];
+uint32_t gRfClockAddress;
 bool gCmdDbRead;
 
 bool readCmdDb()
@@ -545,8 +546,10 @@ bool readCmdDb()
     n += size_t(rc ? snprintf(line + n, sizeof line - n, "%s%s none (%d)", i ? ", " : "", name, rc)
                    : snprintf(line + n, sizeof line - n, "%s%s %#x", i ? ", " : "", name, gRailAddress[i]));
   }
+  gRfClockAddress = 0;
+  if (sm8750_rpmh::cmdDbFind(copy, kCmdDbBytes, "rfclka1", &gRfClockAddress)) gRfClockAddress = 0;
   IOFreeData(copy, kCmdDbBytes);
-  note("cmd-db: %s", line);
+  note("cmd-db: %s; rfclka1 %#x", line, gRfClockAddress);
   gCmdDbRead = true;
   return all;
 }
@@ -658,6 +661,52 @@ int hwPmicWrite(void *, uint8_t reg, uint8_t value)
   const bool ok = r == sm8750spmi::Result::ok;
   note("pmic write BT_EN %#04x = %02x: status %08x (%s)", reg, value, st, ok ? "done" : (st & 1u) ? "FAILED/denied" : "timed out");
   return ok ? 0 : -5;
+}
+
+// OnePlus 13 BT needs PMK8550 gpio3 (PPID 0x0ba) 32 kHz sleep clock, and the chip shares RPMH RF_CLK1 with Wi-Fi.
+int driveOnePlusPower()
+{
+  using namespace sm8750spmi;
+  if (!mapSpmi()) {
+    note("sleep clock: arbiter windows do not map");
+    return -19;
+  }
+  const Apid id = spmiFindApid(gIo, gArbiter, 0x0bau);
+  if (id.apid < 0 || id.owner != 0) {
+    note("sleep clock (PMK8550 gpio3, PPID 0x0ba): APID %d owner %u: not ours", id.apid, id.owner);
+  } else {
+    uint8_t two[2] = {}, regs[7] = {};
+    if (spmiRead(gIo, id.apid, kPgType, two, 2) == ReadResult::ok &&
+        spmiRead(gIo, id.apid, kPgMode, regs, 7) == ReadResult::ok &&
+        two[0] == kPgTypeGpio && pgLvMv(two[1]) &&
+        mapRegion(gSleepChnl, kSpmiChnls + uint64_t(kChnlStride) * uint32_t(id.apid), kChnlBytes)) {
+      const uintptr_t va = gSleepChnl.va;
+      const uint8_t reg[5] = {kPgPull, kPgVin, kPgOutSrc, kPgMode, kPgEn};
+      const uint8_t val[5] = {kPgPullNone, 0, 2, kPgModeOutput, kPgEnabled};
+      bool ok = true;
+      for (unsigned i = 0; i < 5 && ok; ++i) {
+        uint8_t v = val[i];
+        uint32_t st = 0;
+        const Result r = write([va](uint32_t off) { return rd32(va + off); },
+                               [va](uint32_t off, uint32_t w) {
+                                 wr32(va + off, w);
+                                 if (off == kCmd) dsb();
+                               },
+                               [](unsigned us) { IODelay(us); }, reg[i], &v, 1, &st);
+        ok = r == Result::ok;
+      }
+      note("sleep clock (PMK8550 gpio3, PPID 0x0ba): APID %d mode %02x out_src %02x en %02x -> source 2 (%s)",
+           id.apid, regs[0], regs[4], regs[6], ok ? "written" : "write failed");
+    }
+  }
+  if (!readCmdDb() || !gRfClockAddress) {
+    note("rfclka1: cmd-db has no VRM resource (cmd-db %s)", readCmdDb() ? "read" : "failed");
+    return -19;
+  }
+  struct sm8750_rpmh_cmd cmd = {gRfClockAddress + 4, 1, 1};
+  const int kr = sm8750_rpmh_write_batch(0u, &cmd, 1);
+  note("rfclka1 (%#x +4): RPMh enable %s (kr %d)", gRfClockAddress, kr == 0 ? "completed" : "failed", kr);
+  return kr == 0 ? 0 : -5;
 }
 
 volatile bool gAbort;
@@ -1327,6 +1376,15 @@ void Sm8750Bluetooth::levels()
     }
   }
   if (!rc) {
+    unsigned ctsWaitMs = 0;
+    uint32_t ios = detail::seRd(gB.port, kGeniIos);
+    while ((ios & kIosCts) && ctsWaitMs < 2000) {
+      IOSleep(10);
+      ctsWaitMs += 10;
+      ios = detail::seRd(gB.port, kGeniIos);
+    }
+    note("level 3: CTS wait %u ms: IOS %08x (%s)", ctsWaitMs, ios,
+         (ios & kIosCts) ? "still high: controller not ready" : "low: controller ready");
     stage(400, "level 4: the controller (HCI over the UART)");
     rc = controllerUp(gB, gHw, o, gFwIo, gNvm, sizeof gNvm);
     reportSetup(gB.setup, gB.port, true);
@@ -1354,6 +1412,7 @@ void Sm8750Bluetooth::run()
     note("waiting %u s", gArgs.delay);
     IOSleep(gArgs.delay * 1000);
   }
+  (void)driveOnePlusPower();
   survey();
   IOLockLock(fLock);
   fWant = !fSuspended;

@@ -87,11 +87,11 @@ struct Pin {
   int8_t pull;        // -1 down, 0 none, 1 up (the DT's state)
   bool output;        // a GPIO the PMU's driver drives (WLAN_EN)
 };
-// DT: qup-uart14-default gpio26/27 qup2_se6 2 mA pull-up (TX, RX); qup-uart14-cts-rts gpio24/25 qup2_se6 2 mA pull-down
-// (CTS, RTS); wlan-en-state gpio16 GPIO pull-down output low. The SE itself reports the RX line (SE_GENI_IOS bit 0) and CTS
-// (bit 1, low = asserted).
-constexpr Pin kPins[] = {{"CTS", 24, 1, -1, false}, {"RTS", 25, 1, -1, false}, {"TX", 26, 1, 1, false},
-                         {"RX", 27, 1, 1, false},   {"WLAN_EN", ERHAI_WIFI_WLAN_EN, 0, -1, true}};
+// OnePlus 13 live DTS: qup-uart14 default gpio24/27 bias-disable, gpio26 pull-up, gpio25 pull-down;
+// active state keeps CTS/RX bias-disable. WLAN_EN gpio16 GPIO pull-down output low. The SE itself reports the
+// RX line (SE_GENI_IOS bit 0) and CTS (bit 1, low = asserted).
+constexpr Pin kPins[] = {{"CTS", 24, 1, 0, false}, {"RTS", 25, 1, -1, false}, {"TX", 26, 1, 1, false},
+                         {"RX", 27, 1, 0, false},   {"WLAN_EN", ERHAI_WIFI_WLAN_EN, 0, -1, true}};
 constexpr unsigned kPinCount = sizeof kPins / sizeof kPins[0];
 enum : unsigned { kPinCts = 0, kPinRts, kPinTx, kPinRx, kPinWlanEn };
 constexpr uint64_t tlmmCfg(unsigned gpio) { return kTlmm + uint64_t(gpio) * kTlmmStride; }
