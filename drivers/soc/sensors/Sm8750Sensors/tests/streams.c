@@ -85,7 +85,7 @@ typedef struct {
 } HubPort;
 static HubPort hub[SS_STREAMS];
 static float hub_lux = 300.0f;
-static float pose[3] = {9.81f, 0.0f, 0.0f};
+static float pose[3] = {0.0f, 9.81f, 0.0f};
 static uint8_t last_req[SS_STREAMS][256];
 static uint32_t last_req_length[SS_STREAMS];
 
@@ -389,7 +389,7 @@ static void fresh(const SsConfig *cfg)
     memset(&out, 0, sizeof out);
     edge_count = 0;
     hub_lux = 300.0f;
-    pose[0] = 9.81f; pose[1] = 0; pose[2] = 0;
+    pose[0] = 0; pose[1] = 9.81f; pose[2] = 0;
     clock_ms = 1000;
     ss_init(&eng, &kOps, cfg);
     out.edge = PS_EDGE_NONE;
@@ -647,18 +647,18 @@ static void test_accel(void)
     run(100);
     CHECK(hub[SS_ACCEL].enables == 1 && hub[SS_ACCEL].rate_bits == fb(10.0f) && hub[SS_ACCEL].batch_us == -1 && hub[SS_LIGHT].requests == 0);
     CHECK(eng.ch[SS_ACCEL].hub_rate_milli == 12500);
-    hold_pose(9.81f, 0, 0, 600);                 // docked pose (SSC +x up): the top edge
+    hold_pose(0, 9.81f, 0, 600);                 // upright portrait (SSC +y up): the top edge
     CHECK(out.edge == PS_EDGE_TOP);
-    hold_pose(0, 9.81f, 0, 600);
+    hold_pose(-9.81f, 0, 0, 600);                // left edge up (SSC -x up)
     CHECK(out.edge == PS_EDGE_LEFT);
     hub[SS_ACCEL].packed = 1;                    // floats packed as well
-    hold_pose(-9.81f, 0, 0, 600);
-    CHECK(out.edge == PS_EDGE_BOTTOM);
     hold_pose(0, -9.81f, 0, 600);
+    CHECK(out.edge == PS_EDGE_BOTTOM);
+    hold_pose(9.81f, 0, 0, 600);
     CHECK(out.edge == PS_EDGE_RIGHT);
     hold_pose(0.3f, -0.2f, 9.8f, 600);           // flat on a table
     CHECK(out.edge == PS_EDGE_NONE);
-    hold_pose(7.0f, 0.5f, 6.8f, 600);            // on its stand, tilted back
+    hold_pose(0, 7.0f, 6.8f, 600);               // on its stand, tilted back
     CHECK(out.edge == PS_EDGE_TOP);
     static const int order[] = {PS_EDGE_TOP, PS_EDGE_LEFT, PS_EDGE_BOTTOM, PS_EDGE_RIGHT, PS_EDGE_NONE, PS_EDGE_TOP};
     CHECK(edge_count == 6 && !memcmp(edges, order, sizeof order));
@@ -670,7 +670,7 @@ static void test_accel(void)
     run(5000);
     CHECK(hub[SS_ACCEL].samples == samples);     // nothing streams while attached
     conditions(0, 1, 1, 1, 0);
-    hold_pose(0, 9.81f, 0, 600);
+    hold_pose(-9.81f, 0, 0, 600);
     CHECK(hub[SS_ACCEL].enables == 2 && out.edge == PS_EDGE_LEFT);
     // the display off, then the agent gone (sm8750-rotate=0): off each time
     conditions(0, 1, 0, 1, 0);
@@ -702,7 +702,7 @@ static void test_accel_cover_acquisition(void)
     run(600);
     CHECK(hub[SS_ACCEL].requests == 0);         // diagnostic acquisition still requires a guard token
     allow = 1;
-    hold_pose(0, 9.81f, 0, 600);
+    hold_pose(-9.81f, 0, 0, 600);
     CHECK(cond.attached == 1 && eng.cond.attached == 1 && eng.ch[SS_ACCEL].samples > 0);
     CHECK(hub[SS_ACCEL].enables == 1 && hub[SS_ACCEL].rate_bits == fb(10.0f) && out.edge == PS_EDGE_LEFT);
     ss_sleep(&eng, 1);
@@ -801,7 +801,7 @@ static void test_guard(void)
     fresh(&cfg);
     bring_up(0);
     conditions(1, 1, 1, 1, 0);
-    hold_pose(0, 9.81f, 0, 600);
+    hold_pose(-9.81f, 0, 0, 600);
     CHECK(out.edge == PS_EDGE_LEFT && out.lux == 300 && out.light_valid && hub[0].enabled && hub[1].enabled);
     const uint32_t sent = hub[0].requests + hub[1].requests, s0 = out.seq;
     ss_off(&eng);
@@ -845,7 +845,7 @@ static void test_sleep(void)
     fresh(&cfg);
     bring_up(0);
     conditions(1, 1, 1, 1, 0);
-    hold_pose(9.81f, 0, 0, 600);
+    hold_pose(0, 9.81f, 0, 600);
     CHECK(hub[0].enabled && hub[1].enabled && !ss_idle(&eng));
     // the system goes to sleep: both disabled, idle before the glue's wait ends; nothing closed
     ss_sleep(&eng, 1);

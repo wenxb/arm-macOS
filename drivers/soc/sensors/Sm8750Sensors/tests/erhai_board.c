@@ -147,17 +147,18 @@ static void guard(void)
 static void policy(void)
 {
     // the axes: SSC accelerometer floats (m/s^2, the reaction to gravity: +9.81 on the axis that points up) to the edge that is up
+    // OnePlus 13 (dodge) SSC bmi26x: upright portrait reads +y up, left-up reads -x up (mount_matrix [-x, -y, z]).
     SfxAxes axes, gyro, mag;
     sfx_axes_identity(&axes);
     sfx_axes_identity(&gyro);
     sfx_axes_identity(&mag);
     CHECK(sfx_axes_parse(PS_ACCEL_AXES, &axes, &gyro, &mag) == 0);
     static const struct {float x, y, z; int edge;} poses[] = {
-        {9.81f, 0, 0, PS_EDGE_TOP},          // docked: SSC +x up -> iio-sensor-proxy "normal" (Ubuntu's rule)
-        {0, 9.81f, 0, PS_EDGE_LEFT},         // SSC +y up -> its X = +y > 0 -> "left-up"
-        {-9.81f, 0, 0, PS_EDGE_BOTTOM},
-        {0, -9.81f, 0, PS_EDGE_RIGHT},
-        {7.0f, 0.5f, 6.8f, PS_EDGE_TOP},     // tilted back on the stand: still the top edge
+        {0, 9.81f, 0, PS_EDGE_TOP},          // upright portrait: SSC +y up
+        {-9.81f, 0, 0, PS_EDGE_LEFT},        // left edge up: SSC -x up
+        {0, -9.81f, 0, PS_EDGE_BOTTOM},      // upside down: SSC -y up
+        {9.81f, 0, 0, PS_EDGE_RIGHT},        // right edge up: SSC +x up
+        {0, 7.0f, 6.8f, PS_EDGE_TOP},        // tilted back on the stand: still the top edge
         {0.3f, -0.2f, 9.8f, PS_EDGE_NONE},   // flat on a table, face up: keep
     };
     for (unsigned i = 0; i < sizeof poses / sizeof poses[0]; ++i) {

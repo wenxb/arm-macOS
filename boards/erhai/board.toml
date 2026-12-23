@@ -562,9 +562,11 @@ firmware_name = "qcom/sm8750/erhai/vpu35_4v.mbn"
 firmware_path = "Sm8750Video/vpu35_4v.mbn"
 
 # ABL device tree, reserved-memory and ADSP compute-cb@3. The Linux mount
-# matrix describes bmi3x0. Light/proximity uses stk3b6x and magnetism mxg4300.
+# matrix describes the OnePlus 13's bmi26x (SSC X/Y inverted: upright portrait
+# reads +y up, left-up reads -x up; omamobile dodge ACCEL_MOUNT_MATRIX).
+# Light/proximity uses tcs3720 and magnetism ak0991x.
 [sensors]
-mount_matrix = [[0, 1, 0], [-1, 0, 0], [0, 0, 1]]
+mount_matrix = [[-1, 0, 0], [0, -1, 0], [0, 0, 1]]
 context_bank = 3
 stream_groups = [[0x1003, 0x80], [0x1043, 0x20]]
 esp_label = "macos_esp"
