@@ -91,10 +91,11 @@ struct FlipPath {
   unsigned rects = 0;
   bool alpha = false;         // a rect's format uses per-pixel alpha: cleared while a surface is shown
   bool counter = false;       // INTF1's frame counter runs
+  bool command = false;       // CTL_TOP bit 17: command mode; the bootloader's command loop already kicks frames, so no START
   uint64_t ctlPa() const { return kMdp + kCtlBase + kCtlStride * unsigned(ctl); }
   uint64_t flushPa() const { return ctlPa() + kCtlFlush; }
 };
-inline FlipPath flipPath(const Survey &s, uint32_t flushOverride)
+inline FlipPath flipPath(const Survey &s, uint32_t flushOverride, bool allowCommand = false)
 {
   FlipPath f;
   if (!s.clocks.readable) {
@@ -106,7 +107,7 @@ inline FlipPath flipPath(const Survey &s, uint32_t flushOverride)
   f.alpha = p.alpha;
   f.counter = viewIntf(s.intfs[1]).frameCounter;
   if (p.ctl < 0) f.why = "no CTL drives INTF1/INTF2";
-  else if (!p.view.video) f.why = "the CTL is in command mode (a flip there needs START)";
+  else if (!p.view.video && !allowCommand) f.why = "the CTL is in command mode (a flip there needs START)";
   else if (!p.splashRects) f.why = "no pipe fetches the boot framebuffer";
   else if (!p.flippable) f.why = "the boot framebuffer's pipes need more than an address change ('BGRA' linear, boot stride)";
   else if (!p.stagedOk) f.why = "a pipe of the boot framebuffer is not staged in the CTL's mixers";
@@ -136,6 +137,7 @@ inline FlipPath flipPath(const Survey &s, uint32_t flushOverride)
     }
   }
   f.flushMask = flushOverride ? flushOverride : flipFlushMask(p.splashPipes);
+  f.command = !p.view.video;
   f.ok = true;
   return f;
 }
@@ -222,6 +224,7 @@ struct Config {
   bool irq = true;            // the vsync interrupt (else CTL_FLUSH polled every ~1 ms: the MDSS line held by another block)
   bool forceFullClean = false;  // machdep.sm8750_dpu_clean_skip=0: every flip cleans whole
   uint32_t flush = 0;         // sm8750-dpu-flush: a CTL_FLUSH mask instead of the pipes' bits (0)
+  bool command = true;        // sm8750-dpu-command=0 disables: command-mode path (boot loop frames; no CTL_START)
   bool underrun = true;       // the bring-up levels 1..3 fail a step on an underrun; serving (level 4) counts them per frame
   uint32_t latchMs = kLatchTimeoutMs;
   uint32_t watchS = 10;       // sm8750-dpu-watch: the fault/underrun check while a surface is shown (0 off)
@@ -618,7 +621,7 @@ class Flipper {
   bool setup(const Survey &s)
   {
     programmedValid = false;
-    path = flipPath(s, cfg.flush);
+    path = flipPath(s, cfg.flush, cfg.command);
     if (!path.ok) {
       hw.note("B1b: not flippable: %s", path.why);
       return false;

@@ -863,6 +863,7 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   if (cfg.level < 1) cfg.level = 1;
   if (cfg.level > 4) cfg.level = 4;
   cfg.flush = bootArg("sm8750-dpu-flush", 0);
+  cfg.command = bootArg("sm8750-dpu-command", 1) != 0;
   cfg.underrun = cfg.level < 4;   // serving counts underruns per frame (DpuFlip.h)
   cfg.summaryS = bootArg("sm8750-dpu-status", 0) ? 60 : 0;
   cfg.watchS = bootArg("sm8750-dpu-watch", 10);
