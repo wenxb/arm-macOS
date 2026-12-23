@@ -20,11 +20,16 @@
 namespace erhaipower {
 struct ChargeModel {
     uint32_t fixedMv = 9000, maxInputUA = 3000000, pumpSourceUA = 2000000, otgBoostMa = 0; // board values (otgBoostMa == 0: no OTG source)
+    uint32_t wlsBppIclUA = 750000, wlsEppIclUA = 1200000, wlsEppPlusIclUA = 1500000;
     Cell cell;
     Supply supply;
     Levers levers;
     CellSample sample = {};           // the last good one
     bool online = false, portConnected = false, held = false, stallOff = false;
+    bool wireless = false, wirelessEpp = false, wlsAiclTried = false;
+    uint8_t wlsRampStep = 0;
+    uint64_t wlsRampAt = 0;
+    uint32_t wlsTargetIclUA = 0;
     bool releasing = false, releaseEnable = false;
     bool fccTouched = false, pendingOffline = false;
     Plan planned;                     // the last decision's plan
@@ -68,16 +73,17 @@ struct ChargeModel {
     static constexpr unsigned kLimitMin = 55, kLimitMax = 100, kLimitDelta = 5;
     static bool validLimit(unsigned n) { return n == 0 || (n >= kLimitMin && n <= kLimitMax); }
     bool full() const { return online && cell.charged(sample.soc); }
-    bool raised(const Facts &f) const { return online && supply.raisedPath() && supply.risen(f); }
+    bool raised(const Facts &f) const { return online && !wireless && supply.raisedPath() && supply.risen(f); }
     // The input is changing: a 9 V request taken while VBUS is not there
     // yet, a pump session open or closing, a retry waiting for 5 V, a PPS
     // revert or a source reset.
     bool rising(const Facts &f) const {
         const PumpRoute &r = supply.pump;
-        return (online && supply.raisedPath() && levers.same(supply.contract().lever, supply.raisedMv(fixedMv)) &&
+        return (online && !wireless && supply.raisedPath() && levers.same(supply.contract().lever, supply.raisedMv(fixedMv)) &&
                 !supply.risen(f)) ||
+            (online && wireless && wlsRampPending(f)) ||
             holdSince != 0 || supply.ppsDirty ||
-            (online && (r.open || r.closing || r.reserved || r.pps.reserved || pumpFirst));
+            (online && !wireless && (r.open || r.closing || r.reserved || r.pps.reserved || pumpFirst));
     }
     // Genuine Type-C / UCSI disconnect or OTG host role cancels vooc_online_keep immediately.
     bool typecDisconnected(const Facts &f) const {
@@ -107,6 +113,7 @@ struct ChargeModel {
         const uint16_t ppsMa = supply.ppsMa;
         levers.forget(); levers.script = {}; ppsScript = PpsScript::None;
         supply = {}; supply.pump = pump; fccTouched = false;
+        wlsAiclTried = false; wlsRampStep = 0; wlsRampAt = 0; wlsTargetIclUA = 0;
         supply.ppsDirty = dirty; supply.ppsMa = ppsMa;
         ppsRestart = pump.open && pump.kind == PumpWant::Pps;
         // A restarted firmware starts with the boost off and source detection disabled.
@@ -135,6 +142,7 @@ struct ChargeModel {
         // Detection is asked once per 30 s, answered or not.
         if (w.lever == QcDetect) { supply.qcProbed = true; supply.qcProbedAt = now; }
         if (w.lever == OtgMa) otgMaTried = true;
+        if (w.lever == WlsAiclEn) wlsAiclTried = true;
         if (levers.scripted) levers.script.answered(!result);
         // Offline, the input votes are restored once and then forgotten; the
         // pump path's votes only once released (a suspension that outlived
@@ -174,8 +182,8 @@ struct ChargeModel {
         // until the session is stopped).
         PumpRoute &r = supply.pump;
         pumpFirst = false;
-        if (online && f.usb.known) pumpRoute(f, s, now);
-        else if (!online && ppsRevert(f, now)) supply.leave();   // offline the revert needs no VBUS
+        if (online && !wireless && f.usb.known) pumpRoute(f, s, now);
+        else if ((!online || wireless) && ppsRevert(f, now)) supply.leave();   // offline/wireless the revert needs no VBUS
         const bool session = online && (r.open || r.closing);
         if (online && !session) supervise(f, now);
 
@@ -186,7 +194,14 @@ struct ChargeModel {
         else if (releasing) releasePlan(p);
         fccPlan(f, p);
         // Without the USB fields the input side keeps what it has.
-        if (f.usb.known) {
+        if (wireless) {
+            wlsPlan(f, s, p, now);
+            if (f.usb.known && (supply.iclTouched || supply.pdoTouched || supply.qcTouched || supply.suspended)) {
+                Source usbOff = {};
+                supply.update(f, usbOff, false, maxInputUA, now, false);
+                supply.plan(f, usbOff, fixedMv, p, false, pumpSourceUA);
+            }
+        } else if (f.usb.known) {
             const bool allowed = raiseAllowed(f);
             if (r.tail && levers.same(ChgEn, 0)) r.tailOff = true;
             // The buck input is suspended when the session asks. A SUPERVOOC
@@ -739,8 +754,9 @@ private:
         }
         const bool disconnected = typecDisconnected(f);
         if (disconnected) voocOnlineKeepUntil = 0;
-        if (!f.usb.known) return holdSince != 0;
-        if (s.online == online) {
+        if (!f.usb.known && !f.wls.known) return holdSince != 0;
+        if (s.online == online && s.wireless == wireless) {
+            wirelessEpp = s.wirelessEpp;
             // VBUS is back after a pump source's reset; the firmware saw a removal.
             if (holdSince) {
                 holdSince = 0;
@@ -760,7 +776,7 @@ private:
         const bool svoocHold = !disconnected &&
             (r.evidence || ((r.open || r.closing) && r.kind == PumpWant::Svooc) ||
              (r.tail && r.tailKind == PumpWant::Svooc));
-        if (online && !holdSince && (svoocHold || r.open || r.closing)) {
+        if (online && !wireless && !holdSince && (svoocHold || r.open || r.closing)) {
             holdSince = now;
             if (svoocHold) voocOnlineKeepUntil = now + PumpRoute::voocOnlineKeepMs;
             levers.forget();
@@ -773,6 +789,9 @@ private:
         levers.forget();
         stallOff = false;
         online = s.online;
+        wireless = s.wireless;
+        wirelessEpp = s.wirelessEpp;
+        wlsAiclTried = false; wlsRampStep = 0; wlsRampAt = 0; wlsTargetIclUA = 0;
         detaching = false;
         if (online) {
             attachmentEnded = false;
@@ -879,6 +898,13 @@ private:
             want = ppsFccUA;
         } else if (online && f.battery.known && cell.normalFvMv && cell.fccMa) {
             want = uint32_t(cell.fccMa) * 1000;
+            if (wireless) {
+                const uint32_t wlsCap = wirelessEpp ? 2000000u : 1200000u;
+                if (want > wlsCap) want = wlsCap;
+            }
+        } else if (online && wireless && f.battery.known) {
+            want = wirelessEpp ? 2000000u : 1200000u;
+            if (f.battery.fccMaxKnown && want > f.battery.fccMaxUA) want = f.battery.fccMaxUA;
         } else if (raised(f) && f.battery.known && !held && sample.qualified && f.battery.fccMaxKnown &&
                    (cell.phase == Cell::Off || cell.phase == Cell::Normal) && !r.tail) {
             if (const envelope::Step *step = envelope::entry(sample.soc, sample.temp < 0 ? -1 : sample.temp, sample.mv)) {
@@ -894,6 +920,58 @@ private:
         if (!fccTouched) return;
         if (levers.same(Fcc, fccSaved)) { fccTouched = false; return; }
         p.fcc = {true, fccSaved};
+    }
+
+    static constexpr uint32_t kWlsStartIclUA = 500000u;
+    static constexpr uint64_t kWlsRampStepMs = 1000u;
+    static constexpr uint32_t kWlsMinVoutMv = 4500u;
+
+    uint32_t wlsVoutMv(const Facts &f) const {
+        const uint32_t adspMv = f.wls.voutUV / 1000u;
+        return adspMv >= 2000u ? adspMv : uint32_t(f.wls.rxVoutMv);
+    }
+    uint32_t wlsDesiredIclUA(const Facts &f, bool epp) const {
+        if (f.inputSuspend) return 0;
+        const uint32_t vout = wlsVoutMv(f);
+        uint32_t goal = wlsBppIclUA;
+        if (epp && vout >= 5800u && f.wls.txCapMw >= 10000u)
+            goal = (f.wls.txCapMw >= 15000u && vout >= 8000u) ? wlsEppPlusIclUA : wlsEppIclUA;
+        if (f.wls.maxUA > 0 && goal > f.wls.maxUA) goal = f.wls.maxUA;
+        return goal;
+    }
+    bool wlsRampPending(const Facts &f) const {
+        if (!online || !wireless || f.inputSuspend) return false;
+        const uint32_t goal = wlsDesiredIclUA(f, wirelessEpp);
+        return wlsTargetIclUA < goal;
+    }
+    // Safe stepped wireless ICL ramp (matching oplus_chg_wls.c BPP/EPP step-up):
+    // enable PMIH0108 WLS hardware AICL first, start at 500 mA, then step up by 250 mA every 1 s
+    // only while VOUT holds >= 4.5 V so weak 5 W pads never collapse and reset.
+    void wlsPlan(const Facts &f, const Source &s, Plan &p, uint64_t now) {
+        if (f.inputSuspend) {
+            wlsRampStep = 0; wlsRampAt = now; wlsTargetIclUA = 0;
+            p.wlsIcl = {true, 0};
+            return;
+        }
+        if (!wlsAiclTried) p.wlsAiclEn = {true, 1};
+        const uint32_t goal = wlsDesiredIclUA(f, s.wirelessEpp);
+        const uint32_t vout = wlsVoutMv(f);
+        const uint32_t startUA = goal < kWlsStartIclUA ? goal : kWlsStartIclUA;
+        if (wlsTargetIclUA == 0) {
+            wlsTargetIclUA = startUA;
+            wlsRampStep = 0;
+            wlsRampAt = now;
+        } else if (wlsTargetIclUA > goal) {
+            wlsTargetIclUA = goal;
+            wlsRampAt = now;
+        } else if (wlsTargetIclUA < goal && levers.same(WlsIcl, wlsTargetIclUA) &&
+                   now >= wlsRampAt + kWlsRampStepMs && (vout == 0 || vout >= kWlsMinVoutMv)) {
+            const uint32_t nextUA = wlsTargetIclUA + 250000u;
+            wlsTargetIclUA = nextUA < goal ? nextUA : goal;
+            ++wlsRampStep;
+            wlsRampAt = now;
+        }
+        p.wlsIcl = {true, wlsTargetIclUA};
     }
 };
 }

@@ -32,6 +32,12 @@ struct Facts {
         uint32_t ppsMaxMa = 0;       // USB property 36, USB_GET_PPS_MAX_CURR: the source's PPS grant, mA
     } usb;
     struct {
+        bool known = false, online = false, rxConnected = false, epp = false;
+        uint32_t voutUV = 0, iclUA = 0, maxUA = 0; // WLS properties 1, 8, 4
+        int32_t ioutUA = 0;                        // WLS property 3
+        uint16_t rxVoutMv = 0, rxIoutMa = 0, txCapMw = 0; // NU1669 telemetry (0 when unread)
+    } wls;
+    struct {
         bool known = false;          // UCSI connector status is fresh
         bool connected = false, sink = false, pd = false;
         unsigned pdos = 0;
@@ -44,7 +50,8 @@ struct Facts {
 };
 
 struct Source {
-    bool online = false, computerPort = false, portKnown = false, pd = false;
+    bool online = false, usbOnline = false, wireless = false, wirelessEpp = false;
+    bool computerPort = false, portKnown = false, pd = false;
     bool listed = false;             // a source list starting with vSafe5V is known
     bool dedicated = false;          // a charger, not a data port: the AP may take its D+/D-
     bool brickId = false;            // BC1.2 finished, but both a charger and a data port can report BrickID
@@ -70,32 +77,35 @@ inline bool fixedPdo(uint32_t pdo, uint32_t mv) {
 inline Source classify(const Facts &f, uint32_t fixedMv) {
     Source s;
     // The tablet must be the sink: as a USB host it charges nothing.
-    s.online = f.usb.known && f.usb.online && !(f.port.known && !(f.port.connected && f.port.sink));
+    s.usbOnline = f.usb.known && f.usb.online && !(f.port.known && !(f.port.connected && f.port.sink));
+    s.wireless = !s.usbOnline && f.wls.known && f.wls.online;
+    s.wirelessEpp = s.wireless && f.wls.epp;
+    s.online = s.usbOnline || s.wireless;
     // POWER_SUPPLY_USB_TYPE_SDP (1) and _CDP (3). PD_SDP (17) is a PD source.
-    s.computerPort = s.online && (f.usb.adapterType == 1 || f.usb.adapterType == 3);
+    s.computerPort = s.usbOnline && (f.usb.adapterType == 1 || f.usb.adapterType == 3);
     s.pd = f.port.connected && f.port.sink && f.port.pd;
     // Without a PD partner: HVDCP (0x80..0x82 in property 7 or 11) or DCP
     // (2). Firmware can report BrickID (9) for both a fresh SUPERVOOC
     // charger and a data port. Unknown and Type-C current (0, 5) take
     // the USB data role in Linux and are only guesses.
     const uint32_t type = f.usb.adapterType, real = f.usb.realKnown ? f.usb.realType : 0;
-    s.hvdcp = s.online && ((type >= 0x80 && type <= 0x82) || (real >= 0x80 && real <= 0x82));
-    s.dcp = s.online && type == 2 && !s.hvdcp;
+    s.hvdcp = s.usbOnline && ((type >= 0x80 && type <= 0x82) || (real >= 0x80 && real <= 0x82));
+    s.dcp = s.usbOnline && type == 2 && !s.hvdcp;
     s.dedicated = s.hvdcp || s.dcp;
     // A PD source whose list could not be read (the firmware list publishes
     // as empty) is not known: an empty list is no evidence about 9 V.
     s.portKnown = f.port.known && !(s.pd && !f.port.pdos);
     if (!s.portKnown) s.pd = false;
-    s.brickId = s.online && !s.pd && type == 9;
+    s.brickId = s.usbOnline && !s.pd && type == 9;
     if (!s.portKnown) return s;
     if (s.pd) s.dedicated = false;
-    s.guess = s.online && !s.pd && (type == 0 || type == 5);
+    s.guess = s.usbOnline && !s.pd && (type == 0 || type == 5);
     // The mandatory first object must be vSafe5V. Never infer a fixed
     // voltage from a programmable range.
     if (!s.pd || !f.port.pdos || f.port.pdos > 7 || !fixedPdo(f.port.pdo[0], 5000)) return s;
     s.listed = true;
     // A PD charger whose first object does not claim USB communication.
-    s.dedicated = s.online && !(f.port.pdo[0] & (1u << 26));
+    s.dedicated = s.usbOnline && !(f.port.pdo[0] & (1u << 26));
     for (unsigned i = 0; i < f.port.pdos; ++i)
         if (fixedPdo(f.port.pdo[i], fixedMv)) { s.fixedUA = (f.port.pdo[i] & 1023u) * 10000u; break; }
     // PPS APDO: bits 31:28 = 1100b; maximum and minimum voltage in 100 mV

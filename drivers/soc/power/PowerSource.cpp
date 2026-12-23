@@ -82,6 +82,8 @@ public:
         case erhaipower::AdapterKind::UsbPd:
         case erhaipower::AdapterKind::UsbPdPps: return kIOPSFamilyCodeUSBCPD;
         case erhaipower::AdapterKind::TypeC: return kIOPSFamilyCodeUSBCTypeC;
+        case erhaipower::AdapterKind::Wireless:
+        case erhaipower::AdapterKind::WirelessEpp: return kIOPSFamilyCodeAC;
         case erhaipower::AdapterKind::None: default: return kIOPSFamilyCodeDisconnected;
         }
     }
@@ -95,7 +97,7 @@ public:
             adapterNumber(details, kIOPMPSAdapterDetailsWattsKey, p.watts);
             adapterNumber(details, kIOPMPSAdapterDetailsPMUConfigurationKey, p.ma);
             adapterNumber(details, kIOPMPSAdapterDetailsIDKey, 0);
-            details->setObject("IsWireless", kOSBooleanFalse);
+            details->setObject("IsWireless", p.wireless ? kOSBooleanTrue : kOSBooleanFalse);
             if (p.description && p.description[0]) {
                 if (OSString *desc = OSString::withCString(p.description)) {
                     details->setObject(kIOPMPSAdapterDetailsDescriptionKey, desc);
@@ -159,7 +161,7 @@ public:
         setBatteryInstalled(v[PbmPresent] != 0);
         const auto r = erhaipower::reserve(reserveState, p, now);
         setExternalConnected(r.external);
-        setExternalChargeCapable(online && ((pagani_bm_has(&b, PbmUsbCurrent) && v[PbmUsbCurrent] > 0)
+        setExternalChargeCapable(online && (p.wireless || (pagani_bm_has(&b, PbmUsbCurrent) && v[PbmUsbCurrent] > 0)
             || (pagani_bm_has(&b, PbmUsbCurrentMax) && v[PbmUsbCurrentMax] > 0)
             || charging || (sm8750_contract_status_fresh(&c, now) && c.connected && c.sink)));
         setIsCharging(charging);

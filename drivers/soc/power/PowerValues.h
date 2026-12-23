@@ -4,7 +4,7 @@
 #include <stdint.h>
 namespace erhaipower {
 // Active charging path reported from Supply::Path (values match Supply::Path).
-enum ChargePath : uint8_t { PathBase = 0, PathFixed9 = 1, PathPump = 2, PathPps = 3, PathQc9 = 4 };
+enum ChargePath : uint8_t { PathBase = 0, PathFixed9 = 1, PathPump = 2, PathPps = 3, PathQc9 = 4, PathWireless = 5 };
 // What the charge model knows: its full decision, the enable the firmware
 // took, and the raised input when it is in use.
 struct ChargeView {
@@ -24,11 +24,13 @@ struct ChargeView {
     uint32_t pumpMv = 0, pumpMa = 0, pumpW = 0;
     ChargePath path = PathBase;
     bool svooc = false;     // the adapter answered SUPERVOOC during this attachment
+    bool wireless = false, wirelessEpp = false;
+    uint32_t wlsMv = 0, wlsMa = 0, wlsMaxW = 0; // NU1669 / WLS telemetry fallback (mV, mA, rated W)
 };
 // How the source is classified for macOS: Description in AdapterDetails and
 // FamilyCode (IOPM.h kIOPSFamilyCode*) both come from this one value.
 enum class AdapterKind : uint8_t {
-    None, UsbHost, UsbCdp, Dedicated, QuickCharge, TypeC, UsbPd, UsbPdPps, Supervooc
+    None, UsbHost, UsbCdp, Dedicated, QuickCharge, TypeC, UsbPd, UsbPdPps, Supervooc, Wireless, WirelessEpp
 };
 struct UsbHvcEntry {
     uint32_t maxMv, maxMa;
@@ -68,7 +70,7 @@ inline unsigned decodeUsbHvcMenu(const uint32_t *pdos, unsigned count,
 struct PowerValues {
     int64_t percent, fullMah, designMah, rawMah, voltageMv;
     int amperageMa;
-    bool valid, online, charging, full, contractKnown, hasCycleCount;
+    bool valid, online, wireless, charging, full, contractKnown, hasCycleCount;
     uint32_t cycleCount;
     unsigned toEmpty, toFull;
     uint32_t mv, ma, watts;

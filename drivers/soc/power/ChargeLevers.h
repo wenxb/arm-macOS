@@ -13,6 +13,7 @@ enum Lever : uint8_t {
     ChgEn, Fv, Fcc, FullPara, SetFull, Icl, Pdo, Aicl,
     PpsEn, PpsMv, PpsMa, FastAllow, CpInit, Mos, Qc, QcDetect,
     OtgAp, OtgSwitch, OtgMa, OtgVbus,
+    WlsAiclEn, WlsIcl,
     LeverCount
 };
 
@@ -40,6 +41,8 @@ constexpr LeverAddress leverAddress[LeverCount] = {
     {0x33, 18},  // USB_OTG_SWITCH, 1
     {0x33, 64},  // USB_OTG_BOOST_CURRENT, mA
     {0x33, 24},  // USB_OTG_VBUS_ENABLE, 0 or 1: the 5 V boost on the connector
+    {0x35, 13},  // WLS_BOOST_AICL_ENABLE, 0 or 1
+    {0x35, 8},   // WLS_INPUT_CURR_LIMIT, uA
 };
 
 struct Write { bool valid = false; Lever lever = ChgEn; uint32_t value = 0; };
@@ -55,6 +58,7 @@ struct Plan {
     Want fv, fcc, fullPara, setFull, enable;
     Want icl, pdo, qc;
     bool aicl = false, qcDetect = false;
+    Want wlsAiclEn, wlsIcl;
 };
 
 // A write sequence whose order the firmware depends on: its steps go out in
@@ -126,6 +130,9 @@ struct Levers {
         // Rerunning AICL and HVDCP detection are actions, not levels: they are never cached.
         if (p.aicl && ready(Aicl)) return {true, Aicl, 0};
         if (p.qcDetect && ready(QcDetect)) return {true, QcDetect, 0};
+        // Wireless input group: enable hardware AICL before raising WLS_INPUT_CURR_LIMIT.
+        if (due(WlsAiclEn, p.wlsAiclEn)) return {true, WlsAiclEn, p.wlsAiclEn.value};
+        if (due(WlsIcl, p.wlsIcl)) return {true, WlsIcl, p.wlsIcl.value};
         return {};
     }
 };

@@ -11,6 +11,8 @@
 #define F_SLOW 1u        /* only in slow cycles (values that hardly change) */
 #define F_PROBE 2u       /* only while the layout is not known for certain */
 #define F_LAYOUT 4u      /* the number depends on the layout: not read while it is unknown */
+#define F_WLS 8u         /* wireless charger property (0x34): only when b->wls_enabled */
+#define F_WLS_ACTIVE 16u /* only read in slow cycles or while PbmWlsOnline is non-zero */
 #define NO_CYCLE 0xffu
 #define UNDECIDED_LIMIT 3u
 
@@ -56,6 +58,12 @@ static const struct {uint8_t opcode, oplus, qti, flags;} kFields[PbmFields] = {
     [PbmUsbFastType] = {PBM_OP_USB_GET, 26, NA, F_LAYOUT},
     [PbmUsbPpsStatus] = {PBM_OP_USB_GET, 33, NA, F_LAYOUT},
     [PbmUsbPpsMax] = {PBM_OP_USB_GET, 36, NA, F_LAYOUT},
+    [PbmWlsOnline] = {PBM_OP_WLS_GET, 0, 0, F_WLS},
+    [PbmWlsVoltage] = {PBM_OP_WLS_GET, 1, 1, F_WLS | F_WLS_ACTIVE},
+    [PbmWlsCurrent] = {PBM_OP_WLS_GET, 3, 3, F_WLS | F_WLS_ACTIVE},
+    [PbmWlsCurrentMax] = {PBM_OP_WLS_GET, 4, 4, F_WLS | F_WLS_ACTIVE},
+    [PbmWlsInputLimit] = {PBM_OP_WLS_GET, 8, 8, F_WLS | F_WLS_ACTIVE},
+    [PbmWlsAdapterType] = {PBM_OP_WLS_GET, 9, 9, F_WLS | F_WLS_ACTIVE},
 };
 
 static void header(uint8_t *out, uint32_t type, uint32_t opcode)
@@ -71,6 +79,15 @@ void pagani_bm_init(PbmState *b)
     b->cursor = NO_CYCLE;
     b->last_timeout = -1;
     b->layout = PbmLayoutUnknown;
+}
+
+void pagani_bm_enable_wls(PbmState *b, int enabled)
+{
+    b->wls_enabled = enabled ? 1u : 0u;
+}
+void pagani_bm_set_wls_active(PbmState *b, int active)
+{
+    b->wls_active = active ? 1u : 0u;
 }
 
 uint32_t pagani_bm_enable_request(uint8_t out[PBM_NOTIFY_REQUEST_BYTES])
@@ -94,6 +111,9 @@ uint32_t pagani_bm_property(const PbmState *b, int field)
 static int wanted(const PbmState *b, unsigned field)
 {
     const unsigned flags = kFields[field].flags;
+    if ((flags & F_WLS) && !b->wls_enabled) return 0;
+    if ((flags & F_WLS_ACTIVE) && !b->slow_due && !b->wls_active &&
+        (!pagani_bm_has(b, PbmWlsOnline) || b->value[PbmWlsOnline] == 0)) return 0;
     if ((flags & F_SLOW) && !b->slow_due) return 0;
     if ((flags & F_PROBE) && layout_known(b) && !b->layout_assumed) return 0;
     if ((flags & F_LAYOUT) && !layout_known(b)) return 0;
@@ -182,6 +202,9 @@ static int set_allowed(const PbmState *b, uint32_t opcode, uint32_t property)
 {
     /* Vendor properties only with the OPLUS layout established by the probes: a wrong number could hit, for instance, the ship mode. */
     const int oplus = b->layout == PbmLayoutOplus && !b->layout_assumed;
+    if (opcode == PBM_OP_WLS_SET)
+        return property == PbmPropWlsInputLimit ||
+               (oplus && (property == PbmPropWlsAiclEnable || property == PbmPropWlsAiclRerun));
     if (opcode == PBM_OP_USB_SET)
         return property == PbmPropUsbInputLimit ||
                (oplus && (property == PbmPropOplusRerunAicl || property == PbmPropOplusPpsVolt ||
@@ -270,7 +293,7 @@ int pagani_bm_receive(PbmState *b, const uint8_t *data, uint32_t length)
         return PbmNotified;
     }
     if (opcode == PBM_OP_SET_NOTIFY) {b->enabled = 1; return PbmEnabled;}
-    if (opcode == PBM_OP_BATTERY_SET || opcode == PBM_OP_USB_SET) {
+    if (opcode == PBM_OP_BATTERY_SET || opcode == PBM_OP_USB_SET || opcode == PBM_OP_WLS_SET) {
         /* One write in flight: its answer is the one with its opcode (the firmware need not echo the property). */
         if (!b->set_in_flight || length < 24 || opcode != b->flight.opcode) {b->ignored++; return PbmIgnored;}
         set_finished(b, (int32_t)pbat_le32(data + 20));

@@ -317,6 +317,61 @@ static void testLimitHeld() {
     puts("limit hold: charging off, toFull=65535, NotChargingReason bit 24 only while online");
 }
 
+static void testDualCell2SPack() {
+    const uint64_t now = 10000;
+    // OnePlus 13 2S dual-cell 6000 mAh pack: battmgr reports single-cell series capacity (~2920..3000 mAh).
+    PbmState b = makeBattery(3477000, -712000, true, 4464000, 1987000, 9);
+    b.value[PbmCapacity] = 200;
+    b.value[PbmChargeCounter] = 27000;
+    b.value[PbmDesign] = 3000000;
+    b.value[PbmFull] = 2920000;
+    Sm8750ChargeContract c = {};
+    ChargeView view;
+    view.modelKnown = true;
+    view.online = true;
+    view.supervised = true;
+    PowerValues p = mapPower(b, c, view, now);
+    assert(p.valid && p.percent == 2 && p.designMah == 3000 && p.fullMah == 2920 && p.rawMah == 27);
+    assert(p.online && p.charging && !p.wireless);
+    // Below 1500 mAh still rejected as corrupt gauge data.
+    b.value[PbmFull] = 1000000;
+    assert(!mapPower(b, c, view, now).valid);
+    puts("2S dual-cell pack (2920/3000 mAh): valid=true; <1500 mAh still rejected");
+}
+
+static void testWirelessQi() {
+    const uint64_t now = 10000;
+    PbmState b = makeBattery(3850000, -650000, false);
+    b.value[PbmDesign] = 3000000;
+    b.value[PbmFull] = 2950000;
+    b.value[PbmChargeCounter] = 1500000;
+    b.value[PbmWlsOnline] = 1; b.valid |= pagani_bm_bit(PbmWlsOnline);
+    b.value[PbmWlsVoltage] = 5500000; b.valid |= pagani_bm_bit(PbmWlsVoltage);
+    b.value[PbmWlsCurrent] = 750000; b.valid |= pagani_bm_bit(PbmWlsCurrent);
+    b.value[PbmWlsInputLimit] = 750000; b.valid |= pagani_bm_bit(PbmWlsInputLimit);
+    Sm8750ChargeContract c = {};
+    ChargeView view;
+    view.modelKnown = true;
+    view.online = true;
+    view.wireless = true;
+    view.supervised = true;
+    view.path = PathWireless;
+    PowerValues p = mapPower(b, c, view, now);
+    assert(p.valid && p.online && p.wireless && p.charging);
+    assert(p.adapterKind == AdapterKind::Wireless && p.description && strcmp(p.description, "Wireless Qi") == 0);
+    assert(p.mv == 5500 && p.ma == 750 && p.systemVoltageInMv == 5500 && p.systemCurrentInMa == 750);
+
+    // EPP with NU1669 telemetry fallback when ADSP WLS_VOLT/CURR read zero.
+    b.value[PbmWlsVoltage] = 0; b.value[PbmWlsCurrent] = 0;
+    view.wirelessEpp = true;
+    view.wlsMv = 9000; view.wlsMa = 1200; view.wlsMaxW = 15;
+    p = mapPower(b, c, view, now);
+    assert(p.valid && p.online && p.wireless);
+    assert(p.adapterKind == AdapterKind::WirelessEpp && p.description && strcmp(p.description, "Wireless Qi EPP") == 0);
+    assert(p.mv == 9000 && p.watts == 15 && p.systemVoltageInMv == 9000 && p.systemCurrentInMa == 1200);
+    puts("wireless Qi BPP/EPP: IsWireless=true, description and fallback power telemetry");
+}
+
 int main() {
     testOffline();
     testSupervoocPump();
@@ -326,5 +381,7 @@ int main() {
     testBasePaths();
     testCycleCount();
     testLimitHeld();
+    testDualCell2SPack();
+    testWirelessQi();
     return 0;
 }

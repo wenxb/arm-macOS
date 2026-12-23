@@ -698,6 +698,11 @@ paths = ["drivers/soc/power/"]
 run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/soc/power/pump -Idrivers/soc/power/protocol drivers/soc/power/tests/seam.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
+name = "power-wireless"
+paths = ["drivers/soc/power/WirelessNu1669.h", "drivers/soc/power/ChargeFacts.h", "drivers/soc/power/ChargeLevers.h", "drivers/soc/power/ChargeModel.h", "drivers/soc/power/protocol/", "drivers/soc/power/tests/wireless.cpp"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/soc/power/protocol drivers/soc/power/tests/wireless.cpp drivers/soc/power/protocol/BatteryBattmgr.c -o $OUT/t && $OUT/t"
+
+[[test]]
 name = "power-ucsi-contract"
 paths = ["drivers/soc/power/Sm8750Power/ChargeContract.h", "drivers/soc/power/Sm8750Power/tests/contract_host.cpp"]
 run = "c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power/Sm8750Power drivers/soc/power/Sm8750Power/tests/contract_host.cpp -o $OUT/t && $OUT/t"

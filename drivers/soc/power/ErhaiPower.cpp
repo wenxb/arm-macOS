@@ -14,6 +14,7 @@
 #include "PumpLink.h"
 #include "PenLink.h"
 #include "UsbcWake.h"
+#include "WirelessHw.h"
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSDictionary.h>
@@ -270,6 +271,7 @@ static void reset(uint32_t epoch, uint32_t pd, bool ready) {
     relinkAt = 0;
     session.epoch = epoch; session.pd = pd; session.ready = ready;
     erhai_battery_init(&session.battery);
+    pagani_bm_enable_wls(&session.battery, ERHAI_WLS_ENABLED);
     sm8750_contract_init(&session.contract);
     sm8750_contract_allow_firmware_pdos(&session.contract, 1);
     sm8750_contract_link(&session.contract, ready);
@@ -303,6 +305,9 @@ static const struct { const char *name; int id; bool signedValue; } measurements
     {"PackDischargeCurrentUA", PbmCurrent, true},
     {"PackChargeCounterUAH", PbmChargeCounter, false},
     {"PackTemperatureCentiC", PbmTemperature, true},
+    {"PackDesignCapacityUAH", PbmDesign, false},
+    {"PackFullCapacityUAH", PbmFull, false},
+    {"PackCycleCount", PbmCycles, false},
     {"BatteryStatus", PbmStatus, false},
     {"BatteryHealth", PbmHealth, false},
     {"ChargeType", PbmChargeType, false},
@@ -318,6 +323,12 @@ static const struct { const char *name; int id; bool signedValue; } measurements
     {"FirmwareChargeLimitUA", PbmChargeLimit, false},
     {"PPSStatusRaw", PbmUsbPpsStatus, false},
     {"PPSGrantMA", PbmUsbPpsMax, false},
+    {"WirelessOnline", PbmWlsOnline, false},
+    {"WirelessVoltageUV", PbmWlsVoltage, false},
+    {"WirelessCurrentUA", PbmWlsCurrent, true},
+    {"WirelessCurrentMaxUA", PbmWlsCurrentMax, false},
+    {"WirelessInputLimitUA", PbmWlsInputLimit, false},
+    {"WirelessAdapterType", PbmWlsAdapterType, false},
 };
 static void clearMeasurements() {
     for (const auto &f : measurements) runtime.service->removeProperty(f.name);
@@ -385,10 +396,19 @@ static void sample(uint64_t now) {
     static_assert(uint8_t(Supply::Base) == PathBase && uint8_t(Supply::Fixed9) == PathFixed9 &&
                   uint8_t(Supply::Pump) == PathPump && uint8_t(Supply::Pps) == PathPps &&
                   uint8_t(Supply::Qc9) == PathQc9, "ChargePath matches Supply::Path");
-    view.path = m.online ? ChargePath(m.supply.path) : PathBase;
-    view.svooc = m.online && m.supply.pump.evidence;
-    view.pump = m.online && (m.supply.path == Supply::Pump || m.supply.path == Supply::Pps);
-    if (view.pump) {
+    view.wireless = m.online && m.wireless;
+    view.wirelessEpp = view.wireless && m.wirelessEpp;
+    view.path = !m.online ? PathBase : view.wireless ? PathWireless : ChargePath(m.supply.path);
+    view.svooc = m.online && !view.wireless && m.supply.pump.evidence;
+    view.pump = m.online && !view.wireless && (m.supply.path == Supply::Pump || m.supply.path == Supply::Pps);
+    if (view.wireless) {
+        const WirelessTelemetry &wt = wirelessStatus();
+        if (wt.chip.valid) {
+            view.wlsMv = wt.chip.voutMv;
+            view.wlsMa = wt.chip.ioutMa;
+            view.wlsMaxW = (uint32_t(wt.chip.txPowerMw()) + 500u) / 1000u;
+        }
+    } else if (view.pump) {
         IOLockLock(runtime.lock);
         view.pumpMv = pumpLink.power.vbusMv; view.pumpMa = pumpLink.power.ibusMa; view.pumpW = pumpLink.power.ratedW;
         IOLockUnlock(runtime.lock);
@@ -493,6 +513,21 @@ static Facts facts(uint64_t now) {
     f.usb.maxKnown = has(PbmUsbCurrentMax) && v[PbmUsbCurrentMax] > 0; f.usb.maxUA = uint32_t(v[PbmUsbCurrentMax]);
     f.usb.ppsMaxKnown = has(PbmUsbPpsMax);
     f.usb.ppsMaxMa = v[PbmUsbPpsMax] > 0 ? uint32_t(v[PbmUsbPpsMax]) : 0;
+    const WirelessTelemetry &wt = wirelessStatus();
+    const bool adspWlsOn = has(PbmWlsOnline) && v[PbmWlsOnline] != 0;
+    f.wls.known = has(PbmWlsOnline) || wt.initialized;
+    f.wls.online = nu1669WirelessOnline(adspWlsOn, wt.rxConHigh, wt.chip);
+    f.wls.rxConnected = wt.rxConHigh;
+    f.wls.voutUV = has(PbmWlsVoltage) && v[PbmWlsVoltage] > 0 ? uint32_t(v[PbmWlsVoltage]) : 0;
+    f.wls.ioutUA = has(PbmWlsCurrent) ? v[PbmWlsCurrent] : 0;
+    f.wls.maxUA = has(PbmWlsCurrentMax) && v[PbmWlsCurrentMax] > 0 ? uint32_t(v[PbmWlsCurrentMax]) : 0;
+    f.wls.iclUA = has(PbmWlsInputLimit) && v[PbmWlsInputLimit] > 0 ? uint32_t(v[PbmWlsInputLimit]) : 0;
+    if (wt.chip.valid) {
+        f.wls.epp = wt.chip.isEpp();
+        f.wls.rxVoutMv = wt.chip.voutMv;
+        f.wls.rxIoutMa = wt.chip.ioutMa;
+        f.wls.txCapMw = wt.chip.txPowerMw();
+    }
     IOLockLock(runtime.lock);
     f.pump = pumpLink.status;
     IOLockUnlock(runtime.lock);
@@ -530,6 +565,8 @@ static void telemetry(uint64_t clock) {
     applied(d, "InputLimitUA", Icl); applied(d, "PDOMV", Pdo); applied(d, "QCMV", Qc);
     applied(d, "PPSEnable", PpsEn); applied(d, "PPSMV", PpsMv); applied(d, "PPSMA", PpsMa);
     applied(d, "FastchgAllow", FastAllow); applied(d, "PPSModeInit", CpInit); applied(d, "PPSBypass", Mos);
+    applied(d, "WlsAiclEnable", WlsAiclEn); applied(d, "WlsInputLimitUA", WlsIcl);
+    d->setObject("Wireless", m.wireless ? kOSBooleanTrue : kOSBooleanFalse);
     const PumpWant &want = m.pumpWant;
     put("PumpKind", want.kind);
     if (want.ppsLimitMa) {
@@ -590,7 +627,7 @@ static void charge(uint64_t now) {
     s.decided = b.cycles_done;
     const Facts f = facts(now);
     const Write w = m.decide(f, clock);
-    if (f.usb.known) usbDecided = true;
+    if (f.usb.known || f.wls.known) usbDecided = true;
     if (w.valid) {
         const LeverAddress &a = leverAddress[w.lever];
         if (pagani_bm_set(&b, a.opcode, a.property, w.value, w.lever + 1u)) m.ack(-1, clock);
@@ -634,7 +671,9 @@ static void pump(uint64_t now) {
         bool slow = now >= s.slowRefresh || !pagani_bm_has(&b, PbmDesign) || !pagani_bm_has(&b, PbmFull) || !s.cyclesKnown;
         pagani_bm_refresh(&b, slow);
         // Online, the cell supervisor counts in the vendor's COUNT_TIMELIMIT.
-        const bool online = pagani_bm_has(&b, PbmUsbOnline) && b.value[PbmUsbOnline];
+        const WirelessTelemetry &wt = wirelessStatus();
+        const bool online = (pagani_bm_has(&b, PbmUsbOnline) && b.value[PbmUsbOnline]) ||
+            nu1669WirelessOnline(pagani_bm_has(&b, PbmWlsOnline) && b.value[PbmWlsOnline] != 0, wt.rxConHigh, wt.chip);
         // Waiting for VBUS after the 9 V request, look every second.
         s.refresh = now + (pumping ? pumpPeriodMs : s.model.rising(facts(now)) ? 1000 : online ? cellPeriodMs : 5000);
         if (slow) s.slowRefresh = now + 60000;
@@ -771,6 +810,7 @@ static void worker(void *, wait_result_t) {
         bzero(&runtime, sizeof(runtime));
         return;
     }
+    wirelessInit();
     for (;;) {
         Frame packet;
         IOLockLock(runtime.lock);
@@ -797,7 +837,18 @@ static void worker(void *, wait_result_t) {
             if (ready) dispatch(packet, uptimeMs());
         }
         uint64_t now = uptimeMs();
+        const bool usbOn = ready && pagani_bm_has(&session.battery, PbmUsbOnline) &&
+            session.battery.value[PbmUsbOnline] != 0;
+        const bool usbConn = ready && sm8750_contract_status_fresh(&session.contract, now) &&
+            session.contract.connected;
+        const bool wlsOn = ready && pagani_bm_has(&session.battery, PbmWlsOnline) &&
+            session.battery.value[PbmWlsOnline] != 0;
+        const bool wantRx = nu1669WantRxEnabled(usbOn, usbConn, __atomic_load_n(&pdStop, __ATOMIC_RELAXED));
+        if (wirelessPoll(wantRx, wlsOn, now) && ready) session.refresh = 0;
+        const WirelessTelemetry &wt = wirelessStatus();
+        pagani_bm_set_wls_active(&session.battery, nu1669WirelessOnline(wlsOn, wt.rxConHigh, wt.chip));
         if (ready) pump(now);
+        wirelessPublish(runtime.service, now);
         pumpPen(ready, now);
         feedPump(now);
         publishPresence();
@@ -827,7 +878,8 @@ static void worker(void *, wait_result_t) {
         }
         if (!runtime.count && !runtime.wake) {
             uint64_t deadline;
-            unsigned delay = !ready ? 1000 : session.contract.stage != Sm8750ContractIdle ? 100 : 1000;
+            unsigned delay = !ready ? 1000 : session.contract.stage != Sm8750ContractIdle ? 100 :
+                wirelessStatus().rxConHigh ? 500 : 1000;
             const uint32_t penWait = penLink.bridge.remainingTimeoutMs(now);
             if (penWait && penWait < delay) delay = penWait;
             const bool pumping = ready && (session.model.pumpWant.session || pumpLink.status.end == PumpStatus::Running);
@@ -854,6 +906,7 @@ static void worker(void *, wait_result_t) {
                 if (session.deadline) session.deadline += slept;
                 asleep += slept;
                 session.model.wake();
+                wirelessWake();
                 Sm8750ChargeContract &c = session.contract;
                 if (c.sent_ms) c.sent_ms += slept;
                 if (c.command_ms) c.command_ms += slept;
@@ -889,6 +942,9 @@ static bool start(IOService *service) {
     session.model.maxInputUA = ERHAI_PD_INPUT_MAX_UA;
     session.model.pumpSourceUA = ERHAI_PUMP_SOURCE_5V_UA;
     session.model.otgBoostMa = ERHAI_OTG_BOOST_MA;
+    session.model.wlsBppIclUA = ERHAI_WLS_BPP_ICL_UA;
+    session.model.wlsEppIclUA = ERHAI_WLS_EPP_ICL_UA;
+    session.model.wlsEppPlusIclUA = ERHAI_WLS_EPP_PLUS_ICL_UA;
     flag("ChargerServiceReady", false); flag("TelemetryValid", false); flag("PMICChannelUp", false);
     thread_t th;
     if (kernel_thread_start(worker, nullptr, &th) != KERN_SUCCESS) {

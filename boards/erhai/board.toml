@@ -341,6 +341,22 @@ otg_boost_ma = 1250
 glink_channel = "PMIC_RTR_ADSP_APPS"
 ucsi_connector = 1
 
+[power.wireless]
+# OnePlus 13 (dodge): NuVolta NU1669 Qi wireless receiver on i2c@98c000 (qupv3_hub_i2c3,
+# GPIO70 SDA / GPIO71 SCL, addr 0x36), rx_con TLMM GPIO172, rx_event TLMM GPIO108,
+# rx_en PMIH0108 GPIO2 (SID 7 PPID 0x789, active-low), insert_dis PMIH0108 GPIO5 (PPID 0x78c).
+enabled = true
+tlmm = 0x0f100000
+i2c_address = 0x36
+i2c_pins = [70, 71]
+rx_con_gpio = 172
+rx_event_gpio = 108
+rx_en_ppid = 0x789
+insert_dis_ppid = 0x78c
+bpp_icl_ua = 750000
+epp_icl_ua = 1200000
+epp_plus_icl_ua = 1500000
+
 [power.pump]
 # Linux sm8750-erhai.dts: SC8547A charge pumps at 0x6f, the primary on i2c_hub_8 (gpio206/207,
 # i2chub0_se8) and the secondary on i2c_hub_2 (gpio68/69, i2chub0_se2); the primary's interrupt

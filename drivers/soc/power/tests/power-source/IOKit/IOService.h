@@ -200,6 +200,7 @@ enum {
     kIOPSFamilyCodeUSBCBrick = 4,
     kIOPSFamilyCodeUSBCTypeC = 5,
     kIOPSFamilyCodeUSBCPD = 6,
+    kIOPSFamilyCodeAC = 7,
 };
 
 #define kIOPMPSAdapterDetailsKey                 "AdapterDetails"

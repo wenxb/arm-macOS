@@ -33,6 +33,8 @@ extern "C" {
 #define PBM_OP_BATTERY_SET 0x31u
 #define PBM_OP_USB_GET 0x32u
 #define PBM_OP_USB_SET 0x33u
+#define PBM_OP_WLS_GET 0x34u
+#define PBM_OP_WLS_SET 0x35u
 #define PBM_REQUEST_BYTES 24u
 #define PBM_NOTIFY_REQUEST_BYTES 28u
 #define PBM_MESSAGE_MAX 64u         /* the longest message this codec reads (answers are 24 bytes, notifications 16) */
@@ -62,6 +64,9 @@ enum {
     PbmPropOplusOtgSwitch = 18,     /* usb, OPLUS layout only: the source role switch, 1 */
     PbmPropOplusOtgVbus = 24,       /* usb, OPLUS layout only: the 5 V boost on the connector, 0/1 */
     PbmPropOplusOtgCurrent = 64,    /* usb, OPLUS layout only: the boost's current limit, mA */
+    PbmPropWlsInputLimit = 8,       /* wls: WLS_INPUT_CURR_LIMIT, uA */
+    PbmPropWlsAiclEnable = 13,      /* wls, OPLUS layout only: WLS_BOOST_AICL_ENABLE, 0/1 */
+    PbmPropWlsAiclRerun = 14,       /* wls, OPLUS layout only: WLS_BOOST_AICL_RERUN, 1 */
 };
 
 /* Notifications of the OPLUS firmware (the 'what' word): a sink is on the port and wants VBUS, or it is gone. */
@@ -74,6 +79,7 @@ enum {
     PbmTemperature, PbmChargeCounter, PbmTimeToFull, PbmTimeToEmpty, PbmChargeEnable, PbmCycles, PbmDesign, PbmFull,
     PbmUsbOnline, PbmUsbVoltage, PbmUsbCurrent, PbmUsbCurrentMax, PbmUsbInputLimit, PbmUsbType, PbmUsbAdapter, PbmUsbRealType,
     PbmProbe12, PbmProbe13, PbmChargeLimitMax, PbmAuth, PbmHmac, PbmUsbCid, PbmUsbFastType, PbmUsbPpsStatus, PbmUsbPpsMax,
+    PbmWlsOnline, PbmWlsVoltage, PbmWlsCurrent, PbmWlsCurrentMax, PbmWlsInputLimit, PbmWlsAdapterType,
     PbmFields
 };
 
@@ -85,7 +91,7 @@ typedef struct {
 typedef struct {
     int32_t value[PbmFields];
     uint64_t valid;                 /* bit per field: answered without error in the last cycle that read it */
-    uint8_t cursor, in_flight, slow_due, layout, layout_assumed, enabled;
+    uint8_t cursor, in_flight, slow_due, layout, layout_assumed, enabled, wls_enabled, wls_active;
     uint32_t refresh_wanted;        /* a notification or a set asked for a new cycle while one ran (2: a slow one) */
     uint32_t cycles_done, responses, notifications, errors, timeouts, ignored, undecided_cycles;
     int last_timeout;               /* the field the last timeout skipped, -1 none */
@@ -105,6 +111,10 @@ typedef struct {
 enum {PbmIgnored = 0, PbmAnswer = 1, PbmCycleDone = 2, PbmNotified = 3, PbmEnabled = 4, PbmSetDone = 5};
 
 void pagani_bm_init(PbmState *b);
+/* Enables or disables polling of the wireless charger properties (0x34). Disabled by default for boards without wireless RX. */
+void pagani_bm_enable_wls(PbmState *b, int enabled);
+/* Marks wireless RX active so F_WLS_ACTIVE telemetry polls even when ADSP WLS_ONLINE stays 0. */
+void pagani_bm_set_wls_active(PbmState *b, int active);
 /* The notification enable request (sent once the channel is up): type notify, all fields 0, as the Qualcomm and OPLUS kernels send it. */
 uint32_t pagani_bm_enable_request(uint8_t out[PBM_NOTIFY_REQUEST_BYTES]);
 /* Starts a refresh cycle (no effect while one runs: it is remembered and runs after). slow: also the fields that hardly change. */
