@@ -606,7 +606,7 @@ rear_scl = 116
 rear_mclk = 1
 rear_mclk_gpio = 90
 rear_reset_ppid = 0x88c
-rear_phy = 4
+rear_phy = 5
 rear_link_hz = 600000000
 front_address = 0x10
 front_sda = 4
@@ -614,7 +614,7 @@ front_scl = 5
 front_mclk = 4
 front_mclk_gpio = 93
 front_reset_gpio = 7
-front_phy = 5
+front_phy = 4
 front_link_hz = 368000000
 mclk_hz = 24000000
 lanes = 4
@@ -797,6 +797,10 @@ product = "OnePlus 13"
 project_ids = ["23821"]
 super_last_lba = 4117955
 disk_sectors = 124178432
+# The OnePlus 13 ABL only boots an Android v4 boot image. The RAM installer keeps its Linux kernel and initramfs,
+# with the stock boot_b version properties so the v4 image authenticates on an unlocked bootloader.
+boot_format = "v4"
+avb_boot_props = { "com.android.build.boot.os_version" = "15", "com.android.build.boot.security_patch" = "2026-01-01", "com.android.build.boot.fingerprint" = "qti/sun/sun:15/AP3A.240617.008/1769091518803:user/release-keys" }
 
 [boot.stage0]
 # First 4 KiB page of the 7 MiB cvp carveout (0x9cb00000, Linux sm8750-erhai.dts),
