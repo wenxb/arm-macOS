@@ -6,7 +6,9 @@
  * driver's own thread), no allocation, integer only; host-tested against a simulated hub (tests/erhai_board.c).
  *
  * One connection serves all of it (a client may ask about any SUID; the events name the sensor they are about): one request at a time,
- * the next after its response (a response only says "received"; the data come in reports). The guard (SensorsGuard.h) is asked for
+ * the next after its response (a response only says "received"; the data come in reports). The registry SUID is the readiness probe:
+ * the other types are not asked until the hub reports a registry sensor (or the registry lookup gives up); while it reports none the
+ * registry lookup is repeated once a second, and a late registry update opens the rest. The guard (SensorsGuard.h) is asked for
  * each request and told each outcome: a refused request, a missing response (2 s) or an error event counts as a failure, so the
  * guard's backoff paces the retries and its strikes end them. A SUID or attribute event that does not come within 5 s is asked again,
  * three times at most (a lookup given up counts as none found). A service that goes and comes back (a new generation) starts everything over. */
@@ -24,6 +26,7 @@ enum {SC_ATTR_NONE = 0, SC_ATTR_TODO = 1, SC_ATTR_SENT = 2, SC_ATTR_READ = 3, SC
 #define SC_RESPONSE_MS 2000u
 #define SC_ATTR_MS 5000u
 #define SC_ATTR_TRIES 3u
+#define SC_REGISTRY_POLL_MS 1000u
 extern const char *const sc_type_name[SC_TYPES];   /* the data types: registry, accel, gyro, mag, ambient_light, proximity */
 
 typedef struct {
@@ -65,6 +68,7 @@ typedef struct {
     int has_client;
     uint64_t client_id;                  /* the hub's id for this connection (TLV 0x10 of a response) */
     int discovery_done;
+    uint64_t registry_retry_ms;          /* when the registry lookup is asked again while the hub reports no registry sensor */
     ScSensor sensor[SC_TYPES];
     uint32_t requests, responses, refused, timeouts, reports, events, errors, malformed, unexpected;
     char line[200];

@@ -18,7 +18,7 @@
 #include "../SensorsClient.h"
 #include "../SensorsHealth.h"
 #include "../SensorsPb.h"
-#include "../../Sm8750Power/QcomQrtr.h"
+#include "QcomQrtr.h"
 
 static uint32_t fbits(float f)
 {
@@ -839,6 +839,45 @@ static void health_arena(void)
     printf("PASS health and arena: Sm8750Power's report as the guard reads it, the arena's refusals\n");
 }
 
+// The real hub can answer "no registry sensor" before the sensor PD has loaded its configuration; the other types must not be asked
+// (and settled as none) before the registry readiness probe answers, and a late registry update must open them.
+static void client_registry_gate(void)
+{
+    static const ScOps ops = {NULL, hub_now, hub_send, hub_may, hub_result, hub_trace, hub_change};
+    static const unsigned found[SC_TYPES] = {1, 1, 1, 0, 1, 0};
+    hub_clock = 1000;
+    hub_sent = hub_results_ok = hub_results_bad = 0;
+    hub_allow = 1;
+    hub_refuse_port = 0;
+    hub_changed = 0;
+    sc_init(&sc, &ops);
+    sc_service(&sc, 1, 1);
+    sc_tick(&sc);
+    CHECK(hub_sent == 1);
+    HubRequest q = hub_request();
+    CHECK(!strcmp(q.data_type, "registry") && q.msg_id == SSC_MSG_SUID_REQ);
+    hub_respond(q.txn, 1);
+    hub_suid_event("registry", 0, 0);   // the sensor PD has not loaded its configuration yet
+    for (unsigned i = 0; i < 3; ++i) {hub_clock += 250; sc_tick(&sc);}
+    CHECK(hub_sent == 1 && sc.sensor[SC_ACCEL].lookup == SC_LOOKUP_TODO && !sc_settled(&sc));
+    hub_clock += 250;                    // 1 s after the answer: the registry is polled again, still alone
+    sc_tick(&sc);
+    CHECK(hub_sent == 2);
+    q = hub_request();
+    CHECK(!strcmp(q.data_type, "registry"));
+    hub_respond(q.txn, 1);
+    hub_suid_event("registry", 0, 0);
+    for (unsigned i = 0; i < 3; ++i) {hub_clock += 250; sc_tick(&sc);}
+    CHECK(hub_sent == 2);
+    hub_suid_event("registry", 1, 0x1000);   // the PD is ready: a late registry update opens the other lookups
+    CHECK(sc.sensor[SC_REGISTRY].found == 1 && !sc_settled(&sc));
+    hub_serve(found, 80);
+    CHECK(sc_settled(&sc) && hub_sent == 2 + (SC_TYPES - 1) + 4);
+    CHECK(sc.sensor[SC_ACCEL].found == 1 && sc.sensor[SC_ACCEL].attr == SC_ATTR_READ);
+    CHECK(sc.sensor[SC_REGISTRY].found == 1 && sc.sensor[SC_REGISTRY].attr == SC_ATTR_READ);
+    printf("PASS sns client registry gate: other types wait for the readiness probe, the registry is polled, a late update opens them\n");
+}
+
 int main(void)
 {
     guard();
@@ -846,6 +885,7 @@ int main(void)
     qmi_sns();
     fastrpc();
     client();
+    client_registry_gate();
     health_arena();
     printf("PASS Sm8750Sensors piano tests: %u checks\n", checks);
     return 0;

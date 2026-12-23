@@ -8,6 +8,13 @@ const char *const sc_type_name[SC_TYPES] = {"registry", "accel", "gyro", "mag", 
 
 static uint64_t now(ScClient *c) {return c->ops->now_ms(c->ops->context);}
 
+/* The registry SUID is the hub's readiness probe: the other types are only asked once it shows a sensor (or its lookup has given up). */
+static int registry_ready(const ScClient *c)
+{
+    const ScSensor *r = &c->sensor[SC_REGISTRY];
+    return r->found > 0 || r->lookup_gave_up;
+}
+
 static void trace(ScClient *c, const char *what, int type, const char *key, int64_t value)
 {
     SntText t;
@@ -29,6 +36,7 @@ static void reset(ScClient *c)
     c->pending_type = -1;
     c->has_client = 0;
     c->discovery_done = 0;
+    c->registry_retry_ms = 0;
     for (unsigned i = 0; i < SC_TYPES; ++i) {
         ScSensor *s = &c->sensor[i];
         s->lookup = SC_LOOKUP_TODO;
@@ -145,9 +153,16 @@ void sc_tick(ScClient *c)
         }
     }
     if (c->pending) return;
+    if (!registry_ready(c) && c->sensor[SC_REGISTRY].lookup == SC_LOOKUP_ANSWERED && t >= c->registry_retry_ms) {
+        c->sensor[SC_REGISTRY].lookup = SC_LOOKUP_TODO;   /* the hub answered "none" before its sensors were loaded: poll again */
+        c->sensor[SC_REGISTRY].lookup_tries = 0;
+        c->sensor[SC_REGISTRY].lookup_gave_up = 0;
+    }
     int type = -1, lookup = 0;
-    for (unsigned i = 0; i < SC_TYPES && type < 0; ++i)
+    for (unsigned i = 0; i < SC_TYPES && type < 0; ++i) {
+        if (i != SC_REGISTRY && !registry_ready(c)) continue;
         if (c->sensor[i].lookup == SC_LOOKUP_TODO) {type = (int)i; lookup = 1;}
+    }
     for (unsigned i = 0; i < SC_TYPES && type < 0; ++i)
         if (c->sensor[i].found && c->sensor[i].attr == SC_ATTR_TODO) type = (int)i;
     if (type < 0) return;
@@ -200,6 +215,7 @@ static void suid_event(ScClient *c, const SscEvent *ev)
         s->suid.low = s->suid.high = 0;
         s->attr = SC_ATTR_NONE;
     }
+    if (type == SC_REGISTRY) c->registry_retry_ms = se.count ? 0 : now(c) + SC_REGISTRY_POLL_MS;
     if (fresh) {
         trace(c, "sns: lookup answered", type, "found", se.count);
         changed(c);
