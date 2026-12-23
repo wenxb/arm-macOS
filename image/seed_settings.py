@@ -199,10 +199,12 @@ def files(settings, originals):
     access = {key: True for option, key in DISPLAY_OPTIONS.items() if settings.get(option)}
     if settings.get('accessibility_keyboard'):
         # AssistiveControlType 2 is the keyboard, as the System Settings switch writes it; the login window reads the
-        # same keys from loginwindow's accessibilitySettings.
-        keyboard = {'virtualKeyboardOnOff': True, 'AssistiveControlType': 2}
+        # same keys from loginwindow's accessibilitySettings. The desktop keyboard is ErhaiVKeyboard (Aqua), so the
+        # account's own preferences do not enable the stock Accessibility Keyboard.
+        previous = plistlib.loads(originals[LOGIN]) if LOGIN in originals else {}
+        keyboard = dict(previous.get('accessibilitySettings', {}))
+        keyboard.update(virtualKeyboardOnOff=True, AssistiveControlType=2)
         login['accessibilitySettings'] = keyboard
-        access.update(keyboard, virtualKeyboardEnabledByAccessibility=True)
     if access:
         yield updated(home + '/Library/Preferences/com.apple.universalaccess.plist', access, uid=uid, gid=20)
     if login:
