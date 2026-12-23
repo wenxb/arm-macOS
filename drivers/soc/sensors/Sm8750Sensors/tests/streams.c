@@ -940,10 +940,10 @@ static void list_serve(void)
         SpbOut o;
         spb_out(&o, p, sizeof p);
         if (q.msg_id == SSC_MSG_SUID_REQ) {
-            // which type: the request's payload names it (as SensorsClient.c asks: registry, accel, gyro, mag, ambient_light, proximity)
-            const char *type = sc_type_name[list.pending_type >= 0 ? list.pending_type : 0];
+            // which type: the request's payload names it (as SensorsClient.c asks: registry, accel, gyro, mag, wise_rgb, proximity)
+            const char *type = sc_type_query[list.pending_type >= 0 ? list.pending_type : 0];
             spb_put_string(&o, 1, type);
-            const SscSuid *s = !strcmp(type, "accel") ? &kAccel : !strcmp(type, "ambient_light") ? &kLight : NULL;
+            const SscSuid *s = !strcmp(type, "accel") ? &kAccel : !strcmp(type, "wise_rgb") ? &kLight : NULL;
             if (s) {
                 const uint32_t m = spb_open(&o, 2);
                 spb_put_fixed64(&o, 1, s->low);

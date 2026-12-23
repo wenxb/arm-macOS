@@ -647,7 +647,7 @@ static void hub_serve(const unsigned found[SC_TYPES], unsigned rounds)
         if (q.msg_id == SSC_MSG_SUID_REQ) {
             CHECK(ssc_suid_equal(&q.suid, &ssc_suid_lookup));
             int t = -1;
-            for (unsigned i = 0; i < SC_TYPES; ++i) if (!strcmp(q.data_type, sc_type_name[i])) t = (int)i;
+            for (unsigned i = 0; i < SC_TYPES; ++i) if (!strcmp(q.data_type, sc_type_query[i])) t = (int)i;
             CHECK(t >= 0);
             hub_suid_event(q.data_type, found[t], 0x1000ull * (unsigned)(t + 1));
         } else {

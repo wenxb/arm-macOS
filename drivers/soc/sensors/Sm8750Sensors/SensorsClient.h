@@ -27,7 +27,8 @@ enum {SC_ATTR_NONE = 0, SC_ATTR_TODO = 1, SC_ATTR_SENT = 2, SC_ATTR_READ = 3, SC
 #define SC_ATTR_MS 5000u
 #define SC_ATTR_TRIES 3u
 #define SC_REGISTRY_POLL_MS 1000u
-extern const char *const sc_type_name[SC_TYPES];   /* the data types: registry, accel, gyro, mag, ambient_light, proximity */
+extern const char *const sc_type_name[SC_TYPES];   /* the types as published and logged: registry, accel, gyro, mag, ambient_light, proximity */
+extern const char *const sc_type_query[SC_TYPES];  /* the SNS data_type each lookup asks for; the light one is OnePlus's custom "wise_rgb" */
 
 typedef struct {
     void *context;

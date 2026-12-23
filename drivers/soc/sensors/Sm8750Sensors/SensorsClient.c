@@ -5,6 +5,9 @@
 #include "SensorsText.h"
 
 const char *const sc_type_name[SC_TYPES] = {"registry", "accel", "gyro", "mag", "ambient_light", "proximity"};
+/* OnePlus's stock sensor_config.json turns android.sensor.light off (module_ignore); the real auto-brightness sensor is the
+ * QTI custom sensor qti.sensor.wise_rgb, whose SNS data_type the stock HAL's sensor_factory::get_suids("wise_rgb") asks for. */
+const char *const sc_type_query[SC_TYPES] = {"registry", "accel", "gyro", "mag", "wise_rgb", "proximity"};
 
 static uint64_t now(ScClient *c) {return c->ops->now_ms(c->ops->context);}
 
@@ -88,7 +91,7 @@ static int send_request(ScClient *c, int type, int lookup)
     uint8_t payload[64], message[160], qmi[200];
     uint32_t n = 0, m;
     if (lookup) {
-        n = ssc_build_suid_req(payload, sizeof payload, sc_type_name[type], 1, 1);
+        n = ssc_build_suid_req(payload, sizeof payload, sc_type_query[type], 1, 1);
         m = ssc_build_request(message, sizeof message, &ssc_suid_lookup, SSC_MSG_SUID_REQ, SSC_DELIVERY_WAKEUP, payload, n, -1);
     } else {
         m = ssc_build_request(message, sizeof message, &c->sensor[type].suid, SSC_MSG_ATTR_REQ, SSC_DELIVERY_WAKEUP, 0, 0, -1);
@@ -182,13 +185,18 @@ void sc_tick(ScClient *c)
     }
 }
 
+static int text_is(const char *a, const char *b)
+{
+    while (*a && *a == *b) {++a; ++b;}
+    return !*a && !*b;
+}
+
 static int type_of(const char *data_type)
 {
-    for (unsigned i = 0; i < SC_TYPES; ++i) {
-        const char *a = sc_type_name[i], *b = data_type;
-        while (*a && *a == *b) {++a; ++b;}
-        if (!*a && !*b) return (int)i;
-    }
+    for (unsigned i = 0; i < SC_TYPES; ++i)
+        if (text_is(sc_type_query[i], data_type)) return (int)i;
+    /* The hub may echo the legacy standard light name (or the HAL name) for the same SUID. */
+    if (text_is("ambient_light", data_type) || text_is("qti.sensor.wise_rgb", data_type)) return SC_LIGHT;
     return -1;
 }
 
