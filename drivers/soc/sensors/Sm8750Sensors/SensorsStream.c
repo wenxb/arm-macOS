@@ -459,9 +459,12 @@ static void sample(SsEngine *e, int i, const SscSensorEvent *se, uint64_t at)
         if (se->count < 1) {ch->malformed++; return;}
         ch->sample_status = se->status;
         SsLight *l = &e->light;
-        l->raw_bits = se->data[0];
+        /* A standard ALS sends {lux, raw count}; OnePlus's wise_rgb (the real ALS here) sends the 13-float
+         * {cct, lux, ir, type, asp1 r/g/b/c, asp2 r/g/b/c, ...} record, so lux is data[1]. */
+        const uint32_t bits = se->count > 2 ? se->data[1] : se->data[0];
+        l->raw_bits = bits;
         l->sample_ms = at;
-        l->sample_valid = ss_lux_valid(se->data[0]);
+        l->sample_valid = ss_lux_valid(bits);
         if (!l->sample_valid) {l->invalid++; ch->dropped++; return;}
         if (pas_event(s, at) == PAS_EV_DROP) {ch->dropped++; return;}
         l->samples++;
