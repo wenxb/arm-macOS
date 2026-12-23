@@ -1,0 +1,8 @@
+#!/bin/bash
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+  if [[ ${args[i]} == "--user" && $((i+1)) -lt ${#args[@]} && ${args[i+1]} == "$(id -u):$(id -g)" ]]; then
+    args[i+1]="0:0"
+  fi
+done
+exec /usr/bin/docker "${args[@]}"
