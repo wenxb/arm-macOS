@@ -34,7 +34,7 @@ def board_defines(board_path: Path) -> list[str]:
 def main() -> int:
     if len(sys.argv) >= 3 and sys.argv[1] == "--host":
         out_bin = Path(sys.argv[2]).resolve()
-        board = Path(sys.argv[3]).resolve() if len(sys.argv) >= 4 else (REPO / "boards/erhai/board.toml")
+        board = Path(sys.argv[3]).resolve() if len(sys.argv) >= 4 else (REPO / "devices/oneplus13/board.toml")
         extra = sys.argv[4:]
         out_bin.parent.mkdir(parents=True, exist_ok=True)
         cc = os.environ.get("CC", "cc")
@@ -45,7 +45,7 @@ def main() -> int:
     if len(sys.argv) < 2 or len(sys.argv) > 3:
         sys.exit("usage: build.py [--host OUT_BIN [BOARD_TOML] [CFLAGS...]] | OUTPUT_DIR [BOARD_TOML]")
     out = Path(sys.argv[1]).resolve()
-    board = Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else (REPO / "boards/erhai/board.toml")
+    board = Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else (REPO / "devices/oneplus13/board.toml")
     defs = board_defines(board)
     out.mkdir(parents=True, exist_ok=True)
 

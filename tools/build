@@ -64,8 +64,8 @@ def stage_file(pin, inputs, destination):
 
 def boot_board():
     """Board values of the boot images: the bootloader load window, the splash framebuffer and boot_a."""
-    stage0 = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['boot']['stage0']
-    gop = tomllib.loads((REPO / 'boards/erhai/gop.toml').read_text())['arm-io']['gop-display']['u64']
+    stage0 = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())['boot']['stage0']
+    gop = tomllib.loads((REPO / 'devices/oneplus13/gop.toml').read_text())['arm-io']['gop-display']['u64']
     return dict(kernel_load=stage0['kernel_load'], initrd_top=stage0['initrd_top'], dtb_window=stage0['dtb_window'],
                 splash_base=gop['framebuffer-base'], splash_size=gop['framebuffer-size'], boot_bytes=stage0['boot_bytes'])
 
@@ -268,7 +268,7 @@ def storage_version():
 
 def gpu_version():
     root = REPO / 'drivers/soc/gpu'
-    policy = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['gpu']
+    policy = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())['gpu']
     state = hashlib.sha256(json.dumps(policy, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('gpu'))
     state.update((REPO / 'drivers/soc/frametrace/FrameTrace.h').read_bytes())
@@ -278,7 +278,7 @@ def gpu_version():
 
 
 def usb_version():
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+    board = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())
     state = hashlib.sha256(json.dumps({'usb': board['usb'], 'wifi': board['wifi']}, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('usb'))
     # The host driver includes the upstream Sm8750Power and include headers of drivers/soc/power, Sm8750Dwc3 its UsbcWake.h
@@ -292,11 +292,11 @@ def usb_version():
 
 
 def keyboard_version():
-    cfg = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+    cfg = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())
     board = dict(cfg['keyboard'], hall_gpio=cfg['sleep']['hall_gpio'], hall_active_low=cfg['sleep']['hall_active_low'])
     state = hashlib.sha256(json.dumps(board, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('keyboard'))
-    directory = REPO / 'drivers/board/erhai/keyboard'
+    directory = REPO / 'devices/oneplus13/drivers/keyboard'
     files = [p for p in sources(directory, recursive=False) if p.suffix in ('.cpp', '.h', '.py', '.json')]
     for path in [REPO / 'pins/keyboard.lock.toml', REPO / 'drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h', *files]:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
@@ -304,15 +304,15 @@ def keyboard_version():
 
 
 def backlight_version():
-    spec = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']
+    spec = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())['display']
     state = hashlib.sha256(json.dumps(spec, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('backlight'))
     state.update(display_abi_version().encode())
-    folder = REPO / 'drivers/board/erhai/backlight'
+    folder = REPO / 'devices/oneplus13/drivers/backlight'
     files = [p for p in sources(folder) if p.suffix in ('.cpp', '.h', '.py', '.xml', '.json')]
     display_root = REPO / 'drivers/soc/display'
     files += [p for p in sources(display_root) if 'tests' not in p.relative_to(display_root).parts]
-    files += [REPO / 'userland/gop-shot/GopShot.h', REPO / 'boards/erhai/gop.toml',
+    files += [REPO / 'userland/gop-shot/GopShot.h', REPO / 'devices/oneplus13/gop.toml',
               REPO / 'drivers/soc/frametrace/FrameTrace.h']
     for path in files:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
@@ -320,10 +320,10 @@ def backlight_version():
 
 
 def touch_version():
-    panel = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']['panel']
+    panel = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())['display']['panel']
     state = hashlib.sha256(json.dumps(panel, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('touch'))
-    folder = REPO / 'drivers/board/erhai/touch'
+    folder = REPO / 'devices/oneplus13/drivers/touch'
     files = [p for p in sources(folder, recursive=False) if p.suffix in ('.cpp', '.h', '.json', '.py')]
     for path in files:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
@@ -335,17 +335,17 @@ def rotate_tools():
 
 
 def input_version():
-    spec = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['input']
+    spec = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())['input']
     state = hashlib.sha256(json.dumps(spec, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('input'))
-    for tree in (REPO / 'drivers/board/erhai/input',):
+    for tree in (REPO / 'devices/oneplus13/drivers/input',):
         for path in (p for p in sources(tree) if 'tests' not in p.relative_to(tree).parts):
             state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
 
 def power_version():
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+    board = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())
     # [power] includes [power.pump]; the pump driver also reads [usb.host] and checks [thermal] connector names;
     # the board pen charger driver reads [stylus.charger] and links ErhaiPower.
     inputs = {
@@ -356,7 +356,7 @@ def power_version():
     }
     state = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode())
     files = []
-    for root in (REPO / 'drivers/soc/power', REPO / 'drivers/board/erhai/pen-charger'):
+    for root in (REPO / 'drivers/soc/power', REPO / 'devices/oneplus13/drivers/pen-charger'):
         files += [p for p in sources(root)
                   if 'tests' not in p.relative_to(root).parts and p.suffix in ('.cpp', '.c', '.h', '.json', '.py')]
     files.append(REPO / 'drivers/common/tlmm/Sm8750TlmmIrq.h')
@@ -376,7 +376,7 @@ def wifi_tools():
 
 def thermal_version():
     state = hashlib.sha256(audio_tools()['compiler_inputs']('thermal'))
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['thermal']
+    board = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())['thermal']
     state.update(json.dumps(board, sort_keys=True).encode())
     for path in sources(REPO / 'drivers/soc/thermal'):
         if path.suffix in ('.cpp', '.h', '.json', '.py'):
@@ -393,7 +393,7 @@ def policy_version():
 
 
 def video_version():
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['video']
+    board = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())['video']
     pins = tomllib.loads((REPO / 'pins/vendor-firmware.lock.toml').read_text())['file']
     fw_pin = next(entry for entry in pins if entry['path'] == board['firmware_path'])
     state = hashlib.sha256(json.dumps([board, fw_pin], sort_keys=True).encode())
@@ -406,7 +406,7 @@ def video_version():
 
 
 def sensors_version():
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+    board = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())
     inputs = [board['sensors'], board['audio']['smmu'], board['audio']['smmu_size']]
     state = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('sensors'))
@@ -417,7 +417,7 @@ def sensors_version():
 
 
 def bluetooth_version():
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['wifi']
+    board = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())['wifi']
     state = hashlib.sha256(json.dumps(board, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('bluetooth'))
     bt_dir = REPO / 'drivers/soc/bluetooth'
@@ -433,7 +433,7 @@ def extra_version(name):
     state = hashlib.sha256(audio_tools()['compiler_inputs'](name))
     files = []
     if name == 'camera':
-        cam_cfg = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['camera']
+        cam_cfg = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())['camera']
         state.update(json.dumps(cam_cfg, sort_keys=True).encode())
         files += [REPO / 'drivers/soc/camera/Sm8750Camera.json.license']
     else:
@@ -572,14 +572,14 @@ def ensure_driver_groups(output, inputs, groups, versions, persistent=False):
     if 'wifi' in missing:
         in_container(output, inputs, image, 'wifi-kexts.py')
     if 'keyboard' in missing:
-        in_container(output, inputs, image, '/project/drivers/board/erhai/keyboard/compile.py')
+        in_container(output, inputs, image, '/project/devices/oneplus13/drivers/keyboard/compile.py')
     if 'audio' in missing:
         in_container(output, inputs, image, '/project/drivers/soc/audio/compile.py')
         in_container(output, inputs, image, '/project/drivers/soc/audio-output/compile.py')
     if 'power' in missing:
         in_container(output, inputs, image, '/project/drivers/soc/power/compile.py')
         in_container(output, inputs, image, '/project/drivers/soc/power/pump/compile.py')
-        in_container(output, inputs, image, '/project/drivers/board/erhai/pen-charger/compile.py')
+        in_container(output, inputs, image, '/project/devices/oneplus13/drivers/pen-charger/compile.py')
 
     for group in missing:
         ver = versions[group]
@@ -650,7 +650,7 @@ def collection(output, inputs, persistent):
 def kernel_version():
     root = REPO / 'kernel/patches/xnu-12377.121.6'
     meta = {k: PIN[k] for k in ('builder', 'container', 'kdk', 'sdk', 'mac17j_segments')}
-    meta['sdam_poll_offset'] = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['sleep']['sdam_poll_offset']
+    meta['sdam_poll_offset'] = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())['sleep']['sdam_poll_offset']
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     paths = [
         REPO / 'pins/kernel.lock.toml',
@@ -960,7 +960,7 @@ def _layout_names():
 
 
 def firmware_version(esp, board_config=None):
-    board_config = board_config or REPO / 'boards/erhai/board.toml'
+    board_config = board_config or REPO / 'devices/oneplus13/board.toml'
     board_cfg = tomllib.loads(board_config.read_text())
     layout = _layout_names()
     fw_board = {
@@ -974,12 +974,12 @@ def firmware_version(esp, board_config=None):
         'linux_rootfs_name': layout.get('LINUX_ROOTFS_NAME') if esp else None,
     }
     version = hashlib.sha256(json.dumps([esp, PIN['container'], fw_board], sort_keys=True).encode())
-    files = ['pins/firmware.lock.toml', 'firmware/vendor/erhai/SecParti.cfg', 'boards/erhai/erhai.dts',
+    files = ['pins/firmware.lock.toml', 'firmware/soc/sm8750/SecParti.cfg', 'devices/oneplus13/erhai.dts',
              'tools/fw-prepare-diagnostic.py', 'tools/fw-stage-profile.py', 'tools/boot-stage-darwin.py',
              'tools/fw-compile-diagnostic.sh', 'firmware/diagnostic/Checkpoint.h', 'firmware/diagnostic/Banner.c',
              'firmware/diagnostic/Banner.inf', 'boot/stage0/handoff.h', 'boot/guard/boot_guard.h',
              'tools/erhai-memory.py']
-    files += [p.relative_to(REPO).as_posix() for p in sources(REPO / 'firmware/erhai', recursive=False)
+    files += [p.relative_to(REPO).as_posix() for p in sources(REPO / 'devices/oneplus13/firmware/uefi', recursive=False)
               if p.suffix in ('.c', '.h', '.inc', '.inf', '.patch')]
     files += ['boot/darwin/' + name for name in ('Handoff.h', 'MemoryHandoff.inc', 'DarwinLoader.c', 'DarwinLoader.inf',
                                                  'DarwinBundle.c', 'DarwinBundle.h',
@@ -998,7 +998,7 @@ def firmware_version(esp, board_config=None):
     return version.hexdigest()
 
 
-def firmware(output, inputs, esp=False, board_config=REPO / 'boards/erhai/board.toml'):
+def firmware(output, inputs, esp=False, board_config=REPO / 'devices/oneplus13/board.toml'):
     src = output / 'firmware-inputs'
     src.mkdir(parents=True, exist_ok=True)
     # Both FD variants share the pinned source checkouts.
@@ -1029,7 +1029,7 @@ def build_firmware(output, inputs, src, esp, board_config):
         print(*(path for path, _ in products), sep='\n')
         return
     lock = tomllib.loads((REPO / 'pins/firmware.lock.toml').read_text())
-    secpart = REPO / 'firmware/vendor/erhai/SecParti.cfg'
+    secpart = REPO / 'firmware/soc/sm8750/SecParti.cfg'
     if digest(secpart) != lock['erhai']['secpart_sha256']:
         sys.exit(f'Bundled UEFI configuration differs from the firmware lock: {secpart}')
     uefi = inputs / 'git/uefi'
@@ -1153,7 +1153,7 @@ def boot_parts_version():
     product_cache_tools()['hash_paths'](state, REPO, [
         REPO / 'tools/boot-build-kc.py', REPO / 'tools/boot-build-diagnostics.py', REPO / 'boot/darwin/shim.c',
         REPO / 'boot/diagnostic', REPO / 'firmware/diagnostic', REPO / 'pins/firmware.lock.toml',
-        REPO / 'boards/erhai/erhai.dts', REPO / 'boot/adt/dts'])
+        REPO / 'devices/oneplus13/erhai.dts', REPO / 'boot/adt/dts'])
     return state.hexdigest()
 
 
@@ -1204,7 +1204,7 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         # The system disk lives in its store on the macos partition, read and written there.
         # stdio-log: launchd's mount phases (apfs_boot_util) print what they find and why they stop, and how they ended.
         args += ' data-persist=2 stdio-log=apfs_boot_util'
-        board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+        board = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())
         gpu = board['gpu']
         args += f' sm8750-gpu-mem={gpu["memory"]}'
         if gpu['mapped_cap_mib']:
@@ -1453,7 +1453,7 @@ def graphics_versions(builtin_pack=None, *, image=''):
     update(metal, [REPO / 'pins/metal2vulkan.lock.toml', REPO / 'tools/build-support/metal.py',
                    REPO / 'userland/metal/Cargo.lock', REPO / 'userland/metal/NativeMetal',
                    REPO / 'userland/metal/macOS-DroidVM', REPO / 'userland/metal/patches'])
-    panel_active = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']['panel']['active']
+    panel_active = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())['display']['panel']['active']
     turnip = hashlib.sha256(common + json.dumps(panel_active, sort_keys=True).encode())
     update(turnip, [REPO / 'userland/turnip/patches', REPO / 'drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoABI.h',
                     REPO / 'tools/build-support/turnip.py', REPO / 'tools/build-support/macho-weak-self-binds.py'])
@@ -1570,7 +1570,7 @@ def stage0_version():
     meta = {'container': PIN['container']['image'], 'board': boot_board()}
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     pc = product_cache_tools()
-    pc['hash_paths'](state, REPO, [REPO / 'boot/stage0', REPO / 'boards/erhai/board.toml', REPO / 'boards/erhai/gop.toml'])
+    pc['hash_paths'](state, REPO, [REPO / 'boot/stage0', REPO / 'devices/oneplus13/board.toml', REPO / 'devices/oneplus13/gop.toml'])
     return state.hexdigest()
 
 

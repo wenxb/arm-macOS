@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class SysCfg(unittest.TestCase):
     def test_chosen_is_erased(self):
-        board = tomllib.loads((ROOT / 'boards/erhai/board.toml').read_text())
+        board = tomllib.loads((ROOT / 'devices/oneplus13/board.toml').read_text())
         data = bytes.fromhex(board['adt']['chosen']['bytes']['syscfg-v2-data'])
         # 26C5035r accepts a present data source before checking its magic.
         # An erased 24-byte header then yields no factory keys on this board.

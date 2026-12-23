@@ -365,7 +365,7 @@ int em_parse_fdt(
     }
     if (!saw_end || !seen_root || !seen_ddr || !seen_resv) return 0;
 
-    // 3. Append board-fixed reservations (from boards/erhai/erhai.dts).
+    // 3. Append board-fixed reservations (from devices/oneplus13/erhai.dts).
     for (em_u32 i = 0U; i < board_reserved_count; ++i) {
         if (board_reserved[i].start >= board_reserved[i].end) return 0;
         if (ret_n >= EM_MAX_TEMP) return 0;

@@ -111,7 +111,7 @@ def original_table():
 # Where super ends on each model, as the community ports read it on their tablets: OPD2409 from its GPT
 # (github.com/cescqh-cloud/pad4pro-macos DEVICE_AUDIT.md 3.2, every other partition before userdata as on the OPD2413),
 # OPD2415 from OPD2415_EDL.zip rawprogram0.xml and its GPT, the vbmeta pairs in the order fastboot --set-active=a left
-# them (github.com/nadelacruz-00/oneplus-pad3-macos boards/erhai/board.toml and PORT-OPD2415.md).
+# them (github.com/nadelacruz-00/oneplus-pad3-macos devices/oneplus13/board.toml and PORT-OPD2415.md).
 MODEL_SUPER_LAST = {'opd2413': 3617585, 'opd2409': 3643623, 'opd2415': 3228633, 'pjz110': 4117955}
 # OnePlus 13 (PJZ110) 512 GB stock GPT sectors from the tablet; other models use the board's default preset.
 MODEL_DISK_SECTORS = {'pjz110': 124178432}
@@ -664,13 +664,13 @@ class Acceptance(unittest.TestCase):
     def setUpClass(cls):
         cls._class_tmp = tempfile.TemporaryDirectory()
         cls_dir = Path(cls._class_tmp.name)
-        base_board = (REPO / 'boards/erhai/board.toml').read_text(encoding='utf-8')
+        base_board = (REPO / 'devices/oneplus13/board.toml').read_text(encoding='utf-8')
         cls.board_toml = cls_dir / 'board.toml'
         cls.board_toml.write_text(
             base_board.replace('boot_bytes = 0x6000000', f'boot_bytes = {BOOT_BYTES:#x}'),
             encoding='utf-8',
         )
-        cls.gop_toml = REPO / 'boards/erhai/gop.toml'
+        cls.gop_toml = REPO / 'devices/oneplus13/gop.toml'
         cls.stage0_bytes = (
             b'\x1f\x20\x03\xd5' * 4 + HOOK['STAGE0_META_MAGIC'] +
             bytes(HOOK['STAGE0_META_BYTES'] - 16 + HOOK['STAGE0_STACK_BYTES'])

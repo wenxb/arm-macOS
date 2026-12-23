@@ -1,0 +1,902 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Mac17,11 identity for the mac17j collection; board hardware comes from erhai.dts.
+[payload.adt]
+chip_id = "6050"
+unique_chip_id = "required"
+packed_data_ramdisk = true
+
+[firmware]
+# uefi-sheng already carries Platforms/OnePlus/dodgePkg for the OnePlus 13; the boot manager and Darwin loader are
+# staged into that package. The stock OnePlus 13 uefi_a/uefi_b layout is 0xA7000000 + 0x2A8000, as for erhai.
+platform = "dodge"
+
+[adt.root.string]
+model = "Mac17,11"
+target-type = "K114c"
+target-sub-type = "K114cAP"
+compatible = "K114cAP"
+
+[adt.chosen.string]
+osenvironment = "main"
+crypto-hash-method = "sha2-384"
+# The Preboot volume of the system disk, which the kernel mounts before launchd starts (image/build_volumes.py).
+owner-preboot-uuid = "0BAB6062-B9B4-4F63-BA6D-B774C1509568"
+# The volume group of the System and Data volumes, as iBoot gives it: kern.bootuuid, which launchd's dyld (libignition) reads
+# to find the group's boot directory in Preboot. Also image/build_volumes.py UUID['Data'] and the kernel's
+# XNU_OWNER_DATA_VOLUME_UUID (droidvm/0008); tests/build/test_build_cache.py keeps the three equal.
+boot-uuid = "8748FE31-7E7F-4BFA-A7E2-7A4F5E14D0F6"
+
+[adt.chosen.u32]
+board-id = 4
+security-domain = 1
+kernel-ctrr-to-be-enabled = 0
+display-scale = 2
+
+[adt.chosen.bytes]
+boot-manifest-hash = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+syscfg-v2-data = "ffffffffffffffffffffffffffffffffffffffffffffffff"
+mac-address-wifi0 = "025049414e01"
+
+# Development boot policy for the native macOS system image (see SECURITY.md). lp-sip0 = 2 leaves
+# SIP's filesystem protection off. lp-sip1 = 1 leaves the root volume unauthenticated: no Apple-signed
+# boot manifest can seal it.
+[adt.chosen.asmb.u64]
+lp-sip0 = 2
+
+[adt.chosen.asmb.u32]
+lp-sip1 = 1
+
+[adt.defaults.u32]
+sleep-disabled = 1
+vmm-present = 0
+# No effaceable storage or SEP: apfs.kext then wraps container keybags with its built-in dummy key on an unencrypted
+# volume instead of failing APFSVolumeSetUnlockRecord (ENXIO) on the hardware path.
+no-effaceable-storage = 1
+
+[adt.product.u32]
+# MobileGestalt UniqueDeviceID v2 derives "%08X-%016llX" from /chosen/{chip-id,unique-chip-id}; without it,
+# legacy v0 requires /chosen/mac-address-bluetooth0 (absent under --no-bt-address) and returns NULL.
+udid-version = 2
+
+[adt.product.string]
+product-name = "OnePlus 13"
+product-soc-name = "Snapdragon 8 Elite"
+fdr-product-type = "Mac17,11"
+# MobileGestalt_copy_productTypeDescForAnalytics_obj (apsd client-cert provisioning) and OSAnalytics modelCode read /product/sub-product-type.
+sub-product-type = "Mac17,11"
+
+[usb.repeater]
+# Linux sm8750-erhai.dts: amplitude, disconnect threshold, squelch, pre-emphasis.
+# RES_FSDIF (0x52) has no board override and retains its inherited value.
+tuning = [[0x51, 0x0b], [0x53, 0x07], [0x54, 0x04], [0x57, 0x03]]
+
+[usb.host]
+# SBU switch on i2c3, supplied by L15B. Orientation comes from PMIC GLINK.
+sbu_mux = "qcom,wcd9395-usbss"
+sbu_i2c_bus = 3
+sbu_i2c_address = 0x0e
+# PMIC SDAM2 ([boot.stage0] sdam_ppid): the host hand-off's 4-byte trace across a reset (Sm8750UsbHost HostTrace.h).
+# 0x72..0x75: inside Linux's nvmem window 0x40..0x7f, after the boot-stage marker and before the stock alarm_log at 0x76.
+trace_sdam_offset = 0x72
+# pmk8550 SDAM5 and SDAM6 (0x7400, 0x7500): the PMIC's PON log FIFO, read only (OnePlus sun-pmic-overlay.dtsi and
+# drivers/soc/qcom/pmic-pon-log.c; Gen3 PON has no reason registers, qpnp-power-on.c).
+pon_log_ppids = [0x074, 0x075]
+
+[display.panel]
+model = "BOE AA569"
+# OnePlus 13 stock QDCM (qdcm_AA569.json) has StandardP3/DefaultP3; nominal CSS Color 4 P3 primaries, D65 white.
+chromaticity = { red = [0.680, 0.320], green = [0.265, 0.690], blue = [0.150, 0.060], white = [0.3127, 0.3290] }
+# Live OnePlus 13 DTB: qcom,mdss-pan-physical-width/height-dimension 0x47/0x9e mm.
+size_mm = [71, 158]
+# Live DTB timing@wqhd_sdc_120: 1440x3168 active, one DSI link (dsi-ctrl-num 0, phy 0), command mode.
+active = [1440, 3168]
+links = 1
+mode = "command"
+# Live DTB: DSC 1.2, 10 bits per component, 8 compressed bits per pixel, 720x22 slices, two slices per packet, block prediction.
+dsc = { version = [1, 2], bpc = 10, bpp = 8, slice = [720, 22], slices_per_link = 2, block_prediction = true }
+# AA569 timing@wqhd_sdc_120 qcom,mdss-dsi-on-command, excluding its embedded sleep-out (0x11, 120 ms) and display-on (0x29),
+# which the caller emits. Entries are the vendor DCS write payloads in order: 0x39 long writes and 0x15 short writes.
+on_commands = [
+  [0xff, 0x5a, 0xa5, 0x07], [0x8a, 0x01], [0xff, 0x5a, 0xa5, 0x31], [0xd0, 0x80], [0xff, 0x5a, 0xa5, 0x08],
+  [0xbe, 0x01], [0xff, 0x5a, 0xa5, 0x08], [0xd2, 0x05], [0xd3, 0x0f], [0xd4, 0x40], [0xf5, 0x55], [0xf6, 0x18],
+  [0xff, 0x5a, 0xa5, 0x21], [0xa4, 0x18], [0xff, 0x5a, 0xa5, 0x1f],
+  [0x8f, 0x03, 0x08, 0x50, 0x0e, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x0e, 0x00, 0x00, 0x08, 0x02, 0x00, 0x00],
+  [0xff, 0x5a, 0xa5, 0x05], [0x9e, 0x77], [0xff, 0x5a, 0xa5, 0x14], [0x80, 0x00], [0xff, 0x5a, 0xa5, 0x17],
+  [0xa0, 0x00], [0xff, 0x5a, 0xa5, 0x13], [0xf9, 0x5c], [0xff, 0x5a, 0xa5, 0x05], [0x85, 0x00],
+  [0xff, 0x5a, 0xa5, 0x1c],
+  [0xe2, 0x0a, 0x0a, 0x0a, 0x1a, 0x1a, 0x1a, 0x1a, 0x1a, 0x0a, 0x0a, 0x0a, 0x04, 0x27, 0x12, 0x23, 0x09, 0x46, 0x45],
+  [0xff, 0x5a, 0xa5, 0x01], [0xfb, 0x08], [0xff, 0x5a, 0xa5, 0x09], [0x8e, 0x10, 0x82, 0x00, 0x00, 0x00, 0x00],
+  [0xff, 0x5a, 0xa5, 0x02], [0x88, 0xc0, 0x00], [0xff, 0x5a, 0xa5, 0x14], [0x82, 0x01], [0xff, 0x5a, 0xa5, 0x07],
+  [0x91, 0x03], [0x8a, 0x01], [0x8b, 0xa0, 0x21],
+  [0x81, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x00, 0x00, 0xab, 0x21, 0x00, 0x0c, 0x60, 0x05, 0xa0, 0x00, 0x16, 0x02, 0xd0, 0x02, 0xd0, 0x01, 0x55, 0x01, 0xe2, 0x00, 0x0a, 0x01, 0x4d, 0x00, 0x3c, 0x00, 0x0d, 0x04, 0xf4, 0x13, 0xa3, 0x08, 0x00, 0x0c, 0x00, 0x07, 0x10, 0x20, 0x00, 0x06, 0x0f, 0x0f, 0x33, 0x0e, 0x1c, 0x2a, 0x38, 0x46, 0x54, 0x62, 0x69, 0x70, 0x77, 0x79, 0x7b, 0x7d, 0x7e, 0x00, 0x82, 0x11, 0x40, 0x19, 0xc0, 0x22, 0x3e, 0x32, 0x7c, 0x3a, 0xba, 0x3a, 0xf8, 0x3b, 0x38, 0x3b, 0x38, 0x3b, 0x76, 0x4b, 0x76, 0x4b, 0x74, 0x4b, 0x74, 0x5b, 0xb4, 0x73, 0xf4, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
+  [0xff, 0x5a, 0xa5, 0x00], [0x5e, 0x01], [0x60, 0x00], [0x61, 0x0d], [0xff, 0x5a, 0xa5, 0x00], [0x6d, 0x01],
+  [0xff, 0x5a, 0xa5, 0x00], [0x35, 0x00], [0x53, 0x20], [0xff, 0x5a, 0xa5, 0x00], [0x60, 0x00],
+  [0xff, 0x5a, 0xa5, 0x2d], [0x83, 0x00, 0x00], [0xf2, 0x00], [0xff, 0x5a, 0xa5, 0x02], [0xb0, 0x01, 0x80, 0x00],
+  [0xff, 0x5a, 0xa5, 0x00], [0xff, 0x5a, 0xa5, 0x02], [0x84, 0x01, 0x05], [0xff, 0x5a, 0xa5, 0x1e],
+  [0x98, 0x99, 0xaa, 0x99], [0x99, 0x88, 0x00, 0x00, 0x88, 0x00, 0x00, 0x88, 0x00, 0x00, 0x08, 0x00], [0xa3, 0x00],
+  [0xff, 0x5a, 0xa5, 0x1e], [0x81, 0x00], [0xff, 0x5a, 0xa5, 0x00], [0xff, 0x5a, 0xa5, 0x22],
+  [0xd8, 0x01, 0x0c, 0x11, 0x10, 0x32, 0x19, 0x19], [0xdc, 0x84, 0x94, 0xbb, 0x00, 0x20, 0xc4, 0xa1, 0xcc, 0x10],
+  [0xdd, 0x01], [0xde, 0xf1], [0xdf, 0x80], [0xe0, 0x02, 0x00, 0x5f, 0x21, 0x00, 0x28], [0xff, 0x5a, 0xa5, 0x00],
+  [0xff, 0x5a, 0xa5, 0x2d], [0xed, 0x05, 0x00], [0x97, 0x02], [0x98, 0x03], [0x99, 0x0b], [0x9a, 0x17],
+  [0xa0, 0x00, 0x02], [0xa1, 0x02, 0x00], [0xa4, 0x02], [0xa5, 0x02], [0xa6, 0x08], [0xa7, 0x11], [0xad, 0x00, 0x02],
+  [0xae, 0x02, 0x00], [0xff, 0x5a, 0xa5, 0x00], [0xff, 0x5a, 0xa5, 0x08], [0x98, 0x66],
+]
+
+post_on_commands = [
+  [0xff, 0x5a, 0xa5, 0x4f], [0x80, 0x01], [0xff, 0x5a, 0xa5, 0x53], [0xf0, 0x01], [0xff, 0x5a, 0xa5, 0x63],
+  [0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+  [0xf9, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+  [0xfa, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+  [0xff, 0x5a, 0xa5, 0x53], [0xf0, 0x00], [0xff, 0x5a, 0xa5, 0x00], [0xff, 0x5a, 0xa5, 0x49], [0xd9, 0x03],
+  [0xda, 0x1e], [0xdb, 0xfc], [0xdf, 0x06], [0xff, 0x5a, 0xa5, 0x00], [0xff, 0x5a, 0xa5, 0x5a],
+  [0x81, 0x07, 0x1a, 0x04], [0x8a, 0xf6, 0x17, 0x12], [0x8f, 0x12, 0x3a, 0x33], [0xa4, 0x06, 0x08, 0x00],
+  [0xa5, 0x09, 0x1a, 0x08], [0xb3, 0x30, 0x38, 0x31], [0xc8, 0x06, 0x08, 0x06], [0xc9, 0x08, 0x0d, 0x06],
+  [0xca, 0x03, 0x06, 0x03], [0xd7, 0x2f, 0x34, 0x2d], [0xff, 0x5a, 0xa5, 0x5b], [0x80, 0x01, 0x02, 0x03],
+  [0x81, 0x05, 0x09, 0x03], [0x83, 0x02, 0x0c, 0x05], [0x93, 0x00, 0x01, 0x07], [0x94, 0x05, 0x06, 0x05],
+  [0xa4, 0x01, 0x02, 0x03], [0xa5, 0x09, 0x0c, 0x04], [0xa7, 0xfd, 0x0f, 0x04], [0xb7, 0x02, 0x07, 0x07],
+  [0xb8, 0x05, 0x07, 0x06], [0xc8, 0x01, 0x02, 0x03], [0xc9, 0x05, 0x07, 0x02], [0xca, 0x00, 0x00, 0x00],
+  [0xcb, 0x02, 0x09, 0xff], [0xdb, 0x00, 0x04, 0x06], [0xdc, 0x00, 0x06, 0x04], [0xff, 0x5a, 0xa5, 0x5c],
+  [0x80, 0x01, 0x02, 0x02], [0x81, 0x00, 0x03, 0x02], [0x83, 0x01, 0x08, 0x05], [0x93, 0xff, 0x01, 0x02],
+  [0x94, 0xff, 0x06, 0x04], [0xa4, 0x01, 0x02, 0x02], [0xa5, 0x01, 0x03, 0x02], [0xb7, 0xff, 0x01, 0x06],
+  [0xb8, 0xff, 0x06, 0x03], [0xff, 0x5a, 0xa5, 0x00],
+]
+
+[[display.panel.modes]]
+hz = 120
+# Live DTB timing@wqhd_sdc_120: single link, full-panel porches.
+horizontal = [64, 8, 50]
+vertical = [16, 4, 12]
+
+# OnePlus 13 panel power from the live DTB (oplus,panel-power-on/off-sequence): pre-delay 1 ms, vddio is
+# PM Humu L12B (RPMh "ldob12"), enable is PM8550VE_F GPIO7 (SPMI SID 5, page 0x8e, PPID 0x58e), vci is L13B
+# ("ldob13"), and reset is TLMM gpio98 (active low, shared with touch). On: vddio 3 ms, gpio7 3 ms, vci 10 ms;
+# off: vci 3 ms, gpio7 3 ms, vddio 1 ms.
+[display.panel.power]
+vddio = "ldob12"
+vci = "ldob13"
+gpio1_ppid = 0x58e
+reset_gpio = 98
+pre_on_ms = 1
+pre_off_ms = 1
+on_ms = [3, 3, 10]
+reset_ms = [10, 5, 30]
+off_ms = [3, 3, 1]
+sleep_out_ms = 120
+display_on_ms = 0
+display_off_ms = 20
+sleep_in_ms = 120
+
+[display.hidpi]
+# Built-in Retina scaled modes (percent of the 1440x3168 panel, rounded to integer logical points
+# at 2x backing): native icon recommendations 250% -> 225% -> 200% (default) -> 175%, plus 150% in
+# the mode list. Vendor 0x610 and product 0x8750 match the DisplayVendorID-610 override directory.
+vendor_id = 0x610
+product_id = 0x8750
+scales_percent = [150, 200, 250]
+
+# Linux sm8750-erhai.dts pinctrl@f100000: gpio-reserved-ranges = <36 4>, <74 1>;
+# GPIO48..51 are HLOS Touch SPI4 (MISO, MOSI, CLK, CS), not TrustZone-reserved.
+[tlmm]
+reserved_ranges = [[36, 4], [74, 1]]
+
+# Linux sm8750-erhai.dts at 658c139dd9f3f51acd019545febb65f7a7956be2.
+[wifi]
+wlan_en = 16
+# Stock cnss-peach qcom,sw-ctrl-gpio; observed only.
+sw_ctrl = 18
+perst = 102
+clkreq = 103
+wake = 104
+bt_en = [5, 3]
+
+[[wifi.rails]]
+supply = "vddio"
+regulator = "vreg_l3f_1p8"
+resource = "ldof3"
+initial_mode = "hpm"
+min_mv = 1800
+max_mv = 1800
+
+[[wifi.rails]]
+supply = "vddio1p2"
+regulator = "vreg_l2f_1p2"
+resource = "ldof2"
+initial_mode = "hpm"
+min_mv = 1200
+max_mv = 1200
+
+[[wifi.rails]]
+supply = "vddaon"
+regulator = "vreg_s4d_0p85"
+resource = "smpd4"
+initial_mode = "hpm"
+min_mv = 876
+max_mv = 1036
+
+[[wifi.rails]]
+supply = "vdddig"
+regulator = "vreg_s5f_0p85"
+resource = "smpf5"
+initial_mode = "hpm"
+min_mv = 876
+max_mv = 1000
+
+[[wifi.rails]]
+supply = "vddrfa1p2"
+regulator = "vreg_s7i_1p2"
+resource = "smpi7"
+initial_mode = "hpm"
+min_mv = 1312
+max_mv = 1340
+
+[[wifi.rails]]
+supply = "vddrfa1p8"
+regulator = "vreg_s3g_1p8"
+resource = "smpg3"
+initial_mode = "lpm"
+min_mv = 1864
+max_mv = 2000
+
+[[wifi.rails]]
+supply = "vdda-phy"
+regulator = "vreg_l1f_0p88"
+resource = "ldof1"
+initial_mode = "hpm"
+min_mv = 880
+max_mv = 920
+
+[[wifi.rails]]
+supply = "vdda-pll"
+regulator = "vreg_l3g_1p2"
+resource = "ldog3"
+initial_mode = "hpm"
+min_mv = 1200
+max_mv = 1256
+
+# Official C.34 modem and ODM firmware; acquisition is pinned separately.
+
+[[wifi.firmware]]
+name = "amss20.bin"
+size = 6840384
+sha256 = "f89a5348a4076d4db062eb335ac97b5fb028397bd3d21c96a837fb138503d84e"
+sbl_sha256 = "a195d51da0d80cc3727c0c22d84ba5286eff6e0c4f6540ed331fe733ea1bdb22"
+
+[[wifi.firmware]]
+name = "phy_ucode20.elf"
+size = 290816
+sha256 = "fbe4ea920c38454b12d612f7c16e68a572a714aeca60d65c994abe1b516b24ba"
+
+[[wifi.firmware]]
+name = "aux_ucode20.elf"
+size = 61440
+sha256 = "5360d1b26c3b2458f3df30a0c690a17bc0f4b6952f36b805810061ff9be7995b"
+
+[[wifi.firmware]]
+name = "bdwlan.elf"
+size = 125264
+sha256 = "5cbfe14329b1db894cb621fb3d65b161014f5d51594b44690b9466fe406ef953"
+
+[[wifi.firmware]]
+name = "regdb.bin"
+size = 24278
+sha256 = "3e6136068496e6ea03bb1fec4cf84c418fd72687104aeda2f5930d5407e815be"
+
+[[wifi.firmware]]
+name = "qdss_trace_config_v2.cfg"
+size = 6241
+sha256 = "17a855ff76656f3f8ea2571e2523a52a20d0ce036f42bd5728dcae49425ad889"
+
+# Linux sm8750-erhai.dts and the ABL reserved-memory and audio endpoints.
+[adsp]
+image_base = 0x9ee00000
+image_size = 0x05080000
+dtb_base = 0x9ed80000
+dtb_size = 0x80000
+smem = 0x81d00000
+smem_size = 0x200000
+mutex = 0x01f43000
+ipcc = 0x00406000
+aoss = 0x0c300000
+rsc_drv = 0x16520000
+rsc_tcs_offset = 0xd00
+cmd_db = 0x81c60000
+cmd_db_size = 0x20000
+# The SoCCP's carveout (sm8750.dtsi soccp_mem); its D-state register is the kernel's (sm8750_soccp_dstate).
+soccp_base = 0x9ec00000
+soccp_size = 0x180000
+
+[audio]
+tlmm = 0x0f100000
+smmu = 0x15000000
+smmu_size = 0x100000
+pcm_stream_groups = [[0x1001, 0x80], [0x1041, 0x20]]
+i2c_pins = [[72, 73]]
+# OnePlus 13: two AW882xx smart amps at 0x34 and 0x35 (sound channels 0/1) on i2c@990000.
+amp_channels = [[0, 1]]
+amp_reset_pins = [2, 164]
+tdm_pins = [121, 122, 123, 124]
+tdm_slots = 8
+slot_width = 32
+sample_rate = 48000
+# AudioReach MFC Q14 mixing table from the board speaker topology.
+speaker_mix = [
+    0x00000001, 0x00040008, 0x00020001, 0x00030006,
+    0x00050004, 0x00090008, 0x00020001, 0x00050004,
+    0x00004000, 0x00000000, 0x00000000, 0x40000000,
+    0x00000000, 0x00004000, 0x40000000, 0x00000000,
+    0x00000000, 0x00000000, 0x20000000, 0x20000000,
+    0x00002000, 0x00002000, 0x00000000, 0x00000000,
+]
+
+[power]
+battery_layout = "oplus"
+# Fixed PDO the stock charger protocol table raises to (oplus-chg-erhai-common.dtsi, PD 9 V).
+fixed_pd_mv = 9000
+## PM8550 HAL usb_icl[] maximum, qcom_battmgr.c at Linux 658c139d.
+fixed_pd_max_input_ua = 3000000
+# Input limit at 5 V for a charger known to speak SUPERVOOC (stock input-power-mw, 10 W).
+pump_source_5v_input_ua = 2000000
+# 5 V OTG boost current limit on the USB-C connector (OTG_BOOST_CURRENT_MA in qcom_battmgr.c at erhai-v0.12.2); 0 disables OTG source mode.
+otg_boost_ma = 1250
+glink_channel = "PMIC_RTR_ADSP_APPS"
+ucsi_connector = 1
+
+[power.wireless]
+# OnePlus 13 (dodge): NuVolta NU1669 Qi wireless receiver on i2c@98c000 (qupv3_hub_i2c3,
+# GPIO70 SDA / GPIO71 SCL, addr 0x36), rx_con TLMM GPIO172, rx_event TLMM GPIO108,
+# rx_en PMIH0108 GPIO2 (SID 7 PPID 0x789, active-low), insert_dis PMIH0108 GPIO5 (PPID 0x78c).
+enabled = true
+tlmm = 0x0f100000
+i2c_address = 0x36
+i2c_pins = [70, 71]
+rx_con_gpio = 172
+rx_event_gpio = 108
+rx_en_ppid = 0x789
+insert_dis_ppid = 0x78c
+bpp_icl_ua = 750000
+epp_icl_ua = 1200000
+epp_plus_icl_ua = 1500000
+
+[power.pump]
+# Linux sm8750-erhai.dts: SC8547A charge pumps at 0x6f, the primary on i2c_hub_8 (gpio206/207,
+# i2chub0_se8) and the secondary on i2c_hub_2 (gpio68/69, i2chub0_se2); the primary's interrupt
+# is gpio163, falling edge (pps_cp_irq_default: function gpio, bias-pull-up).
+# OnePlus 13 does not carry SC8547A charge pumps on gpio206/207/68/69/163; keep only WCD939x USBSS on gpio44/45.
+pumps_enabled = false
+tlmm = 0x0f100000
+address = 0x6f
+primary_pins = [206, 207]
+secondary_pins = [68, 69]
+irq_gpio = 163
+# The D+/D- switch (WCD939x USB subsystem) on i2c3 (gpio44/45, qup1_se3); its address is
+# [usb.host] sbu_i2c_address.
+usbss_pins = [44, 45]
+# Both pump nodes: southchip,battery-overvoltage-microvolt and southchip,input-overcurrent-microamp.
+battery_overvoltage_uv = 4850000
+input_overcurrent_ua = 4500000
+# The primary pump's io-channel-names, in that order (battery, then USB): [thermal] connector names.
+connectors = ["battery-connector", "usb-connector"]
+
+[stylus.charger]
+# Linux sm8750-erhai.dts &i2c_hub_3 / pen-charger@41 (CPS8601), sm8750.dtsi hub_i2c3_data_clk,
+# and stock OPD2413 DTBO fragment@76/77 (project 24926): 100 kHz I2C at 0x41 on gpio70/71,
+# falling-edge IRQ on gpio172 (bias-pull-up), and four active-high TLMM control lines.
+# OnePlus 13 has no inductive stylus charger; never claim gpio56/70/71/105/106/107/172.
+enabled = false
+tlmm = 0x0f100000
+address = 0x41
+i2c_pins = [70, 71]
+irq_gpio = 172
+sleep_gpio = 106
+scan_gpio = 56
+sw_en_gpio = 105
+off_state_gpio = 107
+# Protection thresholds (sm8750-erhai.dts pen-charger@41: oplus,{ocp,ovp,lvp,fod}-threshold).
+ocp_threshold = 500
+ovp_threshold = 12000
+lvp_threshold = 4000
+fod_threshold = 400
+# ADSP PMIC GLINK hboost rail (stock DTBO fragment@76 qcom,hboost_{default,attach}_volt_mv
+# and linux-sm8750 drivers/power/supply/cps8601.c CPS8601_HBOOST_{DEFAULT,ATTACH}_CODE).
+hboost_default_mv = 7000
+hboost_attach_mv = 10000
+
+[thermal]
+# OnePlus 13 live DTS pmk8550_vadc channel@747 (usb_con_therm_adc) and channel@744 (batt_con_therm_adc)
+# on PMIH0108 (SID 7), qcom,adc5-gen4, ratiometric (100 kOhm pull-up), hw-settle-time 200 us, decimation 340.
+connectors = [
+    { name = "usb-connector", label = "usb_con_therm_adc", reg = 0x747, gen = 4, settle_us = 200, decimation = 340 },
+    { name = "battery-connector", label = "batt_con_therm_adc", reg = 0x744, gen = 4, settle_us = 200, decimation = 340 },
+]
+
+[display.backlight]
+# OnePlus 13 AA569: DCS 0x51, 12-bit big-endian wire DBV (0 off .. 0xffe HBM).
+# Stock panel data: /odm/etc/p_3_a0019_backlight_data.xml maps 2 nits -> 40,
+# 100 nits -> 1314, max normal brightness -> 3515; DTS normal max is 0xdbb.
+# min_level is the minimum lit DBV (2 nits, matching Backlight.cpp's 2.19-nit floor):
+# publishing BrightnessMilliNits.min = 0 makes CoreBrightness's log slider collapse 0..40% to <0.5 nits.
+kind = "dcs"
+min_level = 40
+max_level = 3515
+default_level = 3515
+max_nits = 1000
+nit_2_level = 40
+nit_100_level = 1314
+
+[desktop]
+# Keyboard types written to /Library/Preferences/com.apple.keyboardtype.plist, keyed
+# "<ProductID>-<VendorID>-0" (40 = ANSI), so Keyboard Setup Assistant does not stop the first
+# login: the cover keyboard (OnePlus 8921:14441) and the development gadget's USB keyboard
+# (UniXNU 6900:20565, development builds only).
+keyboard_types = { "14441-8921-0" = 40, "20565-6900-0" = 40 }
+
+[keyboard]
+# Absolute axis limits and resolution from oneplus-pogo-keyboard.c, linux-sm8750 658c139dd9f3.
+# OnePlus 13 has no pogo cover keyboard; disabling avoids clobbering gpio2 (AW88461 reset), gpio96 (camera MCLK6), and gpio97 (Alert Slider).
+enabled = false
+touchpad_x_max = 2764
+touchpad_y_max = 1630
+touchpad_counts_per_mm = 23
+uart = 0x00880000
+wrapper = 0x008c0000
+gcc = 0x00100000
+tlmm = 0x0f100000
+uart_spi = 373
+tx_pin = 2
+rx_pin = 3
+direction_pin = 83
+supply_pin = 85
+detect_pin = 96
+baud = 921600
+vote_register = 0x52010
+engine_cbcr = 0x1e004
+engine_vote_bit = 4
+engine_rcg = 0x1e014
+# QUPv3_2 wrapper, exact stream in the apps SMMU.
+smmu = 0x15000000
+smmu_size = 0x100000
+wrapper_sid = 0x423
+
+[keyboard.layout]
+# Mac key positions for the cover, applied in the driver so that the login window and every
+# installed system get them; a user's own modifier keys setting applies on top. Usages are HID
+# Keyboard page codes. The cover reports its modifiers in Windows order: Alt next to the space
+# bar, GUI (Command on a Mac) further out, and Control right of the right Alt. A Mac keyboard has
+# Command next to the space bar on both sides and Option outside it.
+modifiers = { 0xe2 = 0xe3, 0xe3 = 0xe2, 0xe6 = 0xe7, 0xe7 = 0xe6, 0xe4 = 0xe6 }
+# The cover has no dedicated Fn key; the bottom-row magnifier key sends HID Keyboard 0x72 (F23,
+# POGO_KB_HID_FN in oneplus-pogo-keyboard.c, linux-sm8750 658c139dd9f3).
+fn_key = 0x72
+# Keyboard usages while fn_key is held. The top row keys that send keyboard usages become their
+# F key by position (microphone F3, touchpad F4, screenshot F5, lock F6; oneplus-pogo-keyboard.c,
+# linux-sm8750 658c139dd9f3). Delete and arrows become forward delete, Home, End, Page Up and
+# Page Down as with fn on a Mac.
+fn_keys = { 0x68 = 0x3c, 0x6b = 0x3d, 0x6c = 0x3d, 0x46 = 0x3e, 0x73 = 0x3f, 0x2a = 0x4c, 0x50 = 0x4a, 0x4f = 0x4d, 0x52 = 0x4b, 0x51 = 0x4e }
+# Consumer usages of the top row while fn_key is held, and the F key each becomes by position.
+fn_consumer = { 0x70 = 0x3a, 0x6f = 0x3b, 0x391 = 0x3c, 0x392 = 0x3d, 0x38e = 0x3f, 0xb6 = 0x40, 0xcd = 0x41, 0xb5 = 0x42, 0xe2 = 0x43, 0xea = 0x44, 0xe9 = 0x45 }
+# Consumer usages that always map to a Keyboard page key (physical Escape sends consumer Back 0x224).
+consumer_keys = { 0x224 = 0x29 }
+# Vendor-private top-row consumer usages mapped to standard macOS HID Consumer usages without Fn:
+# 0x38e -> 0x19e (AL Terminal Lock), 0x390 -> 0x29d (AC Next Keyboard Layout Select / Globe),
+# 0x393 -> 0x221 (AC Search), 0x394 -> 0x29f (AC Desktop Show All Windows / Mission Control).
+consumer_map = { 0x38e = 0x19e, 0x390 = 0x29d, 0x393 = 0x221, 0x394 = 0x29f }
+
+[audio.capture]
+channels = 2
+# SM8750 TX and RX SoundWire control links of the WCD9390 aggregate.
+tx_master = 0x07630000
+rx_master = 0x06ad0000
+tx_macro = 0x06ae0000
+rx_macro = 0x06ac0000
+va_macro = 0x07660000
+lpi = 0x07760000
+tx_clock_pin = 0
+tx_data_pins = [1, 2, 14]
+rx_clock_pin = 3
+rx_data_pins = [4, 5]
+reset_pin = 101
+tx_uid = 3
+rx_uid = 4
+manufacturer = 0x0217
+part = 0x010e
+tx_dout_ports = 1
+tx_port_mapping = [2, 2, 3, 4]
+tx_sample_interval = [0, 1, 1, 3, 3]
+tx_offset1 = [0, 0, 0, 1, 1]
+tx_offset2 = [0, 0, 0, 0, 0]
+tx_lane = [255, 1, 2, 0, 0]
+micbias_mv = 2700
+adc_gain = 13
+decimator_gain_db = 28
+# Fixed analog paths: AMIC, ADC, micbias, TX decimator (zero-based).
+paths = [[1, 1, 1, 0], [5, 4, 3, 1]]
+# Linux leaves the BOB buck-boost output at the existing system set point.
+supply_names = ["bobb1", "ldob15", "ldoi2"]
+supply_mv = [0, 1800, 1200]
+ldo_ppids = [0x14e, 0x1cf, 0x841, 0x8c2]
+
+[input]
+# Linux sm8750-erhai.dts: PON KPDPWR (power) + RESIN (volume up), PM8550 GPIO6 (volume down).
+pon_ppid = 0x013
+pon_power_bit = 0x80
+pon_vol_up_bit = 0x40
+pon_vol_down_bit = 0x00
+gpio_ppid = 0x18d
+gpio_vol_down_bit = 0x01
+gpio_vol_up_bit = 0x00
+
+[rtc]
+# Linux sm8750-erhai.dts: pmk8550_sdam_2 rtc-offset@bc.
+sdam_offset = 0xbc
+
+[reset]
+# How the last macOS session ended (erhai-reset-cause-sdam, osfmk/arm64/erhai_reset_cause.h): the high half of the sleep
+# forensics' wake-reason byte, [sleep] sdam_poll_offset + 6 (tools/build passes it), whose low half is the wake reason (0..9).
+# SDAM2 keeps the forensics across every reset. A byte of its own would first need a write, a restart and a read back: 0x7d,
+# zero in every reading, read 00 after a restart that followed a write of 0xa5. On the device (2026-12-10) the boot after a
+# plain restart read 0x10, after a deliberate panic 0x70, after a panic during a restart 0xf0, and Ubuntu read the byte as
+# 0xf6 after the last of those.
+cause_record = true
+# The panic string and the console before it, kept across the reset (erhai-panic-record, osfmk/arm64/erhai_panic_record.h): 0x1f800
+# bytes from this offset of pins/firmware.lock.toml's ramoops_base, Linux's ramoops dmesg zone 1 (record-size 0x20000) past
+# the 12-byte header Linux rewrites. Linux writes zone 1's data only on a second oops in one boot; the boot chain's own writes
+# stay in the console zone.
+panic_record_offset = 0x20100
+
+[sleep]
+# Linux sm8750-erhai.dts: switch-lid gpio97, pogo_kb_detect gpio96.
+hall_gpio = 97
+# GPIO_ACTIVE_LOW in the Linux board description: raw 1 is open.
+hall_active_low = true
+# OnePlus 13 has no magnetic lid (gpio97 is the Alert Slider Hall sensor); keep lid sleep disabled.
+lid_enabled = false
+kbd_gpio = 96
+# pmk8550_sdam_2 nvmem 0x40..0x7f (pmk8550.dtsi): 0x48 reboot_reason, 0x50..0x51 one-shot request ([boot.stage0]), 0x68..0x6f s2idle elapsed_s+poll_count (0x6e's high half the reset cause, [reset]), 0x72..0x75 USB host trace ([usb.host]).
+sdam_poll_offset = 0x68
+# OnePlus 13: vendor's WFI path (suspend state 1) is the verified one. State 3 fails at the
+# first entry (no wake), so keep the working WFI state as the default while ss3 is debugged.
+state = 1
+# The boot guard's CPU-quiet check treats a CPU parked in WFI as hung; disable only that
+# check for the WFI state. The full boot guard and reset policy stay enabled.
+guard_cpus = 0
+
+[video]
+carveout_base = 0x9c300000
+carveout_size = 0x800000
+firmware_name = "qcom/sm8750/erhai/vpu35_4v.mbn"
+# Size and SHA-256 live in pins/vendor-firmware.lock.toml under this path.
+firmware_path = "Sm8750Video/vpu35_4v.mbn"
+
+# ABL device tree, reserved-memory and ADSP compute-cb@3. The Linux mount
+# matrix describes the OnePlus 13's bmi26x (SSC X/Y inverted: upright portrait
+# reads +y up, left-up reads -x up; omamobile dodge ACCEL_MOUNT_MATRIX).
+# Light/proximity uses tcs3720 and magnetism ak0991x.
+[sensors]
+mount_matrix = [[-1, 0, 0], [0, -1, 0], [0, 0, 1]]
+context_bank = 3
+stream_groups = [[0x1003, 0x80], [0x1043, 0x20]]
+esp_label = "macos_esp"
+esp_path = "EFI/DARWIN/erhai-sensors.pack"
+reserved = [
+    ["gunyah-hyp", 0x80000000, 0xe00000],
+    ["cpusys-vm-mem", 0x80e00000, 0x40000],
+    ["cpucp", 0x81200000, 0x200000],
+    ["xbl-dtlog", 0x81a00000, 0x40000],
+    ["aop-image", 0x81c00000, 0x60000],
+    ["aop-cmd-db", 0x81c60000, 0x20000],
+    ["aop-tme-uefi-merged", 0x81c80000, 0x74000],
+    ["smem", 0x81d00000, 0x200000],
+    ["pdp-ns-shared", 0x81f00000, 0x100000],
+    ["cpucp-scandump", 0x82000000, 0x380000],
+    ["adsp-mhi", 0x82380000, 0x20000],
+    ["soccp-sdi", 0x823a0000, 0x40000],
+    ["pmic-minii-dump", 0x823e0000, 0x80000],
+    ["pvmfw", 0x824a0000, 0x100000],
+    ["global-sync", 0x82600000, 0x100000],
+    ["tz-stat", 0x82700000, 0x100000],
+    ["qdss", 0x82800000, 0x2000000],
+    ["dsm-partition-1", 0x84a00000, 0x4900000],
+    ["dsm-partition-2", 0x89300000, 0xa80000],
+    ["mpss", 0x8ba00000, 0xf600000],
+    ["q6-mpss-dtb", 0x9b000000, 0x80000],
+    ["ipa-fw", 0x9b080000, 0x10000],
+    ["ipa-gsi", 0x9b090000, 0xa000],
+    ["gpu-micro-code", 0x9b09a000, 0x2000],
+    ["spss", 0x9b0a0000, 0x1e0000],
+    ["spu-tz-shared", 0x9b280000, 0x40000],
+    ["spu-modem-shared", 0x9b2c0000, 0x40000],
+    ["camera", 0x9b300000, 0x800000],
+    ["camera-2", 0x9bb00000, 0x800000],
+    ["video", 0x9c300000, 0x800000],
+    ["cvp", 0x9cb00000, 0x700000],
+    ["cdsp", 0x9d200000, 0x1900000],
+    ["q6-cdsp-dtb", 0x9eb00000, 0x80000],
+    ["soccp", 0x9ec00000, 0x180000],
+    ["q6-adsp-dtb", 0x9ed80000, 0x80000],
+    ["adspslpi", 0x9ee00000, 0x5080000],
+    ["xbl-ramdump", 0xb8000000, 0x1c0000],
+    ["hwfence-shbuf", 0xd4e23000, 0x2dd000],
+    ["tz-merged", 0xd8000000, 0x600000],
+    ["trust-ui-vm", 0xf3800000, 0x4400000],
+    ["oem-vm", 0xf7c00000, 0x4c00000],
+    ["llcc-lpi", 0xff800000, 0x800000],
+    ["ramoops", 0xafff00000, 0x100000],
+]
+
+[adt.chosen.erhai-torch.u64]
+sid = 1
+base = 0xee00
+channel-mask = 0x0f
+max-milliamps = 1000
+spmi-core = 0x0c400000
+spmi-config = 0x0c42d000
+spmi-observer = 0x0c440000
+spmi-channels = 0x0c500000
+
+# Hardware reference: linux-sm8750 658c139dd9f3f51acd019545febb65f7a7956be2, sm8750-erhai.dts.
+[camera]
+rear_address = 0x1a
+rear_sda = 115
+rear_scl = 116
+rear_mclk = 1
+rear_mclk_gpio = 90
+rear_reset_ppid = 0x88c
+rear_vana_ppid = 0x88e
+rear_phy = 5
+rear_link_hz = 731200000
+front_address = 0x10
+front_sda = 4
+front_scl = 5
+front_mclk = 4
+front_mclk_gpio = 93
+front_reset_gpio = 7
+front_phy = 4
+front_link_hz = 368000000
+# OnePlus 13 live DT cam-sensor1 (S5KJN5 ultrawide): CCI0 master0, MCLK0 GPIO89,
+# reset TLMM GPIO178, CSIPHY1, C-PHY 3 trios (dodgeultrawideS/L 1996.8 Msps).
+ultrawide_address = 0x2d
+ultrawide_sda = 113
+ultrawide_scl = 114
+ultrawide_mclk = 0
+ultrawide_mclk_gpio = 89
+ultrawide_reset_gpio = 178
+ultrawide_phy = 1
+ultrawide_link_hz = 1996800000
+ultrawide_lanes = 3
+# OnePlus 13 live DT cam-sensor2 (LYT-600 tele): CCI1 master0, MCLK3 GPIO92,
+# reset PMIC PPID 0x68c (PM8550VE_G SID 6 GPIO5), CSIPHY3, C-PHY 3 lanes.
+tele_address = 0x1a
+tele_sda = 117
+tele_scl = 118
+tele_mclk = 3
+tele_mclk_gpio = 92
+tele_reset_ppid = 0x68c
+tele_phy = 3
+tele_link_hz = 782400000
+tele_lanes = 3
+mclk_hz = 19200000
+lanes = 4
+# cmd-db name, SPMI SID, LDO number, minimum millivolts.
+# 0..2 rear, 3..5 front, 6..8 shared CSIPHY rails, 9..12 ultrawide, 13..16 tele, 17..18 rear custom1/custom2.
+rails = [["ldom5", 12, 5, 1800], ["ldom2", 12, 2, 1100], ["ldom7", 12, 7, 2960],
+         ["ldom5", 12, 5, 1800], ["ldom1", 12, 1, 1100], ["ldom3", 12, 3, 2800],
+         ["ldog3", 6, 3, 1200], ["ldof1", 5, 1, 880], ["ldoi3", 8, 3, 880],
+         ["ldom5", 12, 5, 1800], ["ldoi1", 8, 1, 1000], ["ldom4", 12, 4, 2200], ["ldom7", 12, 7, 2960],
+         ["ldom5", 12, 5, 1800], ["ldom1", 12, 1, 1100], ["ldom3", 12, 3, 2900], ["ldob16", 1, 16, 3100],
+         ["ldom6", 12, 6, 1800], ["ldob14", 1, 14, 2800]]
+
+[gpu]
+# GPU memory model (sm8750-gpu-mem): "paged" maps each buffer with one record and builds the
+# page tables on demand, so neither a fixed buffer pool nor a range table bounds the desktop.
+memory = "paged"
+# Paged mode's two budgets (sm8750-gpu-mem-cap-mib, sm8750-gpu-mem-ws-reserve-mib): 0 auto-scales the total cap
+# to 75% of physical RAM (leaving >= 2 GiB for XNU) across 8/12/16 GB SKUs; render_reserve_mib reserves memory for WindowServer.
+mapped_cap_mib = 0
+render_reserve_mib = 1536
+# GPU idle power management (sm8750-gpu-idle, sm8750-gpu-idle-ddr): mode 2 enables GMU slumber and drops
+# host DDR/CX/MX votes when idle. The 3392x2400@120 Hz dual-DSI panel needs a minimum DDR floor of level 8
+# while lit to avoid DPU scanout underruns; the driver's default slumber and rail floor (0x140) apply.
+idle_mode = 2
+idle_ddr_level = 8
+
+# 512 GB stock geometry; prepare-dualboot.py at the installer source pin. Where super ends, and userdata starts, is the
+# model's ([[variants]]). Existing userdata is deliberately not moved to a new alignment.
+[installer]
+disk = "/dev/sda"
+sector_bytes = 4096
+disk_sectors = 124196864
+last_usable_lba = 124196858
+alignment_bytes = 8388608
+android_gib = 16
+linux_root_gib = 60
+# Dedicated macOS NVRAM partition after macos_esp; sized to alignment_bytes (8 MiB),
+# the minimum aligned GPT allocation on this layout.
+macos_nvram_mib = 8
+# The macos partition holds the whole system disk (Apple's system and the Data volume in one container) and is at
+# least this large: the system with its cryptexes takes about 30 GiB.
+macos_gib = 64
+usb_vendor = "0x1d6b"
+usb_product = "0x0104"
+
+[[installer.protected]]
+number = 1
+first = 6
+last = 7
+name = "ssd"
+type = "2C86E742-745E-4FDD-BFD8-B6A7AC638772"
+
+[[installer.protected]]
+number = 2
+first = 8
+last = 16391
+name = "persist"
+type = "6C95E238-E343-4BA8-B489-8681ED22AD0B"
+
+[[installer.protected]]
+number = 3
+first = 16392
+last = 16647
+name = "misc"
+type = "82ACC91F-357C-4A68-9C8F-689E1B1A23A1"
+
+[[installer.protected]]
+number = 4
+first = 16648
+last = 16775
+name = "keystore"
+type = "DE7D4029-0F5B-41C8-AE7E-F6C023A02B33"
+
+[[installer.protected]]
+number = 5
+first = 16776
+last = 16903
+name = "frp"
+type = "91B72D4D-71E0-4CBF-9B8E-236381CFF17A"
+
+# An A/B pair may carry its two type GUIDs in either order: fastboot --set-active swaps them (seen on OPD2413 and
+# OPD2415).
+[[installer.protected]]
+number = 6
+first = 16904
+last = 16919
+name = "vbmeta_system_a"
+type = "1344859D-3A6A-4C14-A316-9E696B3A5400"
+
+[[installer.protected]]
+number = 7
+first = 16920
+last = 16935
+name = "vbmeta_system_b"
+type = "FE3AB853-5B66-4D4A-BF85-8D90AF1C2C4A"
+
+[[installer.protected]]
+number = 8
+first = 16936
+last = 16951
+name = "vbmeta_vendor_a"
+type = "5A33B410-CD1F-4987-A6F3-1E6282A671D1"
+
+[[installer.protected]]
+number = 9
+first = 16952
+last = 16967
+name = "vbmeta_vendor_b"
+type = "FE3AB853-5B66-4D4A-BF85-8D90AF1C2C4A"
+
+[[installer.protected]]
+number = 10
+first = 16968
+last = 33351
+name = "metadata"
+type = "988A98C9-2910-4123-AAEC-1CF6B1BC28F9"
+
+[[installer.protected]]
+number = 11
+first = 33352
+last = 98887
+name = "rawdump"
+type = "66C9B323-F7FC-48B6-BF96-6F32E335A428"
+
+[[installer.protected]]
+number = 12
+first = 98888
+last = 107243
+name = "splash_odm"
+type = "0F067530-C185-41B8-AE6E-81FB2C3DD282"
+
+[[installer.protected]]
+number = 13
+first = 107244
+last = 369387
+name = "hybridswap"
+type = "19BD2752-DBDE-477E-AB4E-4E5F8246FFC1"
+
+[[installer.protected]]
+number = 14
+first = 369388
+name = "super"
+type = "89A12DE1-5E41-4CB3-8B4C-B1441EB5DA38"
+
+# The models of this board. The installer tells them apart by the GPT their stock firmware made: where super ends
+# (userdata starts on the next sector). The project ID follows the Android build that was flashed, not the hardware (an
+# OPD2413 running the global OxygenOS reports 24976), so it is only checked against the model's list. Other entries are
+# the board parameters in which a model differs from the first one; a Wi-Fi file keeps the name and size it replaces.
+[[variants]]
+name = "opd2413"
+product = "OnePlus Pad 2 Pro"
+project_ids = ["24926", "24976"]
+super_last_lba = 3617585
+
+# Community port, not verified by the maintainer: super from the tablet's GPT (github.com/cescqh-cloud/pad4pro-macos
+# DEVICE_AUDIT.md 3.2). Every other board parameter and the stock firmware the build carries match the OPD2413 (its
+# HARDWARE_DIFF.md 1 and 2).
+[[variants]]
+name = "opd2409"
+product = "OPPO Pad 4 Pro"
+project_ids = ["24924"]
+super_last_lba = 3643623
+
+# Community port, not verified by the maintainer: super from OPD2415_EDL.zip IMAGES/rawprogram0.xml, confirmed on the
+# tablet (github.com/nadelacruz-00/oneplus-pad3-macos PORT-OPD2415.md); the Wi-Fi board data of the OPD2415
+# 16.0.1.302(EX01) odm.img.
+[[variants]]
+name = "opd2415"
+product = "OnePlus Pad 3"
+project_ids = ["24976", "24926"]
+super_last_lba = 3228633
+
+[[variants.wifi_firmware]]
+name = "bdwlan.elf"
+path = "opd2415/bdwlan.elf"
+size = 125264
+sha256 = "8d7fd146170a4307b1b1c1aaac8acbf2316e740567e6e276ae8a88a470a6f79d"
+
+# OnePlus 13 (PJZ110) stock GPT, read from the tablet on PJZ110_16.0.3.502(CN01): the fourteen protected
+# partitions match the OnePlus SM8750 layout, super ends at 4117955 and the 512 GB disk has 124178432 sectors.
+[[variants]]
+name = "pjz110"
+product = "OnePlus 13"
+project_ids = ["23821"]
+super_last_lba = 4117955
+disk_sectors = 124178432
+# The OnePlus 13 ABL only boots an Android v4 boot image. The RAM installer keeps its Linux kernel and initramfs,
+# with the stock boot_b version properties so the v4 image authenticates on an unlocked bootloader.
+boot_format = "v4"
+avb_boot_props = { "com.android.build.boot.os_version" = "15", "com.android.build.boot.security_patch" = "2026-01-01", "com.android.build.boot.fingerprint" = "qti/sun/sun:15/AP3A.240617.008/1769091518803:user/release-keys" }
+
+[boot.stage0]
+# First 4 KiB page of the 7 MiB cvp carveout (0x9cb00000, Linux sm8750-erhai.dts),
+# mapped uncached in UEFI PIL_Reserved: +0x40 same-boot Stage 0 -> UEFI handoff only.
+mailbox_base = 0x9cb00000
+# PMIC SDAM2 (pmk8550 nvram@7100, SID 0, PPID 0x071): the cross-reset one-shot request, 2 bytes at 0x50..0x51 inside
+# Linux nvmem range 0x40..0x7f; losing it only boots the default entry. The boot guard counters are in macos_nvram: the
+# stock firmware clears bit 0 of 0x55 at every boot. Avoids 0x40..0x44 (header), 0x48 (restart_reason),
+# 0x49/0x4e (non-zero), 0x58 (wr_thermal_flag), 0x5a..0x5f & 0x67 (rewritten across boots),
+# 0x68..0x6f (sleep telemetry), 0x72..0x75 (USB host trace), 0x76..0x7b (alarm_log), 0x7c (non-zero) and 0x7d (cleared at every boot).
+sdam_ppid = 0x071
+sdam_offset = 0x50
+# 2-byte PMIC SDAM2 boot-stage marker (+0 current, +1 previous boot: 0xB1 Stage 0, 0xB2 UEFI, 0xB3 DarwinBoot, 0xB4 XNU); all-zero across boots and outside stock DT / firmware cells.
+sdam_stage_offset = 0x70
+# Linux sysfs nvmem identification (drivers/nvmem/qcom-spmi-sdam.c + arch/arm64/boot/dts/qcom/pmk8550.dtsi):
+# /sys/bus/nvmem/devices/spmi_sdam*/of_node resolves to .../pmic@0/nvram@7100, and SDAM_SIZE at 0x44 == 0x04.
+sdam_of_suffix = "pmic@0/nvram@7100"
+sdam_header_offset = 0x44
+sdam_header_value = 0x04
+# The unlocked board ABL places Linux at this base, then the initrd and live DTB
+# descend from the end of its boot window. Values are independent of v2 legacy load hints.
+kernel_load = 0xa8000000
+initrd_top = 0xb7fff000
+dtb_window = 0x201000
+# boot_a capacity, 96 MiB: avb.partitions.boot.partition_size in the Ubuntu kernel manifest.
+boot_bytes = 0x6000000
+# Stock Erhai ABL /chosen/bootargs tokens for off-mode charging and recovery.
+charger_bootargs = ["oplusboot.mode=charger", "androidboot.mode=charger"]
+recovery_bootargs = ["oplusboot.mode=recovery", "androidboot.mode=recovery"]
+
+[boot.menu]
+# Linux pmk8550.dtsi: nvmem-reboot-mode cell pmk8550_sdam_2 (SID 0, 0x7100) reboot-reason@48,
+# bits <1 7>; mode-bootloader = <0x02>.
+reboot_reason_ppid = 0x071
+reboot_reason_offset = 0x48
+reboot_reason_shift = 1
+reboot_mode_bootloader = 0x02

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "Handoff.h"
-#include "../../boards/erhai/PanelReset.h"
+#include "../../devices/oneplus13/PanelReset.h"
 
 extern void enter_fd(struct handoff *) __attribute__((noreturn));
 __attribute__((visibility("hidden"))) extern const diag_u8 payload[];

@@ -128,7 +128,7 @@ class AdtCpuTopologyTest(unittest.TestCase):
 
             if shutil.which('dtc'):
                 dts = Path(td) / 'erhai.dts'
-                dts.write_text((REPO / 'boards/erhai/erhai.dts').read_text().replace(
+                dts.write_text((REPO / 'devices/oneplus13/erhai.dts').read_text().replace(
                     '/* XNU_RAM_REG */', 'reg = <0x0 0x80000000 0x1 0x0>;'))
                 real_dtb = Path(td) / 'erhai.dtb'
                 subprocess.run(['dtc', '-q', '-I', 'dts', '-O', 'dtb',

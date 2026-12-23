@@ -47,7 +47,7 @@ def stage_common_headers():
             dst.write_bytes(src.read_bytes())
     wifi_board = INCLUDE / 'ErhaiWifiBoard.h'
     tmp_board = INCLUDE / '.ErhaiWifiBoard.h.tmp'
-    run(sys.executable, DRIVERS / 'soc/wifi/board-header.py', PROJECT / 'boards/erhai/board.toml', tmp_board)
+    run(sys.executable, DRIVERS / 'soc/wifi/board-header.py', PROJECT / 'devices/oneplus13/board.toml', tmp_board)
     if not wifi_board.is_file() or wifi_board.read_bytes() != tmp_board.read_bytes():
         tmp_board.replace(wifi_board)
     else:
@@ -196,15 +196,15 @@ def compile_graphics(root):
 
 
 def backlight():
-    panel = DRIVERS / 'board/erhai/backlight'
-    board = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())
-    run(sys.executable, panel / 'generate.py', PROJECT / 'boards/erhai/board.toml', INCLUDE / 'ErhaiBacklightBoard.h')
+    panel = PROJECT / 'devices/oneplus13/drivers/backlight'
+    board = tomllib.loads((PROJECT / 'devices/oneplus13/board.toml').read_text())
+    run(sys.executable, panel / 'generate.py', PROJECT / 'devices/oneplus13/board.toml', INCLUDE / 'ErhaiBacklightBoard.h')
     source = 'BacklightDcs.cpp' if board['display']['backlight'].get('kind', 'ktz8868') == 'dcs' else 'Backlight.cpp'
     compile_driver('ErhaiBacklight', [panel / source], [INCLUDE],
                    descriptor=panel / 'ErhaiBacklight.json')
     display = DRIVERS / 'soc/display'
     adapter = display / 'dpu'
-    run(sys.executable, adapter / 'board-header.py', PROJECT / 'boards/erhai/board.toml', INCLUDE / 'ErhaiDpuBoard.h')
+    run(sys.executable, adapter / 'board-header.py', PROJECT / 'devices/oneplus13/board.toml', INCLUDE / 'ErhaiDpuBoard.h')
     dpu = display / 'Sm8750Dpu'
     compile_driver('Sm8750Dpu', [dpu / n for n in ('Sm8750Dpu.cpp', 'DpuFlip.cpp', 'DpuSlices.cpp')],
                    [INCLUDE, adapter], ['SM8750_DPU_IOSURFACE_CACHE_MODE=1'], descriptor=adapter / 'Sm8750Dpu.json')
@@ -227,7 +227,7 @@ def storage_driver(persistent=False):
 
 
 def usb_host():
-    board = PROJECT / 'boards/erhai/board.toml'
+    board = PROJECT / 'devices/oneplus13/board.toml'
     host = DRIVERS / 'soc/usb/host'
     power = DRIVERS / 'soc/power'
     run(sys.executable, host / 'board-header.py', board, INCLUDE / 'ErhaiUsbHostBoard.h')
@@ -257,7 +257,7 @@ def usb_host():
 
 
 def usb_driver():
-    board = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())
+    board = tomllib.loads((PROJECT / 'devices/oneplus13/board.toml').read_text())
     (INCLUDE / 'ErhaiUsbRepeater.inc').write_text(''.join(
         f'{{0x{reg:02x}, 0x{value:02x}}},\n' for reg, value in board['usb']['repeater']['tuning']))
     headers = MACOS_SDK / 'System/Library/Frameworks/Kernel.framework/Headers'
@@ -270,7 +270,7 @@ def usb_driver():
 
 
 def input_driver():
-    board = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['input']
+    board = tomllib.loads((PROJECT / 'devices/oneplus13/board.toml').read_text())['input']
     (INCLUDE / 'ErhaiInputBoard.h').write_text(
         '// SPDX-License-Identifier: BSD-2-Clause-Patent\n'
         '#pragma once\n'
@@ -281,7 +281,7 @@ def input_driver():
         f'#define ERHAI_INPUT_GPIO_PPID {board["gpio_ppid"]:#x}u\n'
         f'#define ERHAI_INPUT_GPIO_VOL_DOWN_BIT {board["gpio_vol_down_bit"]:#x}u\n'
         f'#define ERHAI_INPUT_GPIO_VOL_UP_BIT {board["gpio_vol_up_bit"]:#x}u\n')
-    tree = DRIVERS / 'board/erhai/input'
+    tree = PROJECT / 'devices/oneplus13/drivers/input'
     inp = tree / 'ErhaiButtons'
     compile_driver('ErhaiButtons', [inp / 'ErhaiButtons.cpp'], [inp, INCLUDE],
                    ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1', 'ERHAI_INPUT_BOARD=1'],
@@ -312,7 +312,7 @@ def bluetooth_driver():
     work = Path('/build/bluetooth')
     work.mkdir(parents=True, exist_ok=True)
     board_header = work / 'ErhaiWifiBoard.h'
-    run(sys.executable, DRIVERS / 'soc/wifi/board-header.py', PROJECT / 'boards/erhai/board.toml', board_header)
+    run(sys.executable, DRIVERS / 'soc/wifi/board-header.py', PROJECT / 'devices/oneplus13/board.toml', board_header)
     includes = [work, bt, DRIVERS / 'soc/power/Sm8750Power', INCLUDE]
     sources = [bt / 'Sm8750Bluetooth.cpp', bt / 'BtFirmware.c', bt / 'QbtTty.c',
                DRIVERS / 'common/fat/FatVolume.c']
@@ -323,7 +323,7 @@ def bluetooth_driver():
 def video_driver():
     video = DRIVERS / 'soc/video'
     stage_common_headers()
-    run(sys.executable, video / 'video-pin.py', PROJECT / 'boards/erhai/board.toml',
+    run(sys.executable, video / 'video-pin.py', PROJECT / 'devices/oneplus13/board.toml',
         PROJECT / 'pins/vendor-firmware.lock.toml', INCLUDE / 'ErhaiVideoBoard.h')
     sources = [video / name for name in ('Sm8750Video.cpp',
                'vt/Sm8750VideoVTParavirt.cpp', 'vt/Sm8750VideoVTHost.cpp',
@@ -337,7 +337,7 @@ def sensors_driver():
     sdk_headers()
     folder = DRIVERS / 'soc/sensors'
     sensors, auto = folder / 'Sm8750Sensors', folder / 'Sm8750Rotate'
-    run(sys.executable, folder / 'board-header.py', PROJECT / 'boards/erhai/board.toml', INCLUDE / 'ErhaiSensorsBoard.h')
+    run(sys.executable, folder / 'board-header.py', PROJECT / 'devices/oneplus13/board.toml', INCLUDE / 'ErhaiSensorsBoard.h')
     sources = [sensors / 'Sm8750Sensors.cpp', *sorted(sensors.glob('*.c')), auto / 'AutoStream.c',
                DRIVERS / 'common/fat/FatVolume.c']
     compile_driver('Sm8750Sensors', sources, [sensors, auto, INCLUDE],
@@ -346,13 +346,13 @@ def sensors_driver():
 
 def touch_driver():
     common = ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1']
-    touch = DRIVERS / 'board/erhai/touch'
+    touch = PROJECT / 'devices/oneplus13/drivers/touch'
     stage_common_headers()
-    run(sys.executable, touch / 'board-header.py', PROJECT / 'boards/erhai/board.toml', INCLUDE / 'TouchBoard.h')
+    run(sys.executable, touch / 'board-header.py', PROJECT / 'devices/oneplus13/board.toml', INCLUDE / 'TouchBoard.h')
     generated = OUTPUT / 'generated/S3910GeniFirmwareBlob.c'
     generated.parent.mkdir(parents=True, exist_ok=True)
     run(sys.executable, touch / 'geni-firmware.py',
-        PROJECT / 'firmware/vendor/oneplus13/S3910/stock-spi-sefw.bin', generated)
+        PROJECT / 'devices/oneplus13/firmware/vendor/S3910/stock-spi-sefw.bin', generated)
     compile_driver('ErhaiTouch', [
         touch / 'S3910Touch.cpp',
         touch / 'S3910.c',
@@ -372,7 +372,7 @@ def extra_driver(name):
     root = Path('/build/camera')
     root.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(OUTPUT / 'Sm8750Camera', ignore_errors=True)
-    run(sys.executable, DRIVERS / 'soc/camera/board-header.py', PROJECT / 'boards/erhai/board.toml', root / 'ErhaiCameraBoard.h')
+    run(sys.executable, DRIVERS / 'soc/camera/board-header.py', PROJECT / 'devices/oneplus13/board.toml', root / 'ErhaiCameraBoard.h')
     run(sys.executable, DRIVERS / 'soc/camera/build-kext.py',
         WORK / 'out/x12377/build/xnu/native-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json',
         DRIVERS / 'soc/power', DRIVERS / 'common/kext/NativeKextGlue.cpp', root, OUTPUT / 'Sm8750Camera')
@@ -385,7 +385,7 @@ def extra_driver(name):
 def thermal_driver():
     thermal = DRIVERS / 'soc/thermal'
     stage_common_headers()
-    run(sys.executable, thermal / 'board-header.py', PROJECT / 'boards/erhai/board.toml', INCLUDE / 'ErhaiThermalConnectors.h')
+    run(sys.executable, thermal / 'board-header.py', PROJECT / 'devices/oneplus13/board.toml', INCLUDE / 'ErhaiThermalConnectors.h')
     compile_driver('Sm8750Thermal', [thermal / 'Sm8750Thermal.cpp'], [INCLUDE], descriptor=thermal / 'Sm8750Thermal.json')
 
 

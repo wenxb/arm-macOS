@@ -27,7 +27,7 @@ HERE = Path(__file__).resolve().parent
 PKG = HERE.parent
 REPO = PKG.parents[3]
 SENSORS = PKG.parent / 'Sm8750Sensors'
-BACKLIGHT = REPO / 'drivers/board/erhai/backlight'
+BACKLIGHT = REPO / 'devices/oneplus13/drivers/backlight'
 POLICY = [SENSORS / n for n in ('SensorsPolicy.c', 'SensorsOrient.c', 'SensorsFixed.c')]
 C_FILES = ('AutoRotate.c', 'AutoStream.c')
 INCLUDE = REPO / 'drivers/common/include'
@@ -104,7 +104,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)
         subprocess.run([sys.executable, str(PKG.parent / 'board-header.py'),
-                        str(REPO / 'boards/erhai/board.toml'), str(out / 'ErhaiSensorsBoard.h')], check=True)
+                        str(REPO / 'devices/oneplus13/board.toml'), str(out / 'ErhaiSensorsBoard.h')], check=True)
         if 'c' in want:
             c_tests(out)
         if 'daemon' in want:

@@ -23,7 +23,7 @@ RATING = 300
 def host_inventory(work):
     """The decoder list Sm8750VideoVTHost.cpp sends, made by the same code: [{'Codec': short name, 'Entry': entry}]."""
     work.mkdir(parents=True, exist_ok=True)
-    subprocess.run([sys.executable, VIDEO / 'video-pin.py', PROJECT / 'boards/erhai/board.toml',
+    subprocess.run([sys.executable, VIDEO / 'video-pin.py', PROJECT / 'devices/oneplus13/board.toml',
                     PROJECT / 'pins/vendor-firmware.lock.toml', work / 'ErhaiVideoBoard.h'], check=True)
     tool = work / 'video-service-inventory'
     # Without -Wall: the imported video headers do not build warning-free with GCC.

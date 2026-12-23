@@ -80,7 +80,7 @@ constexpr const char *kUnused = "00000000-0000-0000-0000-000000000000";
 
 struct Part { const char *type; uint64_t first, last; const char *name; };
 
-// The tablet's LUN 0 (boards/erhai/board.toml): 124196864 sectors of 4096 bytes, entries at LBA 2..5, last usable LBA 124196858.
+// The tablet's LUN 0 (devices/oneplus13/board.toml): 124196864 sectors of 4096 bytes, entries at LBA 2..5, last usable LBA 124196858.
 struct Gpt {
   uint64_t backup = 124196863, firstUsable = 6, lastUsable = 124196858, entriesLba = 2;
   uint32_t count = 128, revision = 0x00010000;

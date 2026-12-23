@@ -104,7 +104,7 @@ def firmware_entries():
     if not records:
         raise ValueError(f'No GPU firmware entries in {specs}')
     for name, length, values in records:
-        src = PROJECT / 'firmware/vendor/erhai/Adreno830' / name
+        src = PROJECT / 'firmware/soc/sm8750/Adreno830' / name
         digest = bytes(int(v, 0) for v in values.split(','))
         if src.stat().st_size != int(length) or hashlib.sha256(src.read_bytes()).digest() != digest:
             raise ValueError(f'GPU firmware differs from the board pin: {src}')
@@ -113,12 +113,12 @@ def firmware_entries():
 
 def touch_firmware():
     """The touch firmware at the path ErhaiTouch reads, checked against its stock pin."""
-    header = (PROJECT / 'drivers/board/erhai/touch/ErhaiBoard.h').read_text()
+    header = (PROJECT / 'devices/oneplus13/drivers/touch/ErhaiBoard.h').read_text()
     path, = re.findall(r'firmwarePath\[\]\s*=\s*"/(Library/Firmware/[^"]+)"', header)
     member = path.removeprefix('Library/Firmware/')
     pins = tomllib.loads((PROJECT / 'pins/vendor-firmware.lock.toml').read_text())
     pin, = [f for f in pins['file'] if f['path'] == member]
-    src = PROJECT / 'firmware/vendor/erhai' / member
+    src = PROJECT / 'firmware/soc/sm8750' / member
     data = src.read_bytes()
     if len(data) != pin['size'] or hashlib.sha256(data).hexdigest() != pin['sha256']:
         raise ValueError(f'Touch firmware differs from its pin: {src}')
@@ -127,10 +127,10 @@ def touch_firmware():
 
 def video_firmware():
     """The Iris VPU firmware at the path Sm8750Video reads, checked against its stock pin."""
-    member = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['video']['firmware_path']
+    member = tomllib.loads((PROJECT / 'devices/oneplus13/board.toml').read_text())['video']['firmware_path']
     pins = tomllib.loads((PROJECT / 'pins/vendor-firmware.lock.toml').read_text())
     pin, = [f for f in pins['file'] if f['path'] == member]
-    src = PROJECT / 'firmware/vendor/erhai' / member
+    src = PROJECT / 'firmware/soc/sm8750' / member
     data = src.read_bytes()
     if len(data) != pin['size'] or hashlib.sha256(data).hexdigest() != pin['sha256']:
         raise ValueError(f'Video firmware differs from its pin: {src}')
@@ -140,7 +140,7 @@ def video_firmware():
 def display_override(work):
     """The built-in panel's HiDPI modes from board.toml, in the override file macOS reads for the display identity the
     driver publishes. Each mode is the 2x backing size of the panel at one scale, two big-endian 32-bit numbers."""
-    display = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['display']
+    display = tomllib.loads((PROJECT / 'devices/oneplus13/board.toml').read_text())['display']
     width, height = display['panel']['active']
     hidpi = display['hidpi']
     vendor, product = hidpi['vendor_id'], hidpi['product_id']
@@ -200,7 +200,7 @@ def desktop_recipe(output, recipe, work, development=False):
     add(PROJECT / 'image/org.erhai.persist.plist', 'System/Library/LaunchDaemons/org.erhai.persist.plist')
     add(PROJECT / 'image/org.erhai.boot-healthy.plist', 'System/Library/LaunchAgents/org.erhai.boot-healthy.plist')
     # ErhaiStatus reads its device profile from this fixed path; the image starts the app, so the profile sets manages_app.
-    add(PROJECT / 'boards/erhai/status-profile.json5', 'Library/Application Support/ErhaiStatus/profile.json5')
+    add(PROJECT / 'devices/oneplus13/status-profile.json5', 'Library/Application Support/ErhaiStatus/profile.json5')
     add(PROJECT / 'image/org.erhai.status.plist', 'Library/LaunchAgents/org.erhai.status.plist')
     # /private/etc is the administrator's: this one line stays in the Data volume and only starts the image's script.
     add(PROJECT / 'image/desktop-rc.sh', 'private/etc/rc.server', 'Data', mode=0o755)
@@ -356,7 +356,7 @@ def _recipe_volume_digests(profile_path):
         if vol == 'Data':
             h.update(json.dumps(cfg.get('settings', {}), sort_keys=True).encode() + b'\0')
             # seed_settings.py reads [desktop] (keyboard types) from the board file.
-            board = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())
+            board = tomllib.loads((PROJECT / 'devices/oneplus13/board.toml').read_text())
             h.update(json.dumps(board['desktop'], sort_keys=True).encode() + b'\0')
             # Everything that decides the seed's contents: a change to any of them rebuilds it.
             for rel in ('image/seed_settings.py', 'image/disabled-jobs', 'image/data-template.sh',

@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-BOARD = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+BOARD = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())
 CFG = BOARD['installer']
 VARIANTS = {v['name']: v for v in BOARD['variants']}
 DEFAULT_MODEL = BOARD['variants'][0]['name']

@@ -135,12 +135,12 @@ class Stage0AndBootHookTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix='boot-hook-case.')
         self.addCleanup(tmp.cleanup)
         self.work = Path(tmp.name)
-        base_board = (REPO / 'boards/erhai/board.toml').read_text(encoding='utf-8')
+        base_board = (REPO / 'devices/oneplus13/board.toml').read_text(encoding='utf-8')
         # Replace [boot.stage0] so the test controls boot_bytes and mailbox_base deterministically.
         base_board = re.sub(r'(?ms)^\[boot\.stage0\]\n.*?(?=^\[|\Z)', '', base_board).rstrip() + '\n'
         self.board_path = self.work / 'board.toml'
         self.board_path.write_text(base_board + STAGE0_TOML_STANZA, encoding='utf-8')
-        shutil.copyfile(REPO / 'boards/erhai/gop.toml', self.work / 'gop.toml')
+        shutil.copyfile(REPO / 'devices/oneplus13/gop.toml', self.work / 'gop.toml')
 
     def run_cli(self, *args):
         return subprocess.run(
@@ -445,8 +445,8 @@ class Stage0AndBootHookTests(unittest.TestCase):
 
     def test_board_sdam_mailbox_avoids_stock_dt_cells(self):
         import tomllib
-        raw = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text(encoding='utf-8'))
-        board = HOOK['load_board_config'](REPO / 'boards/erhai/board.toml')
+        raw = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text(encoding='utf-8'))
+        board = HOOK['load_board_config'](REPO / 'devices/oneplus13/board.toml')
         mailbox_range = set(range(board['sdam_offset'], board['sdam_offset'] + 2))
         stage_range = set(range(board['sdam_stage_offset'], board['sdam_stage_offset'] + 2))
         sleep_range = set(range(raw['sleep']['sdam_poll_offset'], raw['sleep']['sdam_poll_offset'] + 8))

@@ -97,14 +97,14 @@ def extract(path):
 
 def board_reserved_regions(board_cfg=None):
     """Return (ramoops_start, ramoops_size, [(start, end), ...]) for the board."""
-    dts = (ROOT / 'boards/erhai/erhai.dts').read_text()
+    dts = (ROOT / 'devices/oneplus13/erhai.dts').read_text()
     board = dts.split('reserved-memory {', 1)[1].split('\n    };', 1)[0]
     regions = []
     for cells in re.findall(r'\breg\s*=\s*<([^>]+)>', board):
         regions.extend(pairs(struct.pack('>4I', *(int(x, 0) for x in cells.split()))))
     # Android's adspslpi reservation can end inside the image window checked by Sm8750Adsp.
     if board_cfg is None:
-        board_cfg = tomllib.loads((ROOT / 'boards/erhai/board.toml').read_text())
+        board_cfg = tomllib.loads((ROOT / 'devices/oneplus13/board.toml').read_text())
     adsp = board_cfg['adsp']
     regions.append((adsp['image_base'], adsp['image_base'] + adsp['image_size']))
     match = re.search(r'ramoops@[0-9a-f]+\s*\{[^}]*reg\s*=\s*<([^>]+)>', dts)

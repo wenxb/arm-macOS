@@ -309,7 +309,7 @@ def build_kernel(incremental=False):
     # The native Mach-O segments fit the gaps in the mac17j collection.
     offsets = PIN['mac17j_segments']
     layout = ' '.join(f'-Wl,-segaddr,{name},{0xfffffff007004000 + offset:#x}' for name, offset in offsets.items())
-    sleep_cfg = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['sleep']
+    sleep_cfg = tomllib.loads((PROJECT / 'devices/oneplus13/board.toml').read_text())['sleep']
     sdam_off = sleep_cfg['sdam_poll_offset']
     if not (0x40 <= sdam_off <= 0x78):
         raise ValueError(f'sleep.sdam_poll_offset {sdam_off:#x} outside SDAM2 nvmem window 0x40..0x78')

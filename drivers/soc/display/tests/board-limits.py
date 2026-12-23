@@ -9,7 +9,7 @@ import tomllib
 
 def main():
     header = Path(sys.argv[1]).read_text()
-    board = tomllib.loads(Path('boards/erhai/board.toml').read_text())
+    board = tomllib.loads(Path('devices/oneplus13/board.toml').read_text())
     panel = board['display']['panel']
     hidpi = board['display']['hidpi']
     pw, ph = panel['active']

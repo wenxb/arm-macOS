@@ -85,7 +85,7 @@ struct em_fd_plan {
 };
 
 // Parse a live ABL flattened device tree and combine with fixed board reserved
-// intervals (from boards/erhai/erhai.dts) into the XNU/UEFI physical RAM layout.
+// intervals (from devices/oneplus13/erhai.dts) into the XNU/UEFI physical RAM layout.
 // Mirrors tools/erhai-memory.py extract() + physical_layout(). Returns 1 on success.
 int em_parse_fdt(
     const void *fdt,

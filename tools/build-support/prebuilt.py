@@ -53,6 +53,7 @@ FORBIDDEN_SUBSTRINGS = (
     'desktop_collection',
     'iomobileframebufferabi',
     'library/firmware/',
+    'firmware/soc/sm8750/',
     'firmware/vendor/',
     'wcn7860/',
     'adreno830/',

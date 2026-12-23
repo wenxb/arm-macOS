@@ -20,14 +20,14 @@ KEXT = PROJECT / 'drivers/soc/wifi'
 
 
 def board():
-    return tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['wifi']
+    return tomllib.loads((PROJECT / 'devices/oneplus13/board.toml').read_text())['wifi']
 
 
 def firmware(model=None):
-    """The Wi-Fi files MODEL loads, each with its PATH under firmware/vendor/erhai/WCN7860: the board's, with the model's
+    """The Wi-Fi files MODEL loads, each with its PATH under firmware/soc/sm8750/WCN7860: the board's, with the model's
     own in place of those it names. The service is built once for every model, so a model's file keeps the size."""
     files = {f['name']: dict(f, path=f['name']) for f in board()['firmware']}
-    variants = {v['name']: v for v in tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['variants']}
+    variants = {v['name']: v for v in tomllib.loads((PROJECT / 'devices/oneplus13/board.toml').read_text())['variants']}
     for own in variants[model].get('wifi_firmware', []) if model else []:
         if own['name'] not in files or own['size'] != files[own['name']]['size']:
             raise ValueError(f'{model} Wi-Fi file {own["name"]}: a model replaces a board file of the same size')
@@ -39,7 +39,7 @@ def place_firmware(root, model=None):
     fw = root / 'Library/Firmware/WCN7860'
     fw.mkdir(parents=True, exist_ok=True)
     for f in firmware(model):
-        src = PROJECT / 'firmware/vendor/erhai/WCN7860' / f['path']
+        src = PROJECT / 'firmware/soc/sm8750/WCN7860' / f['path']
         data = src.read_bytes()
         if len(data) != f['size'] or hashlib.sha256(data).hexdigest() != f['sha256']:
             raise ValueError(f'Bundled Wi-Fi firmware differs from the board manifest: {src}')
@@ -55,7 +55,7 @@ def kext_version():
                  *(p for p in sources(KEXT) if 'tests' not in p.relative_to(KEXT).parts),
                  *(p for p in sources(shared) if 'tests' not in p.relative_to(shared).parts)]:
         digest.update(path.relative_to(PROJECT).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    own = [f for v in tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['variants']
+    own = [f for v in tomllib.loads((PROJECT / 'devices/oneplus13/board.toml').read_text())['variants']
            for f in v.get('wifi_firmware', [])]
     digest.update(json.dumps([board(), own], sort_keys=True).encode())
     return digest.hexdigest()

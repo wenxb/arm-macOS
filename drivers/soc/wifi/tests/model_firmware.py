@@ -7,7 +7,7 @@ import runpy
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[4]
-board = tomllib.loads((ROOT / 'boards/erhai/board.toml').read_text())
+board = tomllib.loads((ROOT / 'devices/oneplus13/board.toml').read_text())
 header = runpy.run_path(str(ROOT / 'drivers/soc/wifi/board-header.py'))
 defines = dict(line.split(' ', 1) for line in header['generate'](board).replace('\\\n', ' ').splitlines()
                if line.startswith('#define ERHAI_WIFI_') for line in [line.removeprefix('#define ')])

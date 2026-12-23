@@ -10,7 +10,7 @@ repo = Path('/project')
 work = Path('/build/power')
 work.mkdir(exist_ok=True)
 here = Path(__file__).resolve().parent
-board = tomllib.loads((repo/'boards/erhai/board.toml').read_text())['power']
+board = tomllib.loads((repo/'devices/oneplus13/board.toml').read_text())['power']
 if board['battery_layout'] != 'oplus' or not 1 <= board['ucsi_connector'] <= 127:
     raise ValueError('Unsupported battery layout or UCSI connector')
 wls = board.get('wireless', {})

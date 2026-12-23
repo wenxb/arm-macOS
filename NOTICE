@@ -27,7 +27,7 @@ Source only; build outputs must not be distributed
   This repository distributes source code and model-wide stock firmware.
   These GPL-2.0-only files are compiled into the kernel collection, where
   they are linked with the APSL-2.0 XNU kernel and Apple's own kernel
-  extensions: drivers/board/erhai/keyboard (ErhaiKeyboard.cpp,
+  extensions: devices/oneplus13/drivers/keyboard (ErhaiKeyboard.cpp,
   PogoProtocol.h, PogoContacts.h, TrackpadFeatures.h, TrackpadMT.h,
   BleContacts.h, BleReports.h),
   drivers/soc/audio/Aw88261.cpp and AwRegisters.h,
@@ -37,7 +37,7 @@ Source only; build outputs must not be distributed
   drivers/soc/power/ChargeCell.h and ChargeEnvelope.h,
   drivers/soc/power/pump/PumpRegisters.h, PumpSession.h and UsbssSwitch.h,
   drivers/soc/video/VideoGeometry.h and
-  the backlight register table in drivers/board/erhai/backlight/vendor.
+  the backlight register table in devices/oneplus13/drivers/backlight/vendor.
   The build outputs (BOOT.BIN, the kernel collection, the system volumes and
   the installer bundles) contain Apple files and combine code under these
   licences. Each user builds them locally for their own tablet. They must
@@ -293,12 +293,12 @@ Native build inputs
   com.apple.metal/<owner>/m2v at m2v/v1 depth, following
   lenzhang/UniXNU-xiaomipad8pro 8095f0469ac073656d3fe86055a37d5a7a3373e3.
   The Metal bundle metadata follows the pinned macOS-DroidVM
-  scripts/build-metal-plugin.sh. Model-wide stock GPU firmware is bundled under firmware/vendor/erhai.
+  scripts/build-metal-plugin.sh. Model-wide stock GPU firmware is bundled under firmware/soc/sm8750.
 
 Native storage, input and thermal adaptations
   UniXNU-xiaomipad8pro (Leo Zhang), 2438556c77c90c22c7b76e57eb8b40c44b35f1af,
   BSD-2-Clause-Patent adaptations: drivers/common/ramblock, drivers/soc/ufs,
-  drivers/soc/thermal and drivers/board/erhai/touch retain the identified
+  drivers/soc/thermal and devices/oneplus13/drivers/touch retain the identified
   upstream interfaces and helpers. Local changes adapt board resources,
   dedicated macOS partition selection, queued block I/O and retained logs.
   UFS retains the BSD-2-Clause code credited to blu-sharky (2026), whose
@@ -310,16 +310,16 @@ Native storage, input and thermal adaptations
   db63836a (BSD-2-Clause-Patent).
   GPU input tables follow this revision's generator; stock firmware is bundled.
   UniXNU-xiaomipad8pro (Leo Zhang), ba3f4c833e93e47a319d8a6668f6b2baf06d4311,
-  BSD-2-Clause-Patent: drivers/board/erhai/touch/TouchScreenHid.h,
+  BSD-2-Clause-Patent: devices/oneplus13/drivers/touch/TouchScreenHid.h,
   TouchNative.h and TouchInject.h adapt package/PianoTouch/{TouchScreenHid.h,
   TouchNative.h,TouchInject.h} to the Erhai panel geometry from
-  boards/erhai/board.toml, ErhaiTouchScreenHID and direct landscape contact
-  coordinates; drivers/board/erhai/touch/Nt36536.cpp and ErhaiTouch.json adapt
+  devices/oneplus13/board.toml, ErhaiTouchScreenHID and direct landscape contact
+  coordinates; devices/oneplus13/drivers/touch/Nt36536.cpp and ErhaiTouch.json adapt
   the native touch screen IOHIDDevice publication, displayUUID forwarding,
   read-only machdep.erhai_touch_native status and dev-only
   machdep.erhai_touch_inject playback from
   package/PianoTouch/PianoTouch.cpp and tooling/k27/kext/PianoTouch.json.
-  drivers/board/erhai/touch/tests/native-touch.cpp adapts the HID descriptor,
+  devices/oneplus13/drivers/touch/tests/native-touch.cpp adapts the HID descriptor,
   router and injection host tests of package/PianoTouch/tests/touch_native_host.cpp.
   xuqian-git/UniXNU-erhai (qian), c18858bb442308cd6ed5dcf8539fb82e8ecb8fb1,
   BSD-2-Clause-Patent per the upstream files' SPDX tags. Imported once into
@@ -357,7 +357,7 @@ UEFI firmware build inputs
   firmware/boot-manager/unixnu-boot-manager.patch to build UniXNU.efi;
   tools/boot-stage-darwin.py copies LaffStd.c (BSD-2-Clause-Patent, Intel
   Corporation) from the pinned Mu_Basecore tree for the launcher failure page.
-  The board package firmware/erhai/uefi-erhai.patch is
+  The board package devices/oneplus13/firmware/uefi/uefi-erhai.patch is
   patches/uefi-erhai.patch of linux0922/UniXNU-erhai
   5d1f305549cb2c5376f583e08a628546efca064b, with the memory map in its
   MemoryMapLib.c changed to this board's stock memory map and carve-outs;
@@ -366,7 +366,7 @@ UEFI firmware build inputs
   Resources/Configs/erhai.toml. Its files carry
   Project Mu BSD-2-Clause-Patent headers where they have one; the
   repository has no separate licence file and states that its components
-  keep their original licences. drivers/board/erhai/touch/Nt36536.cpp also
+  keep their original licences. devices/oneplus13/drivers/touch/Nt36536.cpp also
   follows the XN242 cascade SRAM layout at that revision.
 
 Project-SunUEFI (slwyts), e195e1c7f11a2beb89648abf5c74b72d9071a66d,
@@ -420,11 +420,11 @@ WCN7860 Wi-Fi and macOS network services
   The six WCN7860 firmware files are stock inputs listed below.
 
 OnePlus stock firmware and configuration
-  firmware/vendor/erhai contains unmodified members of the OnePlus Pad 2 Pro
+  firmware/soc/sm8750 contains unmodified members of the OnePlus Pad 2 Pro
   C.34 update: SecParti.cfg, four Adreno 830 files, six WCN7860 files, the
   NT36536 touch firmware and the Iris VPU video firmware.
   pins/vendor-firmware.lock.toml records each partition, member, size, SHA-256
-  and license provenance. firmware/vendor/erhai/sensors holds the 157 stock
+  and license provenance. firmware/soc/sm8750/sensors holds the 157 stock
   sensor registry configuration files from vendor.img and odm.img, recorded
   the same way in pins/sensors.lock.toml; the installer combines them with
   each tablet's own persist registry into its sensor pack. Original vendor
@@ -435,7 +435,7 @@ OnePlus stock firmware and configuration
   No separate license text was identified for members labeled
   LicenseRef-OnePlus-C34-Stock. The byte-identical linux-firmware GMU image
   is also distributed under LICENSE.qcom, accompanied by NOTICE.qcom.
-  Both upstream texts are included in firmware/vendor/erhai/, from
+  Both upstream texts are included in firmware/soc/sm8750/, from
   LICENSES/ of kernel-firmware/linux-firmware
   16a7a3f83c2f83239b0395faac8da4acbbbb0ffe, which carries the GMU image as
   qcom/gen80000_gmu.bin.
@@ -615,12 +615,12 @@ Erhai built-in microphone
   and input frontend come from drivers/soc/audio/PianoAudio.
 
 Erhai physical buttons (PianoInput)
-  drivers/board/erhai/input adapts Leo Zhang's PianoInput (package/PianoInput,
+  devices/oneplus13/drivers/input adapts Leo Zhang's PianoInput (package/PianoInput,
   BSD-2-Clause-Patent) at the pinned native driver revision to read the board's
-  PON (KPDPWR/RESIN) and PM8550 GPIO6 button mapping from boards/erhai/board.toml.
-  drivers/board/erhai/input holds package/PianoInput and
+  PON (KPDPWR/RESIN) and PM8550 GPIO6 button mapping from devices/oneplus13/board.toml.
+  devices/oneplus13/drivers/input holds package/PianoInput and
   package/common/PianoIrq.h unchanged without the package/ prefix
-  (drivers/board/erhai/input/ORIGIN.toml); the three package/include headers
+  (devices/oneplus13/drivers/input/ORIGIN.toml); the three package/include headers
   it uses are those of drivers/soc/power, the same files.
 
 Native DPU and display interface
@@ -790,7 +790,7 @@ Stock redistribution status
   other files. Source availability and hashes do not establish permission.
 
 Board device tree
-  boards/erhai/erhai.dts adapts dts/piano.dts from
+  devices/oneplus13/erhai.dts adapts dts/piano.dts from
   lenzhang/UniXNU-xiaomipad8pro 2438556c77c90c22c7b76e57eb8b40c44b35f1af
   (BSD-3-Clause). LICENSES/BSD-3-Clause.txt provides the license terms;
   copyright and attribution remain with each source file and its origin.

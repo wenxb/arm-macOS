@@ -18,7 +18,7 @@ ROW_RE = re.compile(r'\s*\{"([^"]+)",\s*(0x[0-9a-fA-F]+)\w*,\s*(0x[0-9a-fA-F]+)\
 
 
 def board_table_text():
-    patch = (REPO / 'firmware/erhai/uefi-erhai.patch').read_text()
+    patch = (REPO / 'devices/oneplus13/firmware/uefi/uefi-erhai.patch').read_text()
     body = patch.split('+++ b/Platforms/OnePlus/erhaiPkg/Library/MemoryMapLib/MemoryMapLib.c\n', 1)[1]
     body = body.split('\ndiff --git', 1)[0].splitlines()[1:]
     return ''.join(line[1:] + '\n' for line in body if line.startswith('+'))

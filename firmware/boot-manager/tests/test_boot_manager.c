@@ -511,7 +511,7 @@ static void test_terminal_and_launcher_outcomes(void)
 
 static void test_erhai_buttons_logic(void)
 {
-    /* boards/erhai/board.toml [input]: KPDPWR 0x80, RESIN (vol_up) 0x40, GPIO6 (vol_down, active-low) 0x01. */
+    /* devices/oneplus13/board.toml [input]: KPDPWR 0x80, RESIN (vol_up) 0x40, GPIO6 (vol_down, active-low) 0x01. */
     const struct erhai_btn_board erhai = { 0x80U, 0x40U, 0x00U, 0x01U, 0x00U };
 
     assert(erhai_buttons_decode(0x00U, 0x01U, &erhai) == 0U);

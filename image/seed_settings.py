@@ -129,7 +129,7 @@ def files(settings, originals):
             if not re.fullmatch(r'[A-Za-z_]+(?:/[A-Za-z0-9_+-]+)*', zone):
                 raise ValueError(f'invalid time zone {zone!r}')
             yield 'private/etc/localtime', ('/var/db/timezone/zoneinfo/' + zone).encode(), SYMLINK, 0, 0
-        board = tomllib.loads((Path(__file__).resolve().parents[1] / 'boards/erhai/board.toml').read_text())
+        board = tomllib.loads((Path(__file__).resolve().parents[1] / 'devices/oneplus13/board.toml').read_text())
         yield updated('Library/Preferences/com.apple.keyboardtype.plist',
                       {'keyboardtype': dict(board['desktop']['keyboard_types'])})
         yield updated(SETUP, {'SkipSetupItems': SKIP_PANES})

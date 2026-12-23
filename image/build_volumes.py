@@ -36,7 +36,7 @@ from packed_ramdisk import pack
 import seed_settings as seed
 import system_disk
 
-BOARD = tomllib.loads((HERE.parent / 'boards/erhai/board.toml').read_text())
+BOARD = tomllib.loads((HERE.parent / 'devices/oneplus13/board.toml').read_text())
 # The kernel mounts Data and Preboot by these UUIDs (Data: kern_exec.c XNU_OWNER_DATA_VOLUME_UUID; Preboot: the board's
 # /chosen/owner-preboot-uuid) and the project image by its own.
 UUID = {'Data': '8748FE31-7E7F-4BFA-A7E2-7A4F5E14D0F6', 'Preboot': BOARD['adt']['chosen']['string']['owner-preboot-uuid'],

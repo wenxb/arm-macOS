@@ -379,7 +379,7 @@ inline bool wmiMacUsable(const uint8_t *mac)
 
 // The tablet's Wi-Fi address, en0's and the station's: /chosen/mac-address-wifi0 (CHOSEN, LENGTH bytes), which the loader
 // fills per tablet and writes to NVRAM ROM as well, when it is a usable address; else the build's placeholder, the value
-// boards/erhai/board.toml gives that property (an image booted without the tablet's identity keeps it).
+// devices/oneplus13/board.toml gives that property (an image booted without the tablet's identity keeps it).
 enum class BoardMac { own, placeholder, unusable };
 constexpr uint8_t kBoardPlaceholderMac[6] = {0x02, 0x50, 0x49, 0x41, 0x4e, 0x01};
 inline BoardMac boardMacFrom(const uint8_t *chosen, uint32_t length, uint8_t *mac)

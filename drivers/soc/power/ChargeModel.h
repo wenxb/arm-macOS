@@ -61,7 +61,7 @@ struct ChargeModel {
     // The port as a USB source (qcom_battmgr_otg_init and qcom_battmgr_otg_worker at
     // erhai-v0.12.2): when otgBoostMa > 0, the firmware detects a sink after the AP
     // enabled source detection, then asks for VBUS with a notification; the AP switches
-    // the boost with otgBoostMa (boards/erhai/board.toml [power].otg_boost_ma).
+    // the boost with otgBoostMa (devices/oneplus13/board.toml [power].otg_boost_ma).
     bool otgRequest = false;          // the firmware's last OTG notification: a sink wants VBUS
     bool otgReady = false;            // source detection enabled since the service came up
     bool otgVbus = false;             // the boost as last acknowledged

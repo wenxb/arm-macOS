@@ -22,7 +22,7 @@ def main():
     args = parser.parse_args()
     pins = tomllib.loads((ROOT / "pins/firmware.lock.toml").read_text())
     # linux0922/UniXNU-erhai's board package (see NOTICE).
-    patch = (ROOT / "firmware/erhai/uefi-erhai.patch").read_bytes()
+    patch = (ROOT / "devices/oneplus13/firmware/uefi/uefi-erhai.patch").read_bytes()
     args.output.mkdir(parents=True, exist_ok=False)
     for tree in pins["tree"]:
         path = tree["path"]

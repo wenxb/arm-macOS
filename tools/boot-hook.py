@@ -31,7 +31,7 @@ import tomllib
 import zlib
 
 REPO = Path(__file__).resolve().parents[1]
-DEFAULT_BOARD = REPO / 'boards/erhai/board.toml'
+DEFAULT_BOARD = REPO / 'devices/oneplus13/board.toml'
 DEFAULT_AVBTOOL = REPO / 'tools/build-support/avbtool.py'
 
 PAGE = 4096

@@ -11,7 +11,7 @@ work = Path('/build/audio')
 source = repo / 'drivers/soc/audio/Sm8750Audio'
 stage = work / 'output-frontend'
 stage.mkdir(exist_ok=True)
-channels = tomllib.loads((repo/'boards/erhai/board.toml').read_text())['audio']['capture']['channels']
+channels = tomllib.loads((repo/'devices/oneplus13/board.toml').read_text())['audio']['capture']['channels']
 if channels != 2:
     raise SystemExit('The Erhai capture transport exposes interleaved stereo')
 (stage/'ErhaiAudioFrontend.h').write_text('// SPDX-License-Identifier: BSD-2-Clause-Patent\n'

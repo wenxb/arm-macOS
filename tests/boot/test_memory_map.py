@@ -19,7 +19,7 @@ FIRMWARE_OWNED = {'CPU_Vectors', 'Info_Blk', 'Log_Buffer'}
 
 
 def board_table():
-    patch = (REPO / 'firmware/erhai/uefi-erhai.patch').read_text()
+    patch = (REPO / 'devices/oneplus13/firmware/uefi/uefi-erhai.patch').read_text()
     body = patch.split('+++ b/Platforms/OnePlus/erhaiPkg/Library/MemoryMapLib/MemoryMapLib.c\n', 1)[1]
     body = body.split('\ndiff --git', 1)[0].splitlines()[1:]
     return ''.join(line[1:] + '\n' for line in body if line.startswith('+'))
@@ -48,7 +48,7 @@ class MemoryMapTest(unittest.TestCase):
         cls.base = rows(board_table())
         cls.layout = MEMORY['physical_layout'](*(MEMORY['extract'](LIVE)[key] for key in ('banks', 'granted', 'reserved')))
         cls.staged = rows(ORACLE['fd_map'](cls.layout, board_table())[0])
-        board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+        board = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())
         cls.carve_outs = sorted((base, base + size, name) for name, base, size in board['sensors']['reserved'])
         cls.processors = [(board['adsp']['image_base'], board['adsp']['image_base'] + board['adsp']['image_size']),
                           (board['adsp']['dtb_base'], board['adsp']['dtb_base'] + board['adsp']['dtb_size']),
@@ -85,7 +85,7 @@ class MemoryMapTest(unittest.TestCase):
 
     def test_board_dts_holds_stock_no_map_regions(self):
         # The memory map is usually collected in Ubuntu, whose device tree lacks some stock no-map nodes;
-        # boards/erhai/erhai.dts alone must still hold every no-map region of the stock live tree.
+        # devices/oneplus13/erhai.dts alone must still hold every no-map region of the stock live tree.
         live = MEMORY['extract'](LIVE)
         bare = MEMORY['physical_layout'](live['banks'], live['granted'], [])
         for a, b in live['reserved']:

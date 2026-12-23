@@ -16,7 +16,7 @@ import tomllib
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
-BOARD = ROOT / "boards/erhai"
+BOARD = ROOT / "devices/oneplus13"
 ADT = ROOT / "boot/adt"
 BASE_ARGS = "-v pstore-console=0xAFFFA0000 pstore-console-size=0x40000"
 # The build carries no tablet's identity. XNU derives the hardware UUID (and the Bluetooth address) from

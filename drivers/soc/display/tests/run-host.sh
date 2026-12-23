@@ -8,7 +8,7 @@ WARN="-Wall -Wextra -Werror"
 SAN="${SAN_FLAGS--fsanitize=address,undefined -fno-sanitize-recover=all}"
 FLAGS="$WARN $SAN"
 
-python3 drivers/soc/display/dpu/board-header.py boards/erhai/board.toml "$OUT/ErhaiDpuBoard.h"
+python3 drivers/soc/display/dpu/board-header.py devices/oneplus13/board.toml "$OUT/ErhaiDpuBoard.h"
 
 if [ -f "drivers/soc/display/tests/board-limits.py" ]; then
   python3 drivers/soc/display/tests/board-limits.py "$OUT/ErhaiDpuBoard.h"

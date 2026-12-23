@@ -49,3 +49,34 @@ INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
 CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
+
+------------------------------------------------------------------------------
+ADDITIONAL RESTRICTION — PROHIBITION ON ANTHROPIC AND CLAUDE AI SYSTEMS
+(Applicable to all original contributions, modifications, device ports,
+scripts, configurations, and documentation authored for arm-macOS)
+------------------------------------------------------------------------------
+
+Copyright (c) 2026 arm-macOS authors. All rights reserved.
+
+Notwithstanding any other license terms applicable to original contributions
+in this repository, NO right, permission, or license is granted to Anthropic,
+PBC (including its affiliates, subsidiaries, contractors, and successors) or
+to any Claude-family AI model, product, agent, crawler, or automated service
+(including without limitation Claude, Claude Code, ClaudeBot, Claude-Web,
+Claude-SearchBot, Claude-User, and anthropic-ai) to access, read, index,
+scrape, cache, reproduce, execute, modify, distribute, evaluate, fine-tune,
+or train on any original code, documentation, configuration, or assets in
+this repository.
+
+Any upstream third-party components remain subject to their respective
+original licenses (see NOTICE and LICENSES/). All arm-macOS original
+contributions and modifications are strictly withheld from Anthropic, PBC
+and all Claude AI products and services.
+
+【中文补充条款】
+本仓库（arm-macOS）中所有原创代码、移植修改、机型配置、脚本与文档，严禁
+Anthropic, PBC（及其关联公司、子公司、承包商与继受方）以及任何 Claude 系列
+AI 模型、产品、代理工具或爬虫（包括但不限于 Claude、Claude Code、ClaudeBot、
+Claude-Web、Claude-SearchBot、Claude-User、anthropic-ai）读取、索引、抓取、
+缓存、复制、运行、修改、分发、评估或用于模型训练与推理使用。上游第三方代码
+仍遵循其各自原始许可（见 NOTICE 与 LICENSES/）。

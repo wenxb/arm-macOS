@@ -193,7 +193,7 @@ class BuiltinShaderPackTest(unittest.TestCase):
                         product.parent.mkdir(parents=True)
                         product.write_bytes(b'fixture')
 
-                with (mock.patch.multiple(TURNIP, ROOT=root, BUILD=build, BOARD=REPO / 'boards/erhai/board.toml',
+                with (mock.patch.multiple(TURNIP, ROOT=root, BUILD=build, BOARD=REPO / 'devices/oneplus13/board.toml',
                                           builtin_source_id=mock.Mock(return_value=SOURCE_ID)),
                       mock.patch.dict(os.environ, {'MACOS_SDK': tmp}),
                       mock.patch.object(sys, 'argv', ['turnip.py', f'--builtin-pack={staged}']),

@@ -5,7 +5,7 @@
 
 ## 板级输入
 
-`boards/erhai/board.toml` 的 `[camera]` 节是板级参数的唯一来源，给出全部必需字段及九个供电记录的固定顺序；重复的 DOVDD/AVDD 记录对应同一物理电源，双摄由同一个 sequence lock 串行化。`board-header.py BOARD OUTPUT` 只读取传入的 TOML，不使用内置机型默认值。
+`devices/oneplus13/board.toml` 的 `[camera]` 节是板级参数的唯一来源，给出全部必需字段及九个供电记录的固定顺序；重复的 DOVDD/AVDD 记录对应同一物理电源，双摄由同一个 sequence lock 串行化。`board-header.py BOARD OUTPUT` 只读取传入的 TOML，不使用内置机型默认值。
 
 后摄：CCI0 master 1，地址 0x36，GPIO115/116，MCLK1/GPIO90，复位 PPID 0x88c，PHY4/600 MHz。前摄：GPIO4/5 软件 I²C，地址 0x10，MCLK4/GPIO93，TLMM7 复位，PHY5/368 MHz。两颗均为四条数据通道、24 MHz MCLK。
 

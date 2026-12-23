@@ -14,7 +14,7 @@ expands LZMA-compressed sections and nested volumes, and writes:
   <out>/uefiplat.cfg                           copied out when present
 
 Board packages select modules by UI name. Keep the full extracted tree local.
-The Erhai build uses the pinned SecParti.cfg member in firmware/vendor/erhai/.
+The Erhai build uses the pinned SecParti.cfg member in firmware/soc/sm8750/.
 
 Standard library only; the input is treated as untrusted data.
 """

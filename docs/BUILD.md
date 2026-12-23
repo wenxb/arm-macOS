@@ -725,7 +725,7 @@ python3 tools/install restore-android --serial SERIAL \
 
 ### 输入
 
-随仓提供的原厂固件在 `firmware/vendor/erhai/`：C.34 的 UEFI 配置、四个 Adreno 固件、六个 WCN7860 文件、NT36536 触控固件和 Iris VPU 视频固件。构建直接读取并核对它们。原厂分区、成员路径和 SHA-256 见[固件清单](../pins/vendor-firmware.lock.toml)。另有一些固件不打包，由驱动在平板上从原厂分区读取：ADSP 固件来自 `modem_a`（读不到时用 `modem_b`），蓝牙固件来自 `bluetooth_a`；传感器校准由安装器从 `persist` 读取后为每台平板生成。
+随仓提供的原厂固件在 `firmware/soc/sm8750/`：C.34 的 UEFI 配置、四个 Adreno 固件、六个 WCN7860 文件、NT36536 触控固件和 Iris VPU 视频固件。构建直接读取并核对它们。原厂分区、成员路径和 SHA-256 见[固件清单](../pins/vendor-firmware.lock.toml)。另有一些固件不打包，由驱动在平板上从原厂分区读取：ADSP 固件来自 `modem_a`（读不到时用 `modem_b`），蓝牙固件来自 `bluetooth_a`；传感器校准由安装器从 `persist` 读取后为每台平板生成。
 
 其余输入放在 `--inputs` 指定的目录，缺少的固定依赖由构建按需下载。版本、URL、文件名和 SHA-256 见 `pins/kernel-build.lock.toml`、`pins/apple.lock.toml` 和 `pins/firmware.lock.toml`。
 

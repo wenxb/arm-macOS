@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # Stock sensor registry configuration, model-wide ROM data served to the ADSP sensor
-# image. Paths are relative to firmware/vendor/erhai/sensors/, in the layout the
+# image. Paths are relative to firmware/soc/sm8750/sensors/, in the layout the
 # pack generator reads (--rom-config): sns_reg.conf is vendor sns_reg_config,
 # config/ is vendor etc/sensors/config, odm-config/ is odm etc/sensor/config.
 [stock]

@@ -2,7 +2,7 @@
 # OUT is an external build directory; PACKAGE is the pinned upstream package tree.
 CXX ?= c++
 OUT ?= build
-BOARD ?= ../../../boards/erhai/board.toml
+BOARD ?= ../../../devices/oneplus13/board.toml
 CPPFLAGS += -I. -I$(OUT) -I../../common/rpmh -I../../common/include
 CXXFLAGS += -std=c++20 -O2 -Wall -Wextra -Werror -pthread
 HEADERS := $(wildcard *.h)

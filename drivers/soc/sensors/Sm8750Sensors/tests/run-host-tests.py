@@ -238,7 +238,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)
         subprocess.run([sys.executable, str(PKG.parent / 'board-header.py'),
-                        str(REPO / 'boards/erhai/board.toml'), str(out / 'ErhaiSensorsBoard.h')], check=True)
+                        str(REPO / 'devices/oneplus13/board.toml'), str(out / 'ErhaiSensorsBoard.h')], check=True)
         board_inc = ['-I', str(out)]
         src = lambda *names: [PKG / n for n in names]
         if 'wire' in want:

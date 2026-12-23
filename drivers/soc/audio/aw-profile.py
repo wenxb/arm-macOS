@@ -16,7 +16,7 @@ REQUIRED = {0x04, 0x05, 0x06}
 
 
 def parse(addr, expected_sha, chsel):
-    path = repo / f'firmware/vendor/oneplus13/audio/aw882308-{addr:02x}.bin'
+    path = repo / f'devices/oneplus13/firmware/vendor/audio/aw882308-{addr:02x}.bin'
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != expected_sha:
         raise ValueError(f'{path}: unexpected digest')
@@ -41,7 +41,7 @@ for addr, (sha, chsel) in sorted(TABLES.items()):
     rows.append(', '.join(f'{{0x{reg:02x},0x{value:04x}}}' for reg, value in pairs))
 
 Path(sys.argv[1]).write_text(
-    '// Generated from firmware/vendor/oneplus13/audio/aw882308-*.bin; see the adjacent .license files.\n'
+    '// Generated from devices/oneplus13/firmware/vendor/audio/aw882308-*.bin; see the adjacent .license files.\n'
     'static const struct { unsigned short reg, value; } profile[2][74] = {\n'
     + ''.join('    {' + row + '},\n' for row in rows) + '};\n'
 )

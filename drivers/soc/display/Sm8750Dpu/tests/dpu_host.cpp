@@ -465,7 +465,7 @@ static void testTiming()
   f.vsyncPeriod = 4620 * htotal;   // 60 Hz: the VFP doubled by a whole frame
   CHECK(viewIntf(f).vtotal == 4620 && viewIntf(f).vfp == 4620 - 2242);
 
-  // BOE AA569 120 Hz timing (boards/erhai/board.toml): single DSI link, compressed active 384 in 506 clocks, vtotal 3200.
+  // BOE AA569 120 Hz timing (devices/oneplus13/board.toml): single DSI link, compressed active 384 in 506 clocks, vtotal 3200.
   Soc soc;
   dsiTiming(soc, 0, 8, 50, 384, 64, 4, 12, 3168, 16);
   DsiRegs d{};

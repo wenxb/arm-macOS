@@ -14,7 +14,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "boot/menu"))
 import config as menu_config  # noqa: E402
 
-BOARD_STAGE0 = tomllib.loads((REPO / "boards/erhai/board.toml").read_text(encoding="utf-8"))["boot"]["stage0"]
+BOARD_STAGE0 = tomllib.loads((REPO / "devices/oneplus13/board.toml").read_text(encoding="utf-8"))["boot"]["stage0"]
 SDAM_OFFSET = int(BOARD_STAGE0["sdam_offset"])
 SDAM_STAGE_OFFSET = int(BOARD_STAGE0["sdam_stage_offset"])
 SDAM_OF_SUFFIX = BOARD_STAGE0["sdam_of_suffix"]
@@ -117,7 +117,7 @@ class BootSwitchTests(unittest.TestCase):
         cls.bin = cls.work / "boot-switch"
         subprocess.run(
             [sys.executable, str(REPO / "tools/boot-switch/build.py"), "--host", str(cls.bin),
-             str(REPO / "boards/erhai/board.toml"), "-fsanitize=address,undefined", "-fno-sanitize-recover=all"],
+             str(REPO / "devices/oneplus13/board.toml"), "-fsanitize=address,undefined", "-fno-sanitize-recover=all"],
             check=True,
         )
         cls.helper = cls.work / "mb_helper"

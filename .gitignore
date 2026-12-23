@@ -2,6 +2,7 @@
 /artifacts/
 /out/
 /cache/
+drivers/**/build/
 __pycache__/
 *.pyc
 *.pyo

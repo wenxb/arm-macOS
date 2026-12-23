@@ -9,7 +9,7 @@ import tomllib
 repo = Path('/project')
 here = Path(__file__).resolve().parent
 work = Path('/build/pump')
-board = tomllib.loads((repo/'boards/erhai/board.toml').read_text())
+board = tomllib.loads((repo/'devices/oneplus13/board.toml').read_text())
 pump = board['power']['pump']
 usbss = board['usb']['host']
 thermistors = {c['name'] for c in board['thermal']['connectors']}
@@ -24,7 +24,7 @@ def pins(pair):
 work.mkdir(exist_ok=True)
 (work/'ErhaiPumpBoard.h').write_text('\n'.join([
     '// SPDX-License-Identifier: BSD-2-Clause-Patent',
-    '// Generated from boards/erhai/board.toml [power.pump] and [usb.host].',
+    '// Generated from devices/oneplus13/board.toml [power.pump] and [usb.host].',
     '#pragma once',
     '#include <stdint.h>',
     '#include "PumpSession.h"',

@@ -406,7 +406,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
 
     def test_board_toml_scoping_for_turnip_torch_dp_camera_touch(self):
         repo = cloned_repo(self.root, ['boards', 'image', 'tools'])
-        board_path = repo / 'boards/erhai/board.toml'
+        board_path = repo / 'devices/oneplus13/board.toml'
         original = board_path.read_text()
         build_mod = runpy.run_path(str(repo / 'tools/build'))
 
@@ -449,7 +449,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             self.assertEqual(s[k], base[k], f'{k} unexpectedly changed on [display.panel] active edit')
 
         # 4. Changing [camera] affects camera only, not turnip/torch/dp/touch.
-        board_path.write_text(original.replace('rear_link_hz = 600000000', 'rear_link_hz = 500000000'))
+        board_path.write_text(original.replace('rear_link_hz = 731200000', 'rear_link_hz = 500000000'))
         s = snap()
         self.assertNotEqual(s['camera'], base['camera'])
         for k in ('turnip', 'metal', 'graphics', 'torch', 'dp', 'thermal', 'touch'):
@@ -571,7 +571,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         # kernel's XNU_OWNER_DATA_VOLUME_UUID (imported patch droidvm/0008, the Data volume the kernel mounts). The two
         # outside the board carry no cross-reference: build_volumes.py's bytes key the Data seed, so an edit there rebuilds
         # the system disk, and the imported patch is not edited.
-        board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['adt']['chosen']['string']['boot-uuid']
+        board = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())['adt']['chosen']['string']['boot-uuid']
         uuid = next(node.value for node in ast.parse((REPO / 'image/build_volumes.py').read_text()).body
                     if isinstance(node, ast.Assign) and getattr(node.targets[0], 'id', None) == 'UUID')
         disk = next(v.value for k, v in zip(uuid.keys, uuid.values) if getattr(k, 'value', None) == 'Data')
@@ -729,7 +729,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         repo = cloned_repo(self.root, ['tools', 'drivers'])
         build_mod = runpy.run_path(str(repo / 'tools/build'))
         t0 = build_mod['touch_version']()
-        p = repo / 'drivers/board/erhai/touch/board-header.py'
+        p = repo / 'devices/oneplus13/drivers/touch/board-header.py'
         p.write_text(p.read_text() + '\n# touch test\n')
         self.assertNotEqual(build_mod['touch_version'](), t0)
 
@@ -849,7 +849,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.assertEqual(util['version'](), u0)
 
         # Wi-Fi userland tracks wifi-services and [wifi.firmware], ignores unrelated [thermal].
-        board_path = repo / 'boards/erhai/board.toml'
+        board_path = repo / 'devices/oneplus13/board.toml'
         orig_board = board_path.read_text()
         board_path.write_text(orig_board.replace('settle_us = 200', 'settle_us = 250'))
         self.assertEqual(wifi['artifacts_version'](), w0)
@@ -946,8 +946,8 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             'boot/darwin/DarwinBundle.h',
             'boot/darwin/ErhaiMemoryFdt.h',
             'boot/darwin/ErhaiMemoryFdt.c',
-            'firmware/erhai/RtPropertiesLib.c',
-            'firmware/erhai/RtPropertiesLib.inf',
+            'devices/oneplus13/firmware/uefi/RtPropertiesLib.c',
+            'devices/oneplus13/firmware/uefi/RtPropertiesLib.inf',
             'tools/fw-prepare-diagnostic.py',
             'tools/boot-stage-darwin.py',
             'tools/fw-compile-diagnostic.sh',
@@ -990,7 +990,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
 
         # Scoped board.toml: [boot.stage0] sdam_offset invalidates firmware + utilities and feeds ADT /chosen/erhai-boot;
         # unrelated [thermal] invalidates neither.
-        board_file = repo / 'boards/erhai/board.toml'
+        board_file = repo / 'devices/oneplus13/board.toml'
         orig_board = board_file.read_text()
         self.assertNotIn('erhai-boot', orig_board)
         id_out = self.root / 'board-identity.toml'

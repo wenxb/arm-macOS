@@ -37,7 +37,7 @@ def _image_tools_digest(tools):
 
 def disk_cache_key(root_identity, data_digest, size_mib, tools):
     """The system disk: its system part (root_inputs), what fills its Data volume, its size and the tools that write it."""
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+    board = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())
     meta = {'root_identity': root_identity, 'data_digest': data_digest, 'size_mib': size_mib,
             'keyboard_types': board['desktop']['keyboard_types'], 'tools': _image_tools_digest(tools)}
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())

@@ -135,12 +135,12 @@ def compiler_inputs(group=None):
 
 
 def version():
-    board = tomllib.loads((PROJECT/'boards/erhai/board.toml').read_text())
+    board = tomllib.loads((PROJECT/'devices/oneplus13/board.toml').read_text())
     digest = hashlib.sha256(repr((board['audio'], board['adsp'])).encode())
     digest.update(compiler_inputs('audio'))
-    files = [LOCK, Path(__file__), PROJECT/'firmware/vendor/erhai/audio/aw88261_acf.bin',
-             PROJECT/'firmware/vendor/oneplus13/audio/aw882308-34.bin',
-             PROJECT/'firmware/vendor/oneplus13/audio/aw882308-35.bin',
+    files = [LOCK, Path(__file__), PROJECT/'firmware/soc/sm8750/audio/aw88261_acf.bin',
+             PROJECT/'devices/oneplus13/firmware/vendor/audio/aw882308-34.bin',
+             PROJECT/'devices/oneplus13/firmware/vendor/audio/aw882308-35.bin',
              PROJECT/'drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h']
     power = PROJECT/'drivers/soc/power'
     sources = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))['sources']

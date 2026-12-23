@@ -14,7 +14,7 @@ import tomllib
 ROOT = Path('/build/turnip')
 LLVM = Path('/usr/lib/llvm-21/bin')
 LINKER = '/opt/apple-toolchain/bin/aarch64-apple-darwin-ld'
-BOARD = Path('/project/boards/erhai/board.toml')
+BOARD = Path('/project/devices/oneplus13/board.toml')
 BUILD = ROOT / 'compile'
 
 # Matches tu_builtin_cache.cc: the source id is followed by the GPU/compiler identity.

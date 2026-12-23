@@ -88,13 +88,13 @@ class Compose(unittest.TestCase):
         self.stage0.write_bytes(
             b'\x1f\x20\x03\xd5' * 4 + H['STAGE0_META_MAGIC'] + bytes(H['STAGE0_META_BYTES'] - 16 + H['STAGE0_STACK_BYTES'])
         )
-        base_board = (REPO / 'boards/erhai/board.toml').read_text(encoding='utf-8')
+        base_board = (REPO / 'devices/oneplus13/board.toml').read_text(encoding='utf-8')
         self.board = self.root / 'board.toml'
         self.board.write_text(
             base_board.replace('boot_bytes = 0x6000000', f'boot_bytes = {BOARD["boot_bytes"]:#x}'),
             encoding='utf-8',
         )
-        self.gop = REPO / 'boards/erhai/gop.toml'
+        self.gop = REPO / 'devices/oneplus13/gop.toml'
 
     def test_v2_boot_and_avb_seal_round_trip(self):
         kernel = arm64_image(b'bootshim-payload')

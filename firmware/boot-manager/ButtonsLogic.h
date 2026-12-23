@@ -35,7 +35,7 @@ enum erhai_btn_event {
     ERHAI_BTN_EVENT_ESC   = 4
 };
 
-/* Board bit masks populated from boards/erhai/board.toml [input]. */
+/* Board bit masks populated from devices/oneplus13/board.toml [input]. */
 struct erhai_btn_board {
     btn_u8 pon_power_bit;
     btn_u8 pon_vol_up_bit;

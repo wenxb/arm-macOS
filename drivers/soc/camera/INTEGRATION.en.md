@@ -5,7 +5,7 @@
 
 ## Board input
 
-`[camera]` in `boards/erhai/board.toml` is the single source for board parameters. It lists every required field and the fixed order of nine rail records. Duplicate DOVDD/AVDD entries refer to the same physical supplies; one sequence lock serializes both cameras. `board-header.py BOARD OUTPUT` reads only the supplied TOML, without built-in board defaults.
+`[camera]` in `devices/oneplus13/board.toml` is the single source for board parameters. It lists every required field and the fixed order of nine rail records. Duplicate DOVDD/AVDD entries refer to the same physical supplies; one sequence lock serializes both cameras. `board-header.py BOARD OUTPUT` reads only the supplied TOML, without built-in board defaults.
 
 Rear: CCI0 master 1, address 0x36, GPIO115/116, MCLK1/GPIO90, reset PPID 0x88c, PHY4 at 600 MHz. Front: software I²C GPIO4/5, address 0x10, MCLK4/GPIO93, reset TLMM7, PHY5 at 368 MHz. Both use four lanes and 24 MHz MCLK.
 

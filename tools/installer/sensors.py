@@ -12,7 +12,7 @@ import sys
 import tarfile
 
 REPO = Path(__file__).resolve().parents[2]
-ROM = REPO / 'firmware/vendor/erhai/sensors'
+ROM = REPO / 'firmware/soc/sm8750/sensors'
 GENERATOR = REPO / 'drivers/soc/sensors/make-erhai-sensor-pack.py'
 PACK = 'EFI/DARWIN/erhai-sensors.pack'
 

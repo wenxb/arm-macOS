@@ -12,7 +12,7 @@
 
 [[test]]
 name = "read-only-syscfg"
-paths = ["boards/erhai/board.toml", "drivers/common/platform/", "tools/build-support/drivers.py", "tests/collection/syscfg/", "tests/collection/test_syscfg.py"]
+paths = ["devices/oneplus13/board.toml", "drivers/common/platform/", "tools/build-support/drivers.py", "tests/collection/syscfg/", "tests/collection/test_syscfg.py"]
 run = '''
 python3 -m unittest discover -s tests/collection -p test_syscfg.py
 c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Itests/collection/syscfg tests/collection/syscfg/start.cpp -o "$OUT/t"
@@ -26,33 +26,33 @@ run = "python3 -m unittest discover -s tests/collection"
 
 [[test]]
 name = "keyboard-cover-state"
-paths = ["drivers/board/erhai/keyboard/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all drivers/board/erhai/keyboard/tests/cover-state.cpp -o $OUT/t && $OUT/t"
+paths = ["devices/oneplus13/drivers/keyboard/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all devices/oneplus13/drivers/keyboard/tests/cover-state.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "keyboard-gestures"
-paths = ["drivers/board/erhai/keyboard/", "boards/erhai/board.toml"]
+paths = ["devices/oneplus13/drivers/keyboard/", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/board/erhai/keyboard/board-header.py boards/erhai/board.toml "$OUT/KeyboardBoard.h"
-c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" drivers/board/erhai/keyboard/tests/gestures.cpp -o "$OUT/t"
+python3 devices/oneplus13/drivers/keyboard/board-header.py devices/oneplus13/board.toml "$OUT/KeyboardBoard.h"
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" devices/oneplus13/drivers/keyboard/tests/gestures.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
 [[test]]
 name = "keyboard-native-trackpad"
-paths = ["drivers/board/erhai/keyboard/", "boards/erhai/board.toml"]
+paths = ["devices/oneplus13/drivers/keyboard/", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/board/erhai/keyboard/board-header.py boards/erhai/board.toml "$OUT/KeyboardBoard.h"
-c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" drivers/board/erhai/keyboard/tests/native-trackpad.cpp -o "$OUT/t"
+python3 devices/oneplus13/drivers/keyboard/board-header.py devices/oneplus13/board.toml "$OUT/KeyboardBoard.h"
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" devices/oneplus13/drivers/keyboard/tests/native-trackpad.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
 [[test]]
 name = "keyboard-ble"
-paths = ["drivers/board/erhai/keyboard/", "boards/erhai/board.toml"]
+paths = ["devices/oneplus13/drivers/keyboard/", "devices/oneplus13/board.toml"]
 run = '''
-kbd=drivers/board/erhai/keyboard
-python3 "$kbd/board-header.py" boards/erhai/board.toml "$OUT/KeyboardBoard.h"
+kbd=devices/oneplus13/drivers/keyboard
+python3 "$kbd/board-header.py" devices/oneplus13/board.toml "$OUT/KeyboardBoard.h"
 for suite in ble-contacts ble-reports; do
     c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -I"$kbd" "$kbd/tests/$suite.cpp" -o "$OUT/t" || exit 1
     "$OUT/t" || exit 1
@@ -61,90 +61,90 @@ done
 
 [[test]]
 name = "keyboard-layout"
-paths = ["drivers/board/erhai/keyboard/", "boards/erhai/board.toml"]
+paths = ["devices/oneplus13/drivers/keyboard/", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/board/erhai/keyboard/board-header.py boards/erhai/board.toml "$OUT/KeyboardBoard.h"
-c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" drivers/board/erhai/keyboard/tests/key-layout.cpp -o "$OUT/t"
+python3 devices/oneplus13/drivers/keyboard/board-header.py devices/oneplus13/board.toml "$OUT/KeyboardBoard.h"
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" devices/oneplus13/drivers/keyboard/tests/key-layout.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
 [[test]]
 name = "keyboard-touchpad-wire"
-paths = ["drivers/board/erhai/keyboard/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all drivers/board/erhai/keyboard/tests/touchpad-wire.cpp -o $OUT/t && $OUT/t"
+paths = ["devices/oneplus13/drivers/keyboard/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all devices/oneplus13/drivers/keyboard/tests/touchpad-wire.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "touch-stylus"
-paths = ["drivers/board/erhai/touch/", "drivers/common/include/TouchRotation.h"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/common/include drivers/board/erhai/touch/tests/stylus.cpp -o $OUT/t && $OUT/t"
+paths = ["devices/oneplus13/drivers/touch/", "drivers/common/include/TouchRotation.h"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/common/include devices/oneplus13/drivers/touch/tests/stylus.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "touch-native"
-paths = ["drivers/board/erhai/touch/", "drivers/common/include/TouchRotation.h", "boards/erhai/board.toml"]
+paths = ["devices/oneplus13/drivers/touch/", "drivers/common/include/TouchRotation.h", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/board/erhai/touch/board-header.py boards/erhai/board.toml "$OUT/TouchBoard.h"
-c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/touch -Idrivers/common/include -I"$OUT" drivers/board/erhai/touch/tests/native-touch.cpp -o "$OUT/t"
+python3 devices/oneplus13/drivers/touch/board-header.py devices/oneplus13/board.toml "$OUT/TouchBoard.h"
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idevices/oneplus13/drivers/touch -Idrivers/common/include -I"$OUT" devices/oneplus13/drivers/touch/tests/native-touch.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
 [[test]]
 name = "touch-irq"
-paths = ["drivers/board/erhai/touch/", "drivers/common/tlmm/", "drivers/common/irq/", "boards/erhai/board.toml"]
+paths = ["devices/oneplus13/drivers/touch/", "drivers/common/tlmm/", "drivers/common/irq/", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/board/erhai/touch/board-header.py boards/erhai/board.toml "$OUT/TouchBoard.h"
-c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/touch -Idrivers/common/tlmm -Idrivers/common/irq -I"$OUT" drivers/board/erhai/touch/tests/irq.cpp -o "$OUT/t"
+python3 devices/oneplus13/drivers/touch/board-header.py devices/oneplus13/board.toml "$OUT/TouchBoard.h"
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idevices/oneplus13/drivers/touch -Idrivers/common/tlmm -Idrivers/common/irq -I"$OUT" devices/oneplus13/drivers/touch/tests/irq.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
 [[test]]
 name = "input-buttons"
-paths = ["drivers/board/erhai/input/", "drivers/common/include/", "boards/erhai/board.toml"]
+paths = ["devices/oneplus13/drivers/input/", "drivers/common/include/", "devices/oneplus13/board.toml"]
 run = '''
-python3 -c 'import tomllib, sys; print("#pragma once"); [print(f"#define ERHAI_INPUT_{k.upper()} {v:#x}u") for k, v in tomllib.load(open(sys.argv[1], "rb"))["input"].items()]' boards/erhai/board.toml > "$OUT/ErhaiInputBoard.h"
-c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/input/ErhaiButtons -Idrivers/common/include -Idrivers/common/irq -I"$OUT" drivers/board/erhai/input/ErhaiButtons/tests/buttons_host.cpp -o "$OUT/t"
+python3 -c 'import tomllib, sys; print("#pragma once"); [print(f"#define ERHAI_INPUT_{k.upper()} {v:#x}u") for k, v in tomllib.load(open(sys.argv[1], "rb"))["input"].items()]' devices/oneplus13/board.toml > "$OUT/ErhaiInputBoard.h"
+c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idevices/oneplus13/drivers/input/ErhaiButtons -Idrivers/common/include -Idrivers/common/irq -I"$OUT" devices/oneplus13/drivers/input/ErhaiButtons/tests/buttons_host.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
 [[test]]
 name = "touch-wake"
-paths = ["drivers/board/erhai/touch/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/touch drivers/board/erhai/touch/tests/wake.cpp -o $OUT/t && $OUT/t"
+paths = ["devices/oneplus13/drivers/touch/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idevices/oneplus13/drivers/touch devices/oneplus13/drivers/touch/tests/wake.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "touch-display-sync"
-paths = ["drivers/board/erhai/touch/", "drivers/common/include/Sm8750DisplayFollow.h", "drivers/common/include/tests/display_follow_fixture.h", "boards/erhai/board.toml"]
+paths = ["devices/oneplus13/drivers/touch/", "drivers/common/include/Sm8750DisplayFollow.h", "drivers/common/include/tests/display_follow_fixture.h", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/board/erhai/touch/board-header.py boards/erhai/board.toml "$OUT/TouchBoard.h"
+python3 devices/oneplus13/drivers/touch/board-header.py devices/oneplus13/board.toml "$OUT/TouchBoard.h"
 mkdir -p "$OUT/host/IOKit" "$OUT/host/libkern/c++"
 for h in IOKit/IOLib.h IOKit/IOLocks.h IOKit/IOMessage.h IOKit/IONotifier.h IOKit/IOService.h libkern/c++/OSBoolean.h libkern/c++/OSNumber.h libkern/c++/OSString.h; do
   echo '#include "display_follow_fixture.h"' > "$OUT/host/$h"
 done
-c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT/host" -I"$OUT" -Idrivers/common/include/tests -Idrivers/common/include -Idrivers/board/erhai/touch drivers/board/erhai/touch/tests/display-sync.cpp -o "$OUT/t"
+c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT/host" -I"$OUT" -Idrivers/common/include/tests -Idrivers/common/include -Idevices/oneplus13/drivers/touch devices/oneplus13/drivers/touch/tests/display-sync.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
 [[test]]
 name = "touch-spi-timing"
-paths = ["drivers/board/erhai/touch/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/touch drivers/board/erhai/touch/tests/spi-timing.cpp -o $OUT/t && $OUT/t"
+paths = ["devices/oneplus13/drivers/touch/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idevices/oneplus13/drivers/touch devices/oneplus13/drivers/touch/tests/spi-timing.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "erhai-backlight"
-paths = ["drivers/board/erhai/backlight/", "boards/erhai/board.toml"]
+paths = ["devices/oneplus13/drivers/backlight/", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/board/erhai/backlight/generate.py boards/erhai/board.toml "$OUT/ErhaiBacklightBoard.h"
-c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -Idrivers/board/erhai/backlight drivers/board/erhai/backlight/tests/backlight.cpp -o "$OUT/t"
+python3 devices/oneplus13/drivers/backlight/generate.py devices/oneplus13/board.toml "$OUT/ErhaiBacklightBoard.h"
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -Idevices/oneplus13/drivers/backlight devices/oneplus13/drivers/backlight/tests/backlight.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
 [[test]]
 name = "erhai-pen-charger"
-paths = ["drivers/board/erhai/pen-charger/", "drivers/soc/power/PenLink.h", "drivers/common/tlmm/Sm8750TimedI2c.h", "boards/erhai/board.toml"]
+paths = ["devices/oneplus13/drivers/pen-charger/", "drivers/soc/power/PenLink.h", "drivers/common/tlmm/Sm8750TimedI2c.h", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/board/erhai/pen-charger/compile.py --header boards/erhai/board.toml "$OUT/ErhaiPenChargerBoard.h"
+python3 devices/oneplus13/drivers/pen-charger/compile.py --header devices/oneplus13/board.toml "$OUT/ErhaiPenChargerBoard.h"
 c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
-  -I"$OUT" -Idrivers/board/erhai/pen-charger -Idrivers/soc/power -Idrivers/common/tlmm \
-  drivers/board/erhai/pen-charger/tests/pen_charger.cpp -o "$OUT/t"
+  -I"$OUT" -Idevices/oneplus13/drivers/pen-charger -Idrivers/soc/power -Idrivers/common/tlmm \
+  devices/oneplus13/drivers/pen-charger/tests/pen_charger.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
@@ -201,9 +201,9 @@ run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 
 [[test]]
 name = "bluetooth-host"
-paths = ["drivers/soc/bluetooth/", "drivers/common/geni/", "boards/erhai/board.toml"]
+paths = ["drivers/soc/bluetooth/", "drivers/common/geni/", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/soc/wifi/board-header.py boards/erhai/board.toml "$OUT/ErhaiWifiBoard.h"
+python3 drivers/soc/wifi/board-header.py devices/oneplus13/board.toml "$OUT/ErhaiWifiBoard.h"
 c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT" -Idrivers/soc/bluetooth -Idrivers/soc/bluetooth/tests \
   drivers/soc/bluetooth/tests/bt_host.cpp -o "$OUT/bt_host"
@@ -212,9 +212,9 @@ c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 
 [[test]]
 name = "bluetooth-sleep-resume"
-paths = ["drivers/soc/bluetooth/", "drivers/common/geni/", "boards/erhai/board.toml"]
+paths = ["drivers/soc/bluetooth/", "drivers/common/geni/", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/soc/wifi/board-header.py boards/erhai/board.toml "$OUT/ErhaiWifiBoard.h"
+python3 drivers/soc/wifi/board-header.py devices/oneplus13/board.toml "$OUT/ErhaiWifiBoard.h"
 c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT" -Idrivers/soc/bluetooth -Idrivers/soc/bluetooth/tests \
   drivers/soc/bluetooth/tests/sleep_resume_host.cpp -o "$OUT/sleep_resume_host"
@@ -223,9 +223,9 @@ c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 
 [[test]]
 name = "bluetooth-bringup"
-paths = ["drivers/soc/bluetooth/", "drivers/common/geni/", "drivers/common/rpmh/", "drivers/common/fat/", "drivers/common/include/", "boards/erhai/board.toml"]
+paths = ["drivers/soc/bluetooth/", "drivers/common/geni/", "drivers/common/rpmh/", "drivers/common/fat/", "drivers/common/include/", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/soc/wifi/board-header.py boards/erhai/board.toml "$OUT/ErhaiWifiBoard.h"
+python3 drivers/soc/wifi/board-header.py devices/oneplus13/board.toml "$OUT/ErhaiWifiBoard.h"
 c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT" -Idrivers/soc/bluetooth -Idrivers/soc/bluetooth/tests \
   -Idrivers/common/rpmh -Idrivers/common/include \
@@ -243,14 +243,14 @@ cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 
 [[test]]
 name = "wifi-model-firmware"
-paths = ["drivers/soc/wifi/", "tools/build-support/wifi.py", "boards/erhai/board.toml"]
+paths = ["drivers/soc/wifi/", "tools/build-support/wifi.py", "devices/oneplus13/board.toml"]
 run = "python3 drivers/soc/wifi/tests/model_firmware.py"
 
 [[test]]
 name = "wifi-datapath"
 paths = ["drivers/soc/wifi/"]
 run = '''
-python3 drivers/soc/wifi/board-header.py boards/erhai/board.toml "$OUT/ErhaiWifiBoard.h"
+python3 drivers/soc/wifi/board-header.py devices/oneplus13/board.toml "$OUT/ErhaiWifiBoard.h"
 wifi=drivers/soc/wifi/Sm8750Wifi
 for test in drivers/soc/wifi/tests/datapath.cpp drivers/soc/wifi/tests/he.cpp \
             drivers/soc/wifi/tests/he_assoc.cpp "$wifi/tests/net_host.cpp" "$wifi/tests/dp_host.cpp" \
@@ -293,7 +293,7 @@ c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 
 [[test]]
 name = "camera"
-paths = ["drivers/soc/camera/", "drivers/common/rpmh/CmdDb.h", "boards/erhai/board.toml"]
+paths = ["drivers/soc/camera/", "drivers/common/rpmh/CmdDb.h", "devices/oneplus13/board.toml"]
 run = '''
 make -s -C drivers/soc/camera test OUT="$OUT" CXX="c++ -fsanitize=address,undefined -fno-sanitize-recover=all"
 '''
@@ -347,18 +347,18 @@ run = "cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 
 [[test]]
 name = "audio-audioreach"
-paths = ["drivers/soc/audio/Sm8750Audio/Sm8750AudioReach.", "drivers/soc/audio/Sm8750Audio/Sm8750Gpr.", "drivers/soc/audio/board-header.py", "boards/erhai/board.toml", "drivers/soc/audio/Sm8750Audio/tests/audioreach_host.c"]
+paths = ["drivers/soc/audio/Sm8750Audio/Sm8750AudioReach.", "drivers/soc/audio/Sm8750Audio/Sm8750Gpr.", "drivers/soc/audio/board-header.py", "devices/oneplus13/board.toml", "drivers/soc/audio/Sm8750Audio/tests/audioreach_host.c"]
 run = '''
-python3 drivers/soc/audio/board-header.py boards/erhai/board.toml "$OUT/ErhaiAudioBoard.h"
+python3 drivers/soc/audio/board-header.py devices/oneplus13/board.toml "$OUT/ErhaiAudioBoard.h"
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" drivers/soc/audio/Sm8750Audio/tests/audioreach_host.c drivers/soc/audio/Sm8750Audio/Sm8750AudioReach.c drivers/soc/audio/Sm8750Audio/Sm8750Gpr.c -o "$OUT/t"
 "$OUT/t"
 '''
 
 [[test]]
 name = "audio-sequence"
-paths = ["drivers/soc/audio/Sm8750Audio/Sm8750AudioReach.", "drivers/soc/audio/Sm8750Audio/Sm8750Gpr.", "drivers/soc/audio/board-header.py", "boards/erhai/board.toml", "drivers/soc/audio/Sm8750Audio/AudioSequence.", "drivers/soc/audio/Sm8750Audio/tests/sequence_host.c"]
+paths = ["drivers/soc/audio/Sm8750Audio/Sm8750AudioReach.", "drivers/soc/audio/Sm8750Audio/Sm8750Gpr.", "drivers/soc/audio/board-header.py", "devices/oneplus13/board.toml", "drivers/soc/audio/Sm8750Audio/AudioSequence.", "drivers/soc/audio/Sm8750Audio/tests/sequence_host.c"]
 run = '''
-python3 drivers/soc/audio/board-header.py boards/erhai/board.toml "$OUT/ErhaiAudioBoard.h"
+python3 drivers/soc/audio/board-header.py devices/oneplus13/board.toml "$OUT/ErhaiAudioBoard.h"
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" drivers/soc/audio/Sm8750Audio/tests/sequence_host.c drivers/soc/audio/Sm8750Audio/AudioSequence.c drivers/soc/audio/Sm8750Audio/Sm8750AudioReach.c drivers/soc/audio/Sm8750Audio/Sm8750Gpr.c -o "$OUT/t"
 "$OUT/t"
 '''
@@ -384,9 +384,9 @@ c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 
 [[test]]
 name = "audio-recovery"
-paths = ["drivers/soc/audio/", "boards/erhai/board.toml"]
+paths = ["drivers/soc/audio/", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/soc/audio/board-header.py boards/erhai/board.toml "$OUT/ErhaiAudioBoard.h"
+python3 drivers/soc/audio/board-header.py devices/oneplus13/board.toml "$OUT/ErhaiAudioBoard.h"
 F="-Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/audio -Idrivers/soc/audio/Sm8750Audio -I$OUT"
 for f in AudioSequence Sm8750AudioReach Sm8750Gpr; do cc -std=c11 $F -c "drivers/soc/audio/Sm8750Audio/$f.c" -o "$OUT/$f.o"; done
 c++ -std=c++17 $F drivers/soc/audio/tests/recovery.cpp "$OUT/AudioSequence.o" "$OUT/Sm8750AudioReach.o" "$OUT/Sm8750Gpr.o" -o "$OUT/t"
@@ -474,7 +474,7 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-rec
 # Without -Werror: the upstream A830 headers it includes do not build warning-free with GCC.
 [[test]]
 name = "gpu-opp-policy"
-paths = ["drivers/soc/gpu/", "drivers/soc/thermal/ThermalEnvelope.h", "boards/erhai/board.toml"]
+paths = ["drivers/soc/gpu/", "drivers/soc/thermal/ThermalEnvelope.h", "devices/oneplus13/board.toml"]
 run = '''
 a=drivers/soc/gpu/Sm8750Gpu/adreno830
 mkdir -p "$OUT/host/IOKit" "$OUT/host/kern"
@@ -787,10 +787,10 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 
 [[test]]
 name = "sensors-als-stream"
-paths = ["drivers/soc/sensors/", "drivers/common/include/", "boards/erhai/board.toml"]
+paths = ["drivers/soc/sensors/", "drivers/common/include/", "devices/oneplus13/board.toml"]
 run = '''
 s=drivers/soc/sensors/Sm8750Sensors
-python3 drivers/soc/sensors/board-header.py boards/erhai/board.toml "$OUT/ErhaiSensorsBoard.h"
+python3 drivers/soc/sensors/board-header.py devices/oneplus13/board.toml "$OUT/ErhaiSensorsBoard.h"
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$s" -Idrivers/soc/sensors/Sm8750Rotate -Idrivers/common/include -I"$OUT" drivers/soc/sensors/tests/als_stream.c "$s/SensorsStream.c" "$s/SensorsFixed.c" "$s/SensorsPolicy.c" "$s/SensorsOrient.c" "$s/SensorsSsc.c" "$s/SensorsPb.c" "$s/SensorsClient.c" drivers/soc/sensors/Sm8750Rotate/AutoStream.c -o "$OUT/t"
 "$OUT/t"
 '''
@@ -809,9 +809,9 @@ c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 
 [[test]]
 name = "thermal-channels"
-paths = ["drivers/soc/thermal/", "drivers/common/include/", "boards/erhai/board.toml"]
+paths = ["drivers/soc/thermal/", "drivers/common/include/", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/soc/thermal/board-header.py boards/erhai/board.toml "$OUT/ErhaiThermalConnectors.h"
+python3 drivers/soc/thermal/board-header.py devices/oneplus13/board.toml "$OUT/ErhaiThermalConnectors.h"
 c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/thermal -I"$OUT" -Idrivers/common/include drivers/soc/thermal/tests/channels.cpp -o "$OUT/t"
 "$OUT/t"
 '''
@@ -833,9 +833,9 @@ run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 
 [[test]]
 name = "wifi-pcie-sleep"
-paths = ["drivers/soc/wifi/", "drivers/common/include/", "boards/erhai/board.toml"]
+paths = ["drivers/soc/wifi/", "drivers/common/include/", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/soc/wifi/board-header.py boards/erhai/board.toml "$OUT/ErhaiWifiBoard.h"
+python3 drivers/soc/wifi/board-header.py devices/oneplus13/board.toml "$OUT/ErhaiWifiBoard.h"
 c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -isystem drivers/soc/wifi/Sm8750Wifi -Idrivers/common/include drivers/soc/wifi/tests/pcie_sleep_host.cpp -o "$OUT/t"
 "$OUT/t"
 '''
@@ -887,11 +887,11 @@ run = "c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fn
 
 [[test]]
 name = "usb-sleep"
-paths = ["drivers/soc/usb/Sm8750Dwc3/", "drivers/soc/usb/Sm8750UsbHost/", "drivers/soc/usb/common/", "drivers/soc/usb/tests/", "boards/erhai/board.toml"]
+paths = ["drivers/soc/usb/Sm8750Dwc3/", "drivers/soc/usb/Sm8750UsbHost/", "drivers/soc/usb/common/", "drivers/soc/usb/tests/", "devices/oneplus13/board.toml"]
 run = '''
 c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/usb/Sm8750Dwc3 drivers/soc/usb/Sm8750Dwc3/tests/usb_sleep_host.cpp -o "$OUT/t_sleep"
 "$OUT/t_sleep"
-python3 -c 'import tomllib; t=tomllib.load(open("boards/erhai/board.toml","rb")); print(*(f"{{{reg:#x},{val:#x}}}," for reg,val in t["usb"]["repeater"]["tuning"]), sep="\n")' > "$OUT/ErhaiUsbRepeater.inc"
+python3 -c 'import tomllib; t=tomllib.load(open("devices/oneplus13/board.toml","rb")); print(*(f"{{{reg:#x},{val:#x}}}," for reg,val in t["usb"]["repeater"]["tuning"]), sep="\n")' > "$OUT/ErhaiUsbRepeater.inc"
 c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -Idrivers/soc/usb/Sm8750Dwc3 drivers/soc/usb/Sm8750Dwc3/tests/usb_cold_host.cpp -o "$OUT/t_cold"
 "$OUT/t_cold"
 c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/usb/Sm8750Dwc3 drivers/soc/usb/Sm8750Dwc3/tests/usb_gadget_host.cpp -o "$OUT/t_gadget"
@@ -922,9 +922,9 @@ run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 
 [[test]]
 name = "usb-host-dock-power"
-paths = ["drivers/soc/usb/", "drivers/soc/power/UsbcWake.h", "drivers/soc/power/Sm8750Power/", "drivers/common/include/", "drivers/common/smmu/", "boards/erhai/board.toml"]
+paths = ["drivers/soc/usb/", "drivers/soc/power/UsbcWake.h", "drivers/soc/power/Sm8750Power/", "drivers/common/include/", "drivers/common/smmu/", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/soc/usb/host/board-header.py boards/erhai/board.toml "$OUT/ErhaiUsbHostBoard.h"
+python3 drivers/soc/usb/host/board-header.py devices/oneplus13/board.toml "$OUT/ErhaiUsbHostBoard.h"
 c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -Idrivers/common/include \
   -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/usb/Sm8750Dwc3 -Idrivers/soc/power/Sm8750Power -Idrivers/common/smmu \
   drivers/soc/usb/host/tests/dock_power.cpp -o "$OUT/t"
@@ -933,9 +933,9 @@ c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 
 [[test]]
 name = "usb-host-session"
-paths = ["drivers/soc/usb/host/", "drivers/soc/usb/Sm8750Dwc3/", "drivers/soc/power/UsbcWake.h", "drivers/soc/power/Sm8750Power/", "drivers/common/include/", "drivers/common/smmu/", "boards/erhai/board.toml"]
+paths = ["drivers/soc/usb/host/", "drivers/soc/usb/Sm8750Dwc3/", "drivers/soc/power/UsbcWake.h", "drivers/soc/power/Sm8750Power/", "drivers/common/include/", "drivers/common/smmu/", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/soc/usb/host/board-header.py boards/erhai/board.toml "$OUT/ErhaiUsbHostBoard.h"
+python3 drivers/soc/usb/host/board-header.py devices/oneplus13/board.toml "$OUT/ErhaiUsbHostBoard.h"
 c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -Idrivers/common/include \
   -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/usb/Sm8750Dwc3 -Idrivers/soc/power/Sm8750Power -Idrivers/common/smmu \
   drivers/soc/usb/host/tests/host_session.cpp -o "$OUT/t"
@@ -959,7 +959,7 @@ run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 
 [[test]]
 name = "common-contracts"
-paths = ["drivers/common/include/", "boards/erhai/board.toml"]
+paths = ["drivers/common/include/", "devices/oneplus13/board.toml"]
 run = "bash drivers/common/include/tests/run.sh --sanitize"
 
 [[test]]
@@ -984,7 +984,7 @@ run = "cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-s
 
 [[test]]
 name = "video-service-info"
-paths = ["userland/video-service/", "drivers/soc/video/", "boards/erhai/board.toml", "pins/vendor-firmware.lock.toml"]
+paths = ["userland/video-service/", "drivers/soc/video/", "devices/oneplus13/board.toml", "pins/vendor-firmware.lock.toml"]
 run = "python3 userland/video-service/tests/test_info.py"
 
 [[test]]
@@ -1031,7 +1031,7 @@ run = "python3 tests/image/test_state_reporter.py"
 
 [[test]]
 name = "installer"
-paths = ["tests/installer/test_install.py", "tools/installer/", "tools/installer-pack", "tools/boot-hook.py", "boot/menu/", "boot/installer/device", "boards/erhai/board.toml"]
+paths = ["tests/installer/test_install.py", "tools/installer/", "tools/installer-pack", "tools/boot-hook.py", "boot/menu/", "boot/installer/device", "devices/oneplus13/board.toml"]
 run = "python3 tests/installer/test_install.py"
 
 [[test]]
@@ -1041,12 +1041,12 @@ run = "python3 tests/installer/test_transport.py"
 
 [[test]]
 name = "boot-compose"
-paths = ["tests/boot/test_boot_compose.py", "tools/boot-hook.py", "tools/build-support/avbtool.py", "tools/erhai-memory.py", "boards/erhai/board.toml"]
+paths = ["tests/boot/test_boot_compose.py", "tools/boot-hook.py", "tools/build-support/avbtool.py", "tools/erhai-memory.py", "devices/oneplus13/board.toml"]
 run = "python3 tests/boot/test_boot_compose.py"
 
 [[test]]
 name = "memory-map"
-paths = ["tests/boot/test_memory_map.py", "tests/boot/memory_oracle.py", "firmware/erhai/uefi-erhai.patch", "tools/erhai-memory.py", "boards/erhai/board.toml", "boards/erhai/erhai.dts", "tests/linux_uefi/fixtures/android-live-sanitized.dtb"]
+paths = ["tests/boot/test_memory_map.py", "tests/boot/memory_oracle.py", "devices/oneplus13/firmware/uefi/uefi-erhai.patch", "tools/erhai-memory.py", "devices/oneplus13/board.toml", "devices/oneplus13/erhai.dts", "tests/linux_uefi/fixtures/android-live-sanitized.dtb"]
 run = "python3 tests/boot/test_memory_map.py"
 
 [[test]]
@@ -1072,7 +1072,7 @@ run = "python3 -m unittest tests/build/test_desktop_collection.py"
 
 [[test]]
 name = "build-cache"
-paths = ["tests/build/", "tools/build", "tools/build-support/", "tools/boot-build-kc.py", "tools/boot-switch/", "tools/installer-pack", "tools/installer/sparse.py", "tools/project_identity.py", "boards/erhai/board.toml", "boot/stage0/handoff.h", "image/org.erhai.boot-healthy.plist"]
+paths = ["tests/build/", "tools/build", "tools/build-support/", "tools/boot-build-kc.py", "tools/boot-switch/", "tools/installer-pack", "tools/installer/sparse.py", "tools/project_identity.py", "devices/oneplus13/board.toml", "boot/stage0/handoff.h", "image/org.erhai.boot-healthy.plist"]
 run = "python3 tests/build/test_build_cache.py"
 
 [[test]]
@@ -1102,7 +1102,7 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-rec
 
 [[test]]
 name = "boot-menu-config"
-paths = ["boot/menu/", "boards/erhai/board.toml"]
+paths = ["boot/menu/", "devices/oneplus13/board.toml"]
 run = "python3 boot/menu/test_config.py"
 
 [[test]]
@@ -1131,7 +1131,7 @@ run = "c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fn
 
 [[test]]
 name = "boot-switch"
-paths = ["tools/boot-switch/", "boot/menu/", "boot/stage0/", "boot/guard/", "boards/erhai/board.toml", "tests/boot/"]
+paths = ["tools/boot-switch/", "boot/menu/", "boot/stage0/", "boot/guard/", "devices/oneplus13/board.toml", "tests/boot/"]
 run = "python3 tests/boot/test_boot_switch.py"
 
 [[test]]
@@ -1170,12 +1170,12 @@ run = "cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-s
 # Compiles boot/stage0/stage0.c into an AArch64 bare-metal image and checks relocation/section/instruction invariants.
 [[test]]
 name = "boot-hook"
-paths = ["boot/stage0/", "tools/boot-hook.py", "boards/erhai/board.toml", "tests/boot/test_boot_hook.py"]
+paths = ["boot/stage0/", "tools/boot-hook.py", "devices/oneplus13/board.toml", "tests/boot/test_boot_hook.py"]
 run = "python3 tests/boot/test_boot_hook.py"
 
 [[test]]
 name = "display"
-paths = ["drivers/soc/display/", "drivers/soc/frametrace/", "boards/erhai/board.toml", "boards/erhai/gop.toml", "userland/gop-shot/"]
+paths = ["drivers/soc/display/", "drivers/soc/frametrace/", "devices/oneplus13/board.toml", "devices/oneplus13/gop.toml", "userland/gop-shot/"]
 run = "bash drivers/soc/display/tests/run-host.sh"
 
 [[test]]
@@ -1378,7 +1378,7 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 [[test]]
 name = "sleep-forensics"
 paths = [
-  "boards/erhai/board.toml",
+  "devices/oneplus13/board.toml",
   "kernel/patches/xnu-12377.121.6/local/arm64-record-s2idle-elapsed-time-and-poll-count-in-PMIC-SDAM.patch",
   "kernel/patches/xnu-12377.121.6/local/arm64-pack-wake-IRQ-and-collapse-flags-into-SDAM2-0x68.0x6f.patch",
   "tools/read-sleep-forensics.py",
@@ -1395,11 +1395,11 @@ python3 tests/tools/test_read_sleep_forensics.py
 name = "video-bringup"
 paths = [
   "drivers/soc/video/",
-  "boards/erhai/board.toml",
+  "devices/oneplus13/board.toml",
   "pins/vendor-firmware.lock.toml",
 ]
 run = '''
-python3 drivers/soc/video/video-pin.py boards/erhai/board.toml pins/vendor-firmware.lock.toml "$OUT/ErhaiVideoBoard.h"
+python3 drivers/soc/video/video-pin.py devices/oneplus13/board.toml pins/vendor-firmware.lock.toml "$OUT/ErhaiVideoBoard.h"
 mkdir -p "$OUT/shim/CommonCrypto"
 cat > "$OUT/shim/CommonCrypto/CommonDigest.h" << 'EOF'
 #pragma once
@@ -1783,13 +1783,13 @@ c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 name = "video-zerocopy"
 paths = [
   "drivers/soc/video/",
-  "boards/erhai/board.toml",
+  "devices/oneplus13/board.toml",
   "pins/vendor-firmware.lock.toml",
 ]
 run = '''
 # The VT hosts reach a client's IOSurface only through IOSurfaceRoot::lookupSurface with the client's task.
 ! grep -nE 'newUserClient|callExternalMethod|IOSurfaceRoot.*0x|vt-borrow' drivers/soc/video/vt/*.cpp drivers/soc/video/vt/*.h || exit 1
-python3 drivers/soc/video/video-pin.py boards/erhai/board.toml pins/vendor-firmware.lock.toml "$OUT/ErhaiVideoBoard.h"
+python3 drivers/soc/video/video-pin.py devices/oneplus13/board.toml pins/vendor-firmware.lock.toml "$OUT/ErhaiVideoBoard.h"
 mkdir -p "$OUT/host/CommonCrypto"
 cat > "$OUT/host/CommonCrypto/CommonDigest.h" << 'EOF'
 #pragma once
@@ -1844,11 +1844,11 @@ name = "video-encode"
 paths = [
   "drivers/soc/video/",
   "drivers/common/log/",
-  "boards/erhai/board.toml",
+  "devices/oneplus13/board.toml",
   "pins/vendor-firmware.lock.toml",
 ]
 run = '''
-python3 drivers/soc/video/video-pin.py boards/erhai/board.toml pins/vendor-firmware.lock.toml "$OUT/ErhaiVideoBoard.h"
+python3 drivers/soc/video/video-pin.py devices/oneplus13/board.toml pins/vendor-firmware.lock.toml "$OUT/ErhaiVideoBoard.h"
 mkdir -p "$OUT/host/CommonCrypto" "$OUT/enc_stubs/IOKit" "$OUT/enc_stubs/kern" "$OUT/enc_stubs/pexpert"
 cat > "$OUT/host/CommonCrypto/CommonDigest.h" << 'EOF'
 #pragma once
@@ -2659,8 +2659,8 @@ run = "cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-s
 
 [[test]]
 name = "usb-hid-input"
-paths = ["drivers/soc/usb/Sm8750Dwc3/", "drivers/common/hid/", "drivers/board/erhai/keyboard/HidReports.h"]
-run = "c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/usb/Sm8750Dwc3 -Idrivers/common/hid -Idrivers/board/erhai/keyboard drivers/soc/usb/Sm8750Dwc3/tests/hid_input_host.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/soc/usb/Sm8750Dwc3/", "drivers/common/hid/", "devices/oneplus13/drivers/keyboard/HidReports.h"]
+run = "c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/usb/Sm8750Dwc3 -Idrivers/common/hid -Idevices/oneplus13/drivers/keyboard drivers/soc/usb/Sm8750Dwc3/tests/hid_input_host.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "usb-host-common-irq"
@@ -2669,9 +2669,9 @@ run = "c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fn
 
 [[test]]
 name = "usb-host-ucsi"
-paths = ["drivers/soc/usb/host/", "drivers/soc/usb/Sm8750Dwc3/", "drivers/soc/power/UsbcWake.h", "drivers/common/include/", "boards/erhai/board.toml"]
+paths = ["drivers/soc/usb/host/", "drivers/soc/usb/Sm8750Dwc3/", "drivers/soc/power/UsbcWake.h", "drivers/common/include/", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/soc/usb/host/board-header.py boards/erhai/board.toml "$OUT/ErhaiUsbHostBoard.h"
+python3 drivers/soc/usb/host/board-header.py devices/oneplus13/board.toml "$OUT/ErhaiUsbHostBoard.h"
 c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -Idrivers/common/include \
   -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/usb/Sm8750Dwc3 \
   drivers/soc/usb/host/Sm8750UsbHost/tests/ucsi_host.cpp -o "$OUT/t"
@@ -2685,9 +2685,9 @@ run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 
 [[test]]
 name = "usb-host-survey"
-paths = ["drivers/soc/usb/host/", "drivers/soc/usb/Sm8750Dwc3/", "boards/erhai/board.toml"]
+paths = ["drivers/soc/usb/host/", "drivers/soc/usb/Sm8750Dwc3/", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/soc/usb/host/board-header.py boards/erhai/board.toml "$OUT/ErhaiUsbHostBoard.h"
+python3 drivers/soc/usb/host/board-header.py devices/oneplus13/board.toml "$OUT/ErhaiUsbHostBoard.h"
 c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" \
   -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/usb/Sm8750Dwc3 \
   drivers/soc/usb/host/Sm8750UsbHost/tests/usbhost_host.cpp -o "$OUT/t"
@@ -2696,9 +2696,9 @@ c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 
 [[test]]
 name = "usb-host-xhci"
-paths = ["drivers/soc/usb/host/", "drivers/soc/usb/Sm8750Dwc3/", "drivers/common/smmu/", "boards/erhai/board.toml"]
+paths = ["drivers/soc/usb/host/", "drivers/soc/usb/Sm8750Dwc3/", "drivers/common/smmu/", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/soc/usb/host/board-header.py boards/erhai/board.toml "$OUT/ErhaiUsbHostBoard.h"
+python3 drivers/soc/usb/host/board-header.py devices/oneplus13/board.toml "$OUT/ErhaiUsbHostBoard.h"
 c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" \
   -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/usb/Sm8750Dwc3 -Idrivers/common/smmu \
   drivers/soc/usb/host/Sm8750UsbHost/tests/xhcihost_host.cpp -o "$OUT/t"
@@ -2712,12 +2712,12 @@ run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 
 [[test]]
 name = "sensors-rotate-host"
-paths = ["drivers/soc/sensors/Sm8750Rotate/", "drivers/soc/sensors/Sm8750Sensors/", "drivers/common/include/TouchRotation.h", "boards/erhai/board.toml"]
+paths = ["drivers/soc/sensors/Sm8750Rotate/", "drivers/soc/sensors/Sm8750Sensors/", "drivers/common/include/TouchRotation.h", "devices/oneplus13/board.toml"]
 run = "python3 drivers/soc/sensors/Sm8750Rotate/tests/run-host-tests.py --only c"
 
 [[test]]
 name = "sensors-core-host"
-paths = ["drivers/soc/sensors/Sm8750Sensors/", "drivers/soc/power/Sm8750Power/QcomQrtr.c", "drivers/soc/power/Sm8750Power/QcomQrtr.h", "boards/erhai/board.toml"]
+paths = ["drivers/soc/sensors/Sm8750Sensors/", "drivers/soc/power/Sm8750Power/QcomQrtr.c", "drivers/soc/power/Sm8750Power/QcomQrtr.h", "devices/oneplus13/board.toml"]
 run = "python3 drivers/soc/sensors/Sm8750Sensors/tests/run-host-tests.py --only wire --only fixed --only orient"
 
 [[test]]
@@ -2733,9 +2733,9 @@ paths = [
   "boot/darwin/DarwinBundle.h",
   "boot/darwin/DarwinBundle.c",
   "tools/erhai-memory.py",
-  "firmware/erhai/uefi-erhai.patch",
-  "boards/erhai/erhai.dts",
-  "boards/erhai/board.toml",
+  "devices/oneplus13/firmware/uefi/uefi-erhai.patch",
+  "devices/oneplus13/erhai.dts",
+  "devices/oneplus13/board.toml",
   "tests/boot/test_dynamic_memory.c",
   "tests/boot/test_dynamic_memory.py",
   "tests/boot/memory_oracle.py",
@@ -2771,7 +2771,7 @@ run = "python3 tests/installer/test_erhai_net.py"
 
 [[test]]
 name = "installer-tablet"
-paths = ["tests/installer/test_tablet.py", "tests/installer/test_install.py", "tools/installer/", "tools/boot-hook.py", "boot/menu/", "boards/erhai/board.toml"]
+paths = ["tests/installer/test_tablet.py", "tests/installer/test_install.py", "tools/installer/", "tools/boot-hook.py", "boot/menu/", "devices/oneplus13/board.toml"]
 run = "python3 tests/installer/test_tablet.py"
 
 [[test]]
@@ -2784,7 +2784,7 @@ name = "adt-cpu-topology"
 paths = [
   "boot/adt/unixnu/devicetree.py",
   "boot/adt/dts/sm8750.dtsi",
-  "boards/erhai/erhai.dts",
+  "devices/oneplus13/erhai.dts",
   "tests/adt/test_cpu_topology.py",
 ]
 run = "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests/adt/test_cpu_topology.py"
