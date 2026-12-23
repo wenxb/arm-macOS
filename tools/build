@@ -1663,8 +1663,9 @@ def bundle(output, inputs, layout, recipe=None, esp_files=None, dry_run=False, d
         step('XNU kernel (reused)', python, __file__, 'kernel', '--inputs', inputs, '--output', output)
     else:
         step('XNU kernel update', python, __file__, 'kernel-update', '--inputs', inputs, '--output', output)
-    step('RAM installer', python, REPO / 'tools/installer-build', '--inputs', inputs, '--output', installer)
     model = model or _layout_names()['DEFAULT_MODEL']
+    step('RAM installer', python, REPO / 'tools/installer-build', '--inputs', inputs, '--output', installer,
+         '--model', model)
     sectors = disk_sectors or _layout_names()['sectors_for'](model, disk_gib)
     size_args = (['--model', model, '--disk-sectors', str(sectors)] +
                  (['--android-gib', str(android_gib)] if android_gib is not None else []) +

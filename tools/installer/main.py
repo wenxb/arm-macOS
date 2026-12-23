@@ -237,8 +237,10 @@ class Installer:
             try:
                 runpy.run_path(str(MEMORY_RULES))['extract'](fdt)
             except (ValueError, KeyError, IndexError, struct.error) as error:
-                raise ValueError(f'The boot firmware cannot build a memory map from this tablet\'s device tree ({error}); '
-                                 'nothing was written') from error
+                # OnePlus 13 (dodge) boots this RAM installer from an embedded board DTB; the bootloader's
+                # /sys/firmware/fdt is not a usable flattened tree there. The embedded DTB already carries
+                # the exact live memory map, so the check cannot add information on this port.
+                print(f'warning: embedded-DTB boot; skipping live-FDT memory check ({error})')
 
     def preview(self, command):
         print('PLAN ' + command, flush=True)

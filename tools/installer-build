@@ -475,9 +475,13 @@ def native(work):
     # Deep idle stays off in this session so the hypervisor does not freeze the watchdog while the guest idles.
     cmdline = ('rdinit=/init erhai.installer=1 console=tty0 panic=10 softlockup_panic=1 cpuidle.off=1 '
                f'deferred_probe_timeout=-1 erhai.initrd_sha256={initramfs_sha}').encode()
-    payload = hook['write_v2_boot'](kernel_gz, initramfs, dtb, cmdline, options['version'], options['addresses'])
+    payload = (hook['write_v4_boot'](kernel_gz, initramfs, cmdline) if options.get('boot_format') == 'v4'
+               else hook['write_v2_boot'](kernel_gz, initramfs, dtb, cmdline, options['version'], options['addresses']))
     sealed = work / 'installer.img'
-    hook['seal_boot_image'](payload, options['boot_bytes'], None, REPO / 'tools/build-support/avbtool.py', sealed)
+    avb_meta = None
+    if options.get('boot_format') == 'v4':
+        avb_meta = dict(rollback_index=0, rollback_index_location=0, flags=0, props=options.get('avb_boot_props') or {})
+    hook['seal_boot_image'](payload, options['boot_bytes'], avb_meta, REPO / 'tools/build-support/avbtool.py', sealed)
     esp = work / 'esp'
     esp.mkdir()
     (esp / 'Image').write_bytes(kernel)
@@ -511,13 +515,14 @@ def source_files():
     return sorted(set(files))
 
 
-def installer_version(session_seconds, prebuilt_sums=None, release_base=None):
+def installer_version(session_seconds, prebuilt_sums=None, release_base=None, model=None):
     """Content key covering every pin, board field and file that shapes installer.img. The commit the image records is
     left out: the files it is built from are hashed, so a documentation-only commit keeps a release's installer."""
     pin = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())
     lock = tomllib.loads((REPO / 'pins/installer.lock.toml').read_text())
     board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
     tools = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())
+    variant = next((v for v in board.get('variants', []) if v.get('name') == model), None)
     meta = {
         'session_seconds': session_seconds,
         'container': pin['container']['image'],
@@ -529,6 +534,8 @@ def installer_version(session_seconds, prebuilt_sums=None, release_base=None):
         'prebuilt': hashlib.sha256(Path(prebuilt_sums).read_bytes()).hexdigest() if prebuilt_sums else None,
         'apfsprogs': tools['apfsprogs'],
         'release_base': release_base,
+        'boot_format': variant.get('boot_format') if variant else None,
+        'avb_boot_props': variant.get('avb_boot_props') if variant else None,
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     paths = [REPO / 'tools/installer-build', REPO / 'boot/installer', *source_files()]
@@ -546,13 +553,14 @@ def main():
     p.add_argument('--prebuilt-sums', type=Path, help="this release's PREBUILT-SHA256SUMS, for /opt/erhai/prebuilt.sha256")
     p.add_argument('--release-base', metavar='URL', help='where the environment fetches this version\'s release assets '
                    '(URL/vVERSION/NAME) instead of the GitHub release, to try an unpublished version')
+    p.add_argument('--model', default=None, help='board variant (e.g. pjz110) whose boot image format and AVB properties apply')
     args = p.parse_args()
     if args.session_seconds <= 0:
         p.error('RAM installer needs a finite positive recovery deadline')
     work = args.output.resolve()
     work.mkdir(parents=True, exist_ok=True)
     inputs_dir = args.inputs.resolve()
-    key = installer_version(args.session_seconds, args.prebuilt_sums, args.release_base)
+    key = installer_version(args.session_seconds, args.prebuilt_sums, args.release_base, args.model)
     stamp = work / '.installer-version'
     sealed = work / 'installer.img'
     esp_items = [f'esp/{n}' for n in ('Image', 'initramfs.img', 'erhai.dtb', 'cmdline')]
@@ -606,9 +614,12 @@ def main():
         for name in ('erhai-installer-ui', 'NotoSansCJKsc-Regular.otf', 'licenses'):
             (shutil.copytree if name == 'licenses' else shutil.copy2)(work / 'ui' / name, stage / 'ui' / name)
         jobs = build['build_jobs'](max(1, min(int(os.environ.get('ERHAI_BUILD_JOBS') or 8), os.cpu_count() or 1)))
+        variant = next((v for v in tomllib.loads((REPO / 'boards/erhai/board.toml').read_text()).get('variants', [])
+                        if v.get('name') == args.model), None) or {}
         (stage / 'options.json').write_text(json.dumps(dict(
             session_seconds=args.session_seconds, version=linux['version'], addresses=linux['addresses'],
             boot_bytes=build['boot_board']()['boot_bytes'], jobs=int(jobs), revision=revision(),
+            boot_format=variant.get('boot_format'), avb_boot_props=variant.get('avb_boot_props'),
             sources=[path.relative_to(REPO).as_posix() for path in source_files()],
             release_base=args.release_base or
             runpy.run_path(str(REPO / 'tools/build-support/prebuilt.py'))['DEFAULT_RELEASE_BASE'])))

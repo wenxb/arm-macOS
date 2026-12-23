@@ -38,8 +38,10 @@
 extern "C" {
 #endif
 
-/* An entry or payload that failed this many times in a row is not retried automatically. */
-#define BOOT_GUARD_PAUSE_ATTEMPTS    BOOT_GUARD_MAX_ATTEMPTS
+/* An entry or payload that failed this many times in a row is not retried automatically.
+ * OnePlus 13 development build: keep booting the current BOOT.BIN even after failed
+ * RAM/diagnostic attempts; never silently pause or fall back to a missing BOOT.PREV.BIN. */
+#define BOOT_GUARD_PAUSE_ATTEMPTS    255U
 
 /* "Install and update": the installer environment on the ESP (EFI/erhai-installer/), a Linux entry that is not
  * an installed system. It is never counted or paused, and it is where a paused macOS sends the menu. */

@@ -24,7 +24,7 @@ BUNDLE = 'NativeAdrenoMetal.bundle'
 # volume); a view makes the whole directory read-only, so only the project's own or the sealed system's are listed.
 PROJECT_MOUNTS = (
     'Library/Application Support/ErhaiStatus',
-    'Library/Application Support/onepluspad-2pro-macos',
+    'Library/Application Support/oneplus13-macos',
     'Library/Firmware/Adreno830',
     'Library/Firmware/Sm8750Video',
     'Library/Firmware/WCN7860',

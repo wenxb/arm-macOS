@@ -471,6 +471,7 @@ def read_android_v4(data):
 def write_android_v4(header, kernel, ramdisk):
     hdr = bytearray(header)
     struct.pack_into('<I', hdr, 8, len(kernel))
+    struct.pack_into('<I', hdr, 12, len(ramdisk))
     struct.pack_into('<I', hdr, V4_HEADER_BYTES - 4, 0)  # GKI boot signature does not cover hooked kernel
     out = bytearray(hdr) + bytes(PAGE - len(hdr))
     for section in (kernel, ramdisk):
@@ -527,6 +528,23 @@ def write_v2_boot(kernel, ramdisk, dtb, cmdline, version, addresses):
     struct.pack_into('<IIQ', hdr, 1644, 1660, len(dtb), da)
     out = bytearray(hdr)
     for part in (kernel, ramdisk, dtb):
+        if part:
+            out += part + bytes((-len(part)) % PAGE)
+    return bytes(out)
+
+
+def write_v4_boot(kernel, ramdisk, cmdline):
+    """Build an Android v4 boot image (header 1584 bytes, 4096-byte pages) without a GKI signature.
+    Kernel and ramdisk use the same 4096-byte alignment as write_android_v4; cmdline is stored at header offset 44
+    (v3/v4 layout, before the signature_size field at 1580)."""
+    need(len(cmdline) < 1536, 'command line exceeds 1535-byte v4 cmdline field')
+    hdr = bytearray(PAGE)
+    struct.pack_into('<8sIII', hdr, 0, b'ANDROID!', len(kernel), len(ramdisk), 0)
+    struct.pack_into('<I', hdr, 20, 1584)
+    struct.pack_into('<I', hdr, 40, 4)
+    hdr[44:44 + len(cmdline)] = cmdline
+    out = bytearray(hdr)
+    for part in (kernel, ramdisk):
         if part:
             out += part + bytes((-len(part)) % PAGE)
     return bytes(out)

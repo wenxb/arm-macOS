@@ -135,6 +135,31 @@ class Compose(unittest.TestCase):
             H['seal_boot_image'](bytes(BOARD['boot_bytes']), BOARD['boot_bytes'], None, AVBTOOL, self.root / 'over.img')
         self.assertFalse((self.root / 'over.img').exists())
 
+    def test_v4_boot_header_and_cmdline_offset(self):
+        kernel = b'\x1f\x8b' + bytes(range(256)) * 20
+        ramdisk = b'RD' * 5000
+        cmdline = b'rdinit=/init erhai.installer=1 console=tty0 panic=10'
+        payload = H['write_v4_boot'](kernel, ramdisk, cmdline)
+        header = payload[:PAGE]
+        self.assertEqual(header[:8], b'ANDROID!')
+        self.assertEqual(struct.unpack_from('<I', header, 40)[0], 4)
+        self.assertEqual(struct.unpack_from('<I', header, 20)[0], 1584)
+        self.assertEqual(struct.unpack_from('<I', header, 8)[0], len(kernel))
+        self.assertEqual(struct.unpack_from('<I', header, 12)[0], len(ramdisk))
+        self.assertEqual(header[44:44 + len(cmdline)], cmdline)
+        self.assertEqual(header[44 + len(cmdline)], 0)
+        roff = PAGE + (len(kernel) + PAGE - 1) // PAGE * PAGE
+        self.assertEqual(payload[PAGE:PAGE + len(kernel)], kernel)
+        self.assertEqual(payload[roff:roff + len(ramdisk)], ramdisk)
+
+        # rewrite helper must keep the ramdisk length in the v4 header
+        header = bytearray(PAGE)
+        struct.pack_into('<8sIIII', header, 0, b'ANDROID!', 0, 0, 0x1E0001A7, 1584)
+        struct.pack_into('<I', header, 40, 4)
+        rewritten = H['write_android_v4'](header, kernel, ramdisk)
+        self.assertEqual(struct.unpack_from('<II', rewritten, 8), (len(kernel), len(ramdisk)))
+        self.assertEqual(rewritten[roff:roff + len(ramdisk)], ramdisk)
+
     def test_matches_stage0_and_uefi(self):
         linux = arm64_image(b'android-gki-kernel', size=2 * PAGE)
         dtb = H['ensure_splash_dtb'](fdt(), BOARD['splash_base'], BOARD['splash_size'])
