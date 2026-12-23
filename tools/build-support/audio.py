@@ -139,6 +139,8 @@ def version():
     digest = hashlib.sha256(repr((board['audio'], board['adsp'])).encode())
     digest.update(compiler_inputs('audio'))
     files = [LOCK, Path(__file__), PROJECT/'firmware/vendor/erhai/audio/aw88261_acf.bin',
+             PROJECT/'firmware/vendor/oneplus13/audio/aw882308-34.bin',
+             PROJECT/'firmware/vendor/oneplus13/audio/aw882308-35.bin',
              PROJECT/'drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h']
     power = PROJECT/'drivers/soc/power'
     sources = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))['sources']

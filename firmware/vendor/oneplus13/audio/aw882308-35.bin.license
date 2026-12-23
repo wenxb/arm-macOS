@@ -1,0 +1,4 @@
+SHA256: 58a3710faa414647bcacfa228848d6875295c23019d62a0002591eb64851173a
+Origin: OnePlus 13 (dodge) OEM Awinic AW88461 (PID 0x2308) Music register table for amplifier address 0x35; extracted from the stock A1901 ACF. Obtained from the nixos-android-devices dodge-firmware archive (LineageOS 24.0 vendor build 5dd12b17e7), path lib/firmware/qcom/sm8750/oneplus/dodge/aw882308-35.bin.
+Format: 74 little-endian (u16 register, u16 value) pairs, validated against the OnePlus aw882xx ACF format by nixos-android-devices pkgs/dodge/audio/extract-acf.py.
+Scope: Replayed to the AW88461 register map for speaker bring-up; never writes OTP/efuse or persistent calibration.

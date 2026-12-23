@@ -18,6 +18,19 @@ array('erhai_speaker_mix', audio['speaker_mix'])
 array('erhai_tdm_pins', audio['tdm_pins'])
 array('erhai_i2c_pins', [p for pair in audio['i2c_pins'] for p in pair])
 array('erhai_amp_channels', [n for group in audio['amp_channels'] for n in group])
+buses = len(audio['i2c_pins'])
+if buses == 0 or len(audio['amp_channels']) != buses:
+    raise ValueError('amp_channels must have one group per i2c_pins bus')
+per_bus = len(audio['amp_channels'][0])
+if per_bus == 0 or any(len(group) != per_bus for group in audio['amp_channels']):
+    raise ValueError('every amplifier bus must have the same non-zero amplifier count')
+lines.append(f'#define ERHAI_AUDIO_I2C_BUSES {buses}U')
+lines.append(f'#define ERHAI_AUDIO_AMPS_PER_BUS {per_bus}U')
+lines.append(f'#define ERHAI_AUDIO_AMPS {buses * per_bus}U')
+reset = audio.get('amp_reset_pins', [])
+if reset:
+    array('erhai_amp_reset_pins', reset)
+lines.append(f'#define ERHAI_AUDIO_AMP_RESETS {len(reset)}U')
 streams = []
 for sid, mask in audio['pcm_stream_groups']:
     subset = mask

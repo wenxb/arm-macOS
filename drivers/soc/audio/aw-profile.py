@@ -1,36 +1,47 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Decode model profiles from the stock Awinic ACF v1 directory."""
+"""Generate the AW88461 Music register tables from the OnePlus 13 OEM tables."""
 import hashlib
-from pathlib import Path
 import struct
 import sys
-import tomllib
+from pathlib import Path
 
 repo = Path(__file__).resolve().parents[3]
-name = 'aw88261_acf.bin'
-pin = next(p for p in tomllib.loads((repo/'pins/audio.lock.toml').read_text())['file'] if p['name']==name)
-data = (repo/'firmware/vendor/erhai/audio'/name).read_bytes()
-if hashlib.sha256(data).hexdigest() != pin['sha256']:
-    raise ValueError('unexpected ACF digest')
-size, count, start, version = struct.unpack_from('<4I',data,52)
-if int.from_bytes(data[:4],'little')!=0x0a15f908 or version!=1 or size!=count*64 or start+size>len(data):
-    raise ValueError('unsupported ACF directory')
-profiles = {}
-for i in range(count):
-    channel, _, _, profile, kind, length, offset, _ = struct.unpack_from('<4H4I',data,start+i*64+20)
-    if kind!=4 or profile!=0:
-        continue
-    n, = struct.unpack_from('<I',data,offset+60)
-    if 64+4*n!=length or offset+length>len(data) or channel in profiles:
-        raise ValueError('invalid register payload')
-    regs = list(struct.iter_unpack('<2H',data[offset+64:offset+length]))
-    if any(reg>=0x70 for reg,_ in regs):
-        raise ValueError('preset contains a test/efuse register')
-    profiles[channel]=regs
-if set(profiles)!=set(range(8)) or len(set(map(len,profiles.values())))!=1:
-    raise ValueError('incomplete music profiles')
-rows = [', '.join(f'{{0x{r:02x},0x{v:04x}}}' for r,v in profiles[ch]) for ch in range(8)]
-Path(sys.argv[1]).write_text('// SPDX-License-Identifier: LicenseRef-OnePlus-C34-Stock\n'
-    'static const struct { unsigned short reg, value; } profile[8]['+str(len(profiles[0]))+'] = {\n'
-    +''.join('    {'+r+'},\n' for r in rows)+'};\n')
+TABLES = {
+    0x34: ('8537c3363ca044a9e111400dc3e5abf8d610298a49748f2d0c502ad50e347394', 1),
+    0x35: ('58a3710faa414647bcacfa228848d6875295c23019d62a0002591eb64851173a', 2),
+}
+ALLOWED = (*range(0x03, 0x20), *range(0x30, 0x39), *range(0x3a, 0x40), *range(0x50, 0x6e))
+REQUIRED = {0x04, 0x05, 0x06}
+
+
+def parse(addr, expected_sha, chsel):
+    path = repo / f'firmware/vendor/oneplus13/audio/aw882308-{addr:02x}.bin'
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected_sha:
+        raise ValueError(f'{path}: unexpected digest')
+    if len(data) != 74 * 4:
+        raise ValueError(f'{path}: expected 74 register pairs')
+    pairs = list(struct.iter_unpack('<HH', data))
+    seen = set()
+    for reg, value in pairs:
+        if reg not in ALLOWED or reg in seen:
+            raise ValueError(f'{path}: invalid or duplicate register {reg:#x}')
+        seen.add(reg)
+    if not REQUIRED <= seen:
+        raise ValueError(f'{path}: missing required registers')
+    if ((dict(pairs)[0x06] >> 10) & 3) != chsel:
+        raise ValueError(f'{path}: wrong I2S channel')
+    return pairs
+
+
+rows = []
+for addr, (sha, chsel) in sorted(TABLES.items()):
+    pairs = parse(addr, sha, chsel)
+    rows.append(', '.join(f'{{0x{reg:02x},0x{value:04x}}}' for reg, value in pairs))
+
+Path(sys.argv[1]).write_text(
+    '// Generated from firmware/vendor/oneplus13/audio/aw882308-*.bin; see the adjacent .license files.\n'
+    'static const struct { unsigned short reg, value; } profile[2][74] = {\n'
+    + ''.join('    {' + row + '},\n' for row in rows) + '};\n'
+)

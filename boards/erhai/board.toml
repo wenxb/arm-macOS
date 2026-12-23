@@ -310,9 +310,10 @@ tlmm = 0x0f100000
 smmu = 0x15000000
 smmu_size = 0x100000
 pcm_stream_groups = [[0x1001, 0x80], [0x1041, 0x20]]
-i2c_pins = [[72, 73], [80, 81]]
-# Each bus has amplifiers at 0x34, 0x35, 0x36 in ascending address order.
-amp_channels = [[3, 1, 5], [0, 2, 6]]
+i2c_pins = [[72, 73]]
+# OnePlus 13: two AW882xx smart amps at 0x34 and 0x35 (sound channels 0/1) on i2c@990000.
+amp_channels = [[0, 1]]
+amp_reset_pins = [2, 164]
 tdm_pins = [121, 122, 123, 124]
 tdm_slots = 8
 slot_width = 32

@@ -1,21 +1,37 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Register and power sequences adapted from sound/soc/codecs/aw88261.c,
-// linux-sm8750 658c139dd9f3f51acd019545febb65f7a7956be2.
-// Copyright (c) 2023 awinic Technology CO., LTD
-// Original authors: Jimmy Zhang and Weidong Wang.
+// AW88461 (PID 0x2308) register sequence for the OnePlus 13, adapted from
+// nixos-android-devices' aw882308 driver and the OnePlus OEM aw882xx
+// aw882xx_pid_2308_reg.h definitions. No speaker protection/calibration yet;
+// the fixed hardware attenuation floor follows the reference driver.
 #include "Hardware.h"
 #include "ErhaiAudioBoard.h"
-#include "AwRegisters.h"
-#include "AwSysst.h"
 #include "AwProfile.h"
 #include "Sm8750BitI2c.h"
 namespace erhai {
 namespace {
+constexpr unsigned kIdReg = 0x00, kSysstReg = 0x01, kSysintReg = 0x02, kSysintmReg = 0x03;
+constexpr unsigned kSysctrlReg = 0x04, kSysctrl2Reg = 0x05, kI2sctrl1Reg = 0x06, kI2sctrl2Reg = 0x07;
+constexpr unsigned kDbgctrlReg = 0x1f;
+constexpr unsigned kChipId = 0x2308, kSoftReset = 0x55aa;
+constexpr unsigned kSysstPlls = 1u << 0, kSysstClks = 1u << 4, kSysstBsts = 1u << 9;
+constexpr unsigned kSysstFaults = (1u << 1) | (1u << 3);
+constexpr unsigned kSysctrlPwdn = 1u << 0, kSysctrlAmppd = 1u << 1, kSysctrlBckinv = 1u << 4;
+constexpr unsigned kSysctrlHmute = 1u << 8, kSysctrlI2sTxen = 1u << 13, kSysctrlUlsHmute = 1u << 15;
+constexpr unsigned kVolMask = 0x3ffu, kMuteVol = 1023u, kAttenuation = 320u;   // >= 30.1 dB floor
+constexpr unsigned kI2sMdMask = 0x0300u, kI2sMdMsb = 0x0100u;
+constexpr unsigned kI2sFsMask = 0x00c0u, kI2sFs32 = 0x00c0u;
+constexpr unsigned kI2sBckMask = 0x0030u, kI2sBck64 = 0x0020u;
+constexpr unsigned kI2sSrMask = 0x000fu, kI2sSr48 = 0x0008u;
+constexpr unsigned kSlotNumMask = 0x7000u, kSlotNumTdm8 = 5u << 12;
+constexpr unsigned kTxSlotMask = 0x0f00u, kRxrSlotMask = 0x00f0u, kRxlSlotMask = 0x000fu;
+constexpr unsigned kCcoMuxMask = 1u << 13, kCcoMuxBypass = 1u << 13;
 struct Pin { Mmio reg; uint32_t ctl, io; };
 struct Bus { Pin sda,scl; sm8750i2c::BitI2c io; };
-Bus buses[2];
+Bus buses[ERHAI_AUDIO_I2C_BUSES];
 Pin tdm[4];
-bool force[6];
+#if ERHAI_AUDIO_AMP_RESETS > 0
+Pin ampResets[ERHAI_AUDIO_AMP_RESETS];
+#endif
 bool busMuxed;
 unsigned identified;
 bool foreign(uint32_t ctl) {
@@ -74,67 +90,54 @@ void finishBurst() {
 bool read(unsigned n, unsigned reg, unsigned &value) {
     ensureMuxed();
     uint8_t cmd=reg, bytes[2]={};
-    if(buses[n/3].io.writeRead(0x34+n%3,&cmd,1,bytes,2)!=sm8750i2c::I2c::ok) return false;
+    if(buses[n/ERHAI_AUDIO_AMPS_PER_BUS].io.writeRead(0x34+n%ERHAI_AUDIO_AMPS_PER_BUS,&cmd,1,bytes,2)!=sm8750i2c::I2c::ok) return false;
     value=(unsigned(bytes[0])<<8)|bytes[1]; return true;
 }
 bool write(unsigned n,unsigned reg,unsigned value) {
     ensureMuxed();
     uint8_t bytes[3]={uint8_t(reg),uint8_t(value>>8),uint8_t(value)};
-    return buses[n/3].io.write(0x34+n%3,bytes,3)==sm8750i2c::I2c::ok;
+    return buses[n/ERHAI_AUDIO_AMPS_PER_BUS].io.write(0x34+n%ERHAI_AUDIO_AMPS_PER_BUS,bytes,3)==sm8750i2c::I2c::ok;
 }
 bool update(unsigned n,unsigned reg,unsigned keep,unsigned value) {
     unsigned cur=0;
     return read(n,reg,cur) && write(n,reg,(cur&keep)|value);
 }
-int signed10(unsigned v) { return (v & 0x1ff) - int(v & 0x200); }
-bool preset(unsigned n) {
-    unsigned dbg=0;
-    for(auto entry:profile[erhai_amp_channels[n]]) {
+bool applyProfile(unsigned n) {
+    const unsigned channel=erhai_amp_channels[n];
+    for(auto entry:profile[channel]) {
         unsigned value=entry.value;
-        switch(entry.reg) {
-        case AW88261_VSNTM1_REG: continue;
-        case AW88261_SYSCTRL_REG: value|=0x4103; break;
-        case AW88261_I2SCTRL3_REG: value &= AW88261_I2STXEN_MASK; break;
-        case AW88261_DBGCTRL_REG: dbg=value; break;
+        if (entry.reg==kSysintmReg) value=0xffff;
+        else if (entry.reg==kSysctrlReg) {
+            value |= kSysctrlPwdn | kSysctrlAmppd | kSysctrlHmute | kSysctrlUlsHmute;
+            value &= ~kSysctrlI2sTxen;
+        } else if (entry.reg==kSysctrl2Reg) {
+            value = (value & ~kVolMask) | kMuteVol;
         }
-        if(!write(n,entry.reg,value)) return false;
+        if (!write(n,entry.reg,value)) return false;
     }
-    unsigned hi,lo,vhi,vlo;
-    if (!read(n,AW88261_EFRH4_REG,hi)||!read(n,AW88261_EFRL4_REG,lo)||
-        !read(n,AW88261_EFRH3_REG,vhi)||!read(n,AW88261_EFRL3_REG,vlo)) return false;
-    force[n] = (((dbg&AW88261_OR_VALUE) ? (vhi|vlo) : (vhi&vlo)) & ~AW88261_TEMH_MASK)==0;
-    const int i=1000+signed10(hi&lo), v=1000+signed10(vhi&vlo);
-    return write(n,AW88261_VSNTM1_REG,8192*i/v);
+    return true;
 }
 bool configureTdm(unsigned n) {
     const unsigned ch=erhai_amp_channels[n];
-    return update(n,AW88261_I2SCTRL2_REG,AW88261_SLOT_NUM_MASK & AW88261_I2S_TX_SLOTVLD_MASK &
-            AW88261_I2S_RXL_SLOTVLD_MASK & AW88261_I2S_RXR_SLOTVLD_MASK,
-            AW88261_SLOT_NUM_TDM8S_VALUE | ch<<AW88261_I2S_TX_SLOTVLD_START_BIT |
-            ch<<AW88261_I2S_RXL_SLOTVLD_START_BIT | ch<<AW88261_I2S_RXR_SLOTVLD_START_BIT) &&
-        update(n,AW88261_PLLCTRL1_REG,AW88261_CCO_MUX_MASK,AW88261_CCO_MUX_BYPASS_VALUE) &&
-        update(n,AW88261_I2SCTRL1_REG,AW88261_I2SSR_MASK & AW88261_I2SBCK_MASK & AW88261_I2SFS_MASK & AW88261_I2SMD_MASK,
-            AW88261_I2SSR_48KHZ_VALUE|AW88261_I2SBCK_64FS_VALUE|AW88261_I2SFS_32_BITS_VALUE|AW88261_I2SMD_MSB_JUSTIFIED_VALUE) &&
-        update(n,AW88261_SYSCTRL_REG,AW88261_BCKINV_MASK,AW88261_BCKINV_INVERTED_VALUE);
+    return update(n,kI2sctrl2Reg,~(kSlotNumMask|kTxSlotMask|kRxrSlotMask|kRxlSlotMask),
+                  kSlotNumTdm8 | ch<<8 | ch<<4 | ch) &&
+           update(n,kDbgctrlReg,~kCcoMuxMask,kCcoMuxBypass) &&
+           update(n,kI2sctrl1Reg,~(kI2sMdMask|kI2sFsMask|kI2sBckMask|kI2sSrMask),
+                  kI2sMdMsb | kI2sFs32 | kI2sBck64 | kI2sSr48) &&
+           update(n,kSysctrlReg,~kSysctrlBckinv,kSysctrlBckinv);
 }
-bool boost(unsigned n) {
-    if (!force[n]) return true;
-    return update(n,AW88261_BSTCTRL3_REG,AW88261_FORCE_PWM_MASK,AW88261_FORCE_PWM_FORCEMINUS_PWM_VALUE) &&
-        update(n,AW88261_BSTCTRL5_REG,AW88261_BST_OS_WIDTH_MASK,AW88261_BST_OS_WIDTH_50NS_VALUE) &&
-        update(n,AW88261_BSTCTRL6_REG,AW88261_BST_LOOPR_MASK,AW88261_BST_LOOPR_340K_VALUE) &&
-        update(n,AW88261_BSTCTRL7_REG,AW88261_RSQN_DLY_MASK,AW88261_RSQN_DLY_35NS_VALUE) &&
-        update(n,AW88261_BSTCTRL8_REG,AW88261_BURST_SSMODE_MASK,AW88261_BURST_SSMODE_FAST_VALUE) &&
-        update(n,AW88261_BSTCTRL9_REG,AW88261_BST_BURST_MASK,AW88261_BST_BURST_30MA_VALUE);
-}
-// Checked only while starting, as Linux does.
-bool status(unsigned n) {
+bool waitStatus(unsigned n, unsigned want) {
     unsigned value=0;
-    for(unsigned i=0; i<10; ++i) {
-        if(!read(n,AW88261_SYSST_REG,value)) return false;
-        if(aw88261_sysst_ready(value)) return true;
-        IOSleep(2);   // aw88261_dev_check_sysst: 10 reads 2 ms apart
+    for(unsigned i=0; i<50; ++i) {
+        if(!read(n,kSysstReg,value)) return false;
+        if(value & kSysstFaults) {
+            IOLog("ErhaiAudio: amp %u SYSST fault %#x\n",n,value);
+            return false;
+        }
+        if((value & want)==want) return true;
+        IOSleep(2);
     }
-    IOLog("ErhaiAudio: amp %u SYSST %#x\n",erhai_amp_channels[n],value);
+    IOLog("ErhaiAudio: amp %u SYSST %#x, wanted %#x\n",n,value,want);
     return false;
 }
 }
@@ -149,9 +152,27 @@ bool tdmPins(bool enable) {
     }
     return true;
 }
+#if ERHAI_AUDIO_AMP_RESETS > 0
+bool resetAmps() {
+    for (unsigned i = 0; i < ERHAI_AUDIO_AMP_RESETS; ++i) {
+        Pin &pin = ampResets[i];
+        if (!mapPin(pin, erhai_amp_reset_pins[i])) return false;
+        pin.reg.write(0, (pin.ctl & ~0x3ffu) | (1u << 9));
+        pin.reg.write(4, 0);
+    }
+    IOSleep(1);
+    for (unsigned i = 0; i < ERHAI_AUDIO_AMP_RESETS; ++i) ampResets[i].reg.write(4, 2);
+    IOSleep(2);
+    IOLog("ErhaiAudio: %u amplifier reset pins driven low then high\n", unsigned(ERHAI_AUDIO_AMP_RESETS));
+    return true;
+}
+#endif
 bool ampsProbe() {
+#if ERHAI_AUDIO_AMP_RESETS > 0
+    if (!resetAmps()) return false;
+#endif
     bool programmed=false;
-    for(unsigned i=0;i<2;++i) {
+    for(unsigned i=0;i<ERHAI_AUDIO_I2C_BUSES;++i) {
         auto &b=buses[i];
         if(!mapPin(b.sda,erhai_i2c_pins[2*i])||!mapPin(b.scl,erhai_i2c_pins[2*i+1])) goto failed;
         b.io.configure({&b,[](void *p,bool h){line(static_cast<Bus*>(p)->sda,h);},
@@ -160,21 +181,24 @@ bool ampsProbe() {
             [](void *p){return bool(static_cast<Bus*>(p)->scl.reg.read(4)&1);},
             delayUs},3,2000);
     }
-    for(unsigned n=0;n<6;++n) {
+    for(unsigned n=0;n<ERHAI_AUDIO_AMPS;++n) {
         unsigned id=0;
-        if(!read(n,AW88261_ID_REG,id)||id!=0x2113) {
-            IOLog("ErhaiAudio: amp probe bus %u address %#x id %#x\n",n/3,0x34+n%3,id); goto failed;
+        if(!read(n,kIdReg,id)||id!=kChipId) {
+            IOLog("ErhaiAudio: amp probe bus %u address %#x id %#x\n",
+                  n/ERHAI_AUDIO_AMPS_PER_BUS,0x34+n%ERHAI_AUDIO_AMPS_PER_BUS,id); goto failed;
         }
         ++identified;
     }
     programmed=true;
-    for(unsigned n=0;n<6;++n) {
-        if(!write(n,AW88261_ID_REG,AW88261_SOFT_RESET_VALUE)) goto failed;
+    for(unsigned n=0;n<ERHAI_AUDIO_AMPS;++n) {
+        if(!write(n,kIdReg,kSoftReset)) goto failed;
         IOSleep(2);
-        if(!preset(n)) goto failed;
+        if(!applyProfile(n)) goto failed;
     }
+    if(ampsOff(nullptr)!=0) goto failed;
     finishBurst();
-    IOLog("ErhaiAudio: all six AW88261 identified, Music profile loaded, I2C hub pins restored\n");
+    IOLog("ErhaiAudio: all %u AW88461 identified, OEM Music table loaded, I2C hub pins restored\n",
+          unsigned(ERHAI_AUDIO_AMPS));
     return true;
 failed:
     if(programmed) ampsOff(nullptr);
@@ -186,26 +210,33 @@ failed:
 int ampsOff(void *) {
     bool ok=true;
     for(unsigned n=0;n<identified;++n) {
-        bool muted=update(n,AW88261_SYSCTRL_REG,~0x4100u,0x4100);
-        bool feedback=update(n,AW88261_I2SCTRL3_REG,AW88261_I2STXEN_MASK,0);
-        IOSleep(1);
-        bool off=update(n,AW88261_SYSCTRL_REG,~3u,3);
-        ok=ok && muted && feedback && off;
+        bool muted=update(n,kSysctrl2Reg,~kVolMask,kMuteVol);
+        bool hmute=update(n,kSysctrlReg,~(kSysctrlHmute|kSysctrlUlsHmute),kSysctrlHmute|kSysctrlUlsHmute);
+        IOSleep(5);
+        bool off=update(n,kSysctrlReg,~(kSysctrlI2sTxen|kSysctrlAmppd|kSysctrlPwdn),kSysctrlAmppd|kSysctrlPwdn);
+        ok=ok && muted && hmute && off;
     }
     finishBurst();
     return ok?0:-1;
 }
 int ampsOn(void *) {
-    if(identified!=6) return -1;
+    if(identified!=ERHAI_AUDIO_AMPS) return -1;
     for(unsigned n=0;n<identified;++n) {
-        if(!update(n,AW88261_SYSCTRL_REG,~1u,0)) goto failure;
+        if(!configureTdm(n)) goto failure;
+        if(!update(n,kSysctrlReg,~kSysctrlPwdn,0)) goto failure;
         IOSleep(2);
-        if(!configureTdm(n)||!status(n)||!update(n,AW88261_SYSCTRL_REG,~2u,0)) goto failure;
+        if(!waitStatus(n,kSysstPlls|kSysstClks)) goto failure;
+        if(!update(n,kSysctrlReg,~kSysctrlAmppd,0)) goto failure;
         IOSleep(1);
-        if(!status(n)||!boost(n)||!update(n,AW88261_I2SCTRL3_REG,AW88261_I2STXEN_MASK,AW88261_I2STXEN_ENABLE_VALUE)) goto failure;
+        if(!waitStatus(n,kSysstBsts|kSysstClks|kSysstPlls)) goto failure;
+        unsigned ignored=0;
+        if(!read(n,kSysintReg,ignored)) goto failure;
+        if(!update(n,kSysctrl2Reg,~kVolMask,kMuteVol)) goto failure;
+        if(!update(n,kSysctrlReg,~(kSysctrlHmute|kSysctrlUlsHmute),0)) goto failure;
+        if(!update(n,kSysctrl2Reg,~kVolMask,kAttenuation)) goto failure;
     }
-    for(unsigned n=0;n<identified;++n) if(!update(n,AW88261_SYSCTRL_REG,~0x4100u,0)) goto failure;
     finishBurst();
+    IOLog("ErhaiAudio: %u AW88461 running, hardware attenuation %u\n",identified,kAttenuation);
     return 0;
 failure:
     ampsOff(nullptr); return -1;
