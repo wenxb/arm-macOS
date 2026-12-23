@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "CameraClient.h"
+#include "ErhaiCameraIsp.h"
 #include <stdatomic.h>
 @interface FocusPreviewView : NSImageView
 @property(nonatomic, copy) void (^onTap)(uint32_t roiX, uint32_t roiY);
-@property(nonatomic) BOOL mirrorX;
+@property(nonatomic) int currentTransform;
 @end
 @implementation FocusPreviewView {
     NSPoint _reticlePoint;
@@ -27,10 +28,9 @@
     NSRect r = [self fittedImageRect];
     if (r.size.width <= 1 || r.size.height <= 1 || !NSPointInRect(pt, r)) return;
     double nx = (pt.x - r.origin.x) / r.size.width;
-    double ny = 1.0 - (pt.y - r.origin.y) / r.size.height; // AppKit Y=0 is bottom; sensor Y=0 is top
-    if (self.mirrorX) nx = 1.0 - nx;
-    if (nx < 0.0) nx = 0.0; else if (nx > 1.0) nx = 1.0;
-    if (ny < 0.0) ny = 0.0; else if (ny > 1.0) ny = 1.0;
+    double ny = 1.0 - (pt.y - r.origin.y) / r.size.height; // AppKit Y=0 is bottom; display image Y=0 is top
+    uint32_t roiX = 500u, roiY = 500u;
+    erhaiIspInverseRoi(nx, ny, self.currentTransform, &roiX, &roiY);
     _reticlePoint = pt;
     _showReticle = YES;
     uint64_t gen = ++_reticleGen;
@@ -41,7 +41,7 @@
             [self setNeedsDisplay:YES];
         }
     });
-    if (self.onTap) self.onTap((uint32_t)(nx * 1000.0 + 0.5), (uint32_t)(ny * 1000.0 + 0.5));
+    if (self.onTap) self.onTap(roiX, roiY);
 }
 - (void)drawRect:(NSRect)dirtyRect {
     [super drawRect:dirtyRect];
@@ -73,11 +73,12 @@
     (void)notification;
     atomic_store(&_pendingFocusCmd, -1);
     _queue = dispatch_queue_create("org.unixnu.erhai-camera.capture", DISPATCH_QUEUE_SERIAL);
-    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,1040,760)
+    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,700,660)
         styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable
         backing:NSBackingStoreBuffered defer:NO];
+    _window.minSize = NSMakeSize(560, 420);
     _window.title = @"Erhai 相机";
-    _view = [[FocusPreviewView alloc] initWithFrame:NSMakeRect(0,54,1040,706)];
+    _view = [[FocusPreviewView alloc] initWithFrame:NSMakeRect(0,72,700,588)];
     _view.imageScaling = NSImageScaleProportionallyUpOrDown;
     _view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     __weak CameraApp *weakSelf = self;
@@ -89,21 +90,22 @@
         atomic_store(&s->_pendingFocusCmd, kSm8750CameraFocusCmdSetRoi);
     };
     [_window.contentView addSubview:_view];
-    _sensor = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(16,13,132,28) pullsDown:NO];
+    _sensor = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(12,38,128,28) pullsDown:NO];
     [_sensor addItemsWithTitles:@[@"后置主摄", @"前置摄像头", @"超广角镜头", @"长焦镜头"]];
     _sensor.target=self; _sensor.action=@selector(switchCamera:);
     [_window.contentView addSubview:_sensor];
     NSButton *photo = [NSButton buttonWithTitle:@"拍照" target:self action:@selector(takePhoto:)];
-    photo.frame=NSMakeRect(156,13,72,28); [_window.contentView addSubview:photo];
+    photo.frame=NSMakeRect(146,38,66,28); [_window.contentView addSubview:photo];
     _mirror = [NSButton checkboxWithTitle:@"水平镜像" target:self action:@selector(toggleMirror:)];
-    _mirror.frame=NSMakeRect(236,15,84,24); [_window.contentView addSubview:_mirror];
+    _mirror.frame=NSMakeRect(218,40,80,24); [_window.contentView addSubview:_mirror];
     _afBtn = [NSButton buttonWithTitle:@"自动对焦" target:self action:@selector(triggerAutoFocus:)];
-    _afBtn.frame=NSMakeRect(326,13,84,28); [_window.contentView addSubview:_afBtn];
+    _afBtn.frame=NSMakeRect(304,38,80,28); [_window.contentView addSubview:_afBtn];
     _focusSlider = [NSSlider sliderWithValue:512 minValue:0 maxValue:kSm8750CameraFocusMax target:self action:@selector(manualFocusChanged:)];
-    _focusSlider.frame=NSMakeRect(418,16,160,22);
+    _focusSlider.frame=NSMakeRect(392,41,296,22);
+    _focusSlider.autoresizingMask = NSViewWidthSizable;
     _focusSlider.continuous = YES;
     [_window.contentView addSubview:_focusSlider];
-    _status=[NSTextField labelWithString:@"正在启动摄像头…"]; _status.frame=NSMakeRect(588,15,436,24);
+    _status=[NSTextField labelWithString:@"正在启动摄像头…"]; _status.frame=NSMakeRect(14,10,672,22);
     _status.autoresizingMask=NSViewWidthSizable; [_window.contentView addSubview:_status];
     NSMenu *menu=[NSMenu new]; NSMenuItem *app=[NSMenuItem new]; [menu addItem:app];
     app.submenu=[NSMenu new]; [app.submenu addItemWithTitle:@"退出 Erhai 相机" action:@selector(terminate:) keyEquivalent:@"q"];
@@ -115,7 +117,6 @@
     (void)sender;
     BOOL on = _mirror.state == NSControlStateValueOn;
     atomic_store(&_mirrorX, on);
-    _view.mirrorX = on;
 }
 - (void)triggerAutoFocus:(id)sender {
     (void)sender;
@@ -154,7 +155,6 @@ static NSString *focusStatusText(const Sm8750CameraFocusStatus *st) {
     BOOL hasAf = (sensor != kSm8750CameraFront);
     _mirror.state = defaultMirror ? NSControlStateValueOn : NSControlStateValueOff;
     atomic_store(&_mirrorX, defaultMirror);
-    _view.mirrorX = defaultMirror;
     _afBtn.enabled = hasAf;
     _focusSlider.enabled = hasAf;
     atomic_store(&_pendingFocusCmd, -1);
@@ -185,9 +185,11 @@ static NSString *focusStatusText(const Sm8750CameraFocusStatus *st) {
                     ++frameCount;
                     Sm8750CameraFocusStatus fst = {0};
                     BOOL haveFocus = (frameCount == 1 || (frameCount % 4u) == 0u) && [client focusStatus:&fst];
+                    const int tr = client.lastTransform;
                     dispatch_sync(dispatch_get_main_queue(), ^{
                         if (generation!=atomic_load(&self->_generation)) return;
                         self->_latest=frame;
+                        self->_view.currentTransform = tr;
                         NSImage *image=[[NSImage alloc] initWithSize:NSMakeSize(frame.pixelsWide,frame.pixelsHigh)];
                         [image addRepresentation:frame]; self->_view.image=image;
                         if (haveFocus) {

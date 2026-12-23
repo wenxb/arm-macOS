@@ -29,11 +29,11 @@ constexpr ActuatorProfile actuatorProfile(Sensor s)
 {
   switch (s) {
   case Sensor::rear:
-    return {ActuatorKind::ak7316, "AK7316", 0x0cu, 512u, 512u, 64u, 960u, 20000u};
+    return {ActuatorKind::ak7316, "AK7316", 0x0cu, 512u, 512u, 0u, 1023u, 20000u};
   case Sensor::ultrawide:
-    return {ActuatorKind::dw9768, "DW9768", 0x0cu, 313u, 224u, 64u, 896u, 25000u};
+    return {ActuatorKind::dw9768, "DW9768", 0x0cu, 313u, 224u, 0u, 1023u, 25000u};
   case Sensor::tele:
-    return {ActuatorKind::ak7316, "AK7316", 0x2du, 512u, 512u, 64u, 960u, 20000u};
+    return {ActuatorKind::ak7316, "AK7316", 0x2du, 512u, 512u, 0u, 1023u, 20000u};
   case Sensor::front:
     return {};
   }

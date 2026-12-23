@@ -4,6 +4,7 @@
 // IOSurface-backed BT.709 420v / BGRA CMSampleBuffers for macOS apps.
 
 #import <CoreFoundation/CoreFoundation.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreMediaIO/CoreMediaIO.h>
 #import <CoreVideo/CoreVideo.h>
@@ -49,6 +50,22 @@ static const ErhaiFormatSpec kFormats[kErhaiFormatCount] = {
     {640, 480, kCVPixelFormatType_32BGRA, 0},
 };
 
+
+static int erhaiBuiltinDisplayRotation(void)
+{
+  CGDirectDisplayID displays[8] = {0};
+  uint32_t count = 0;
+  if (CGGetOnlineDisplayList(8, displays, &count) == kCGErrorSuccess) {
+    for (uint32_t i = 0; i < count; ++i) {
+      if (CGDisplayIsBuiltin(displays[i])) {
+        return (int)lround(CGDisplayRotation(displays[i]));
+      }
+    }
+  }
+  CGDirectDisplayID mainId = CGMainDisplayID();
+  if (mainId) return (int)lround(CGDisplayRotation(mainId));
+  return 270;
+}
 static NSString *erhaiSystemCountryCode(void)
 {
   // Running under _cmiodalassistants: read system-wide /Library/Preferences/.GlobalPreferences before daemon locale.
@@ -429,6 +446,7 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
 
     ErhaiIspAwbState awb = {0};
     erhaiIspDenoiseReset(&denoiseBuf);
+    int prevTransform = -1;
     uint64_t sessionSent = 0;
     uint64_t prevSeq = 0;
     BOOL haveSeq = NO;
@@ -504,12 +522,18 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
 
               const uint8_t *rawPtr = (const uint8_t *)(uintptr_t)(ringAddr + offset);
               const float sensorGain = erhaiIspSensorGain(f.gain, f.gainUnit);
+              const int dispRot = erhaiBuiltinDisplayRotation();
+              // mirrorX=1 cancels Photo Booth live-preview horizontal mirror in screen space after rotation.
+              const int transform = erhaiIspTransformForDisplay(_sensor == kSm8750CameraFront ? 1 : 0, dispRot, 1);
+              if (transform != prevTransform) {
+                erhaiIspDenoiseReset(&denoiseBuf);
+                prevTransform = transform;
+              }
               int ispRc = erhaiIspRenderEx(rawPtr, f.bytes, f.width, f.height, f.stride, f.bayer, f.black,
-                                           2 /* flipX: cancels Photo Booth live-preview mirror */,
+                                           transform,
                                            linBuf, linCap, &awb, sensorGain, &denoiseBuf,
                                            spec->is420v, p0, s0, p1, s1, spec->width, spec->height);
               CVPixelBufferUnlockBaseAddress(pb, 0);
-
               if (ispRc == 0) {
                 uint64_t hostNs = f.sofTicks ? erhaiTicksToNs(f.sofTicks) : erhaiTicksToNs(mach_absolute_time());
                 if (hostNs <= lastPtsNs) hostNs = lastPtsNs + 1000ULL;

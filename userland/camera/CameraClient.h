@@ -5,6 +5,8 @@
 @interface CameraClient : NSObject
 @property(nonatomic, readonly) kern_return_t lastError;
 @property(atomic) BOOL mirrorX;
+@property(atomic) int displayRotation; // -1 = follow built-in display rotation automatically, else 0/90/180/270
+@property(atomic, readonly) int lastTransform;
 - (BOOL)open;
 - (BOOL)start:(unsigned)sensor;
 - (NSBitmapImageRep *)frame;

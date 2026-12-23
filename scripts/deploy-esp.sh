@@ -27,7 +27,7 @@ echo "==> Booting RAM installer for $DEVICE on $SERIAL ..."
 fastboot -s "$SERIAL" boot "$INSTALLER"
 
 echo "==> Waiting for $TTY ..."
-for _ in $(seq 1 60); do
+for _ in $(seq 1 180); do
     [[ -e "$TTY" ]] && break
     sleep 0.5
 done
@@ -44,7 +44,12 @@ print(f"==> Uploading {boot_path.name} ({boot_path.stat().st_size} B, sha256={sh
 
 s = Serial(path=tty)
 try:
-    s.run("mkdir -p /mnt && (mount /dev/block/by-name/macos_esp /mnt || mount /dev/disk/by-partlabel/macos_esp /mnt)")
+    dev = s.run("readlink -f /dev/block/by-name/macos_esp 2>/dev/null || readlink -f /dev/disk/by-partlabel/macos_esp").strip()
+    nv = s.run("readlink -f /dev/block/by-name/macos_nvram 2>/dev/null || readlink -f /dev/disk/by-partlabel/macos_nvram").strip()
+    disk = s.run(f"basename $(readlink -f /sys/class/block/$(basename {dev})/..)").strip()
+    s.run("mkdir -p /mnt && umount /mnt 2>/dev/null || true")
+    s.run(f"blockdev --setrw /dev/{disk} && blockdev --setrw {dev} && blockdev --setrw {nv}")
+    s.run(f"mount -t vfat -o rw {dev} /mnt")
     print(s.run("ls -la /mnt/EFI/DARWIN/erhai-sensors.pack"))
     s.upload(boot_path, "/mnt/EFI/DARWIN/BOOT.BIN")
     s.upload(boot_path, "/mnt/EFI/UniXNU/BOOT.BIN")
@@ -52,11 +57,10 @@ try:
     print(verify)
     if verify.count(sha) != 2:
         raise RuntimeError(f"BOOT.BIN sha256 mismatch on ESP: expected 2 matches of {sha}")
-    s.run("dd if=/dev/zero of=/dev/block/by-name/macos_nvram bs=8192 count=1 conv=fsync 2>/dev/null || "
-          "dd if=/dev/zero of=/dev/disk/by-partlabel/macos_nvram bs=8192 count=1 conv=fsync")
+    s.run(f"dd if=/dev/zero of={nv} bs=8192 count=1 conv=fsync")
     s.run("sync && umount /mnt")
     print("==> ESP updated safely, rebooting into macOS...")
-    s.run("(sleep 1; reboot) >/dev/null 2>&1 &")
+    s.run("sync && (sleep 1; reboot -f) >/dev/null 2>&1 &")
 finally:
     s.close()
 PY

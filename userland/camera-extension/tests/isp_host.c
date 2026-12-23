@@ -505,6 +505,84 @@ static void test_camera_app_matches_extension_bgra(void)
   free(linExt);
 }
 
+static void test_all_8_orientations_and_roi_inverse(void)
+{
+  // Verify display rotation mapping for rear/ultrawide/tele (isFront=0) and front (isFront=1).
+  assert(erhaiIspTransformForDisplay(0, 270, 0) == 0);
+  assert(erhaiIspTransformForDisplay(0,   0, 0) == 4);
+  assert(erhaiIspTransformForDisplay(0,  90, 0) == 1);
+  assert(erhaiIspTransformForDisplay(0, 180, 0) == 5);
+  assert(erhaiIspTransformForDisplay(0,   0, 1) == 6);
+  assert(erhaiIspTransformForDisplay(0, 180, 1) == 7);
+  assert(erhaiIspTransformForDisplay(1, 270, 0) == 0);
+  assert(erhaiIspTransformForDisplay(1,   0, 0) == 5);
+  assert(erhaiIspTransformForDisplay(1,  90, 0) == 1);
+  assert(erhaiIspTransformForDisplay(1, 180, 0) == 4);
+  assert(erhaiIspTransformForDisplay(1, 270, 1) == 2);
+  assert(erhaiIspTransformForDisplay(1,   0, 1) == 7);
+
+  // Verify 90/270 deg rotations preserve exact Bayer color (pure red, green, blue) across all 4 Bayer orders.
+  const uint32_t sw = 80, sh = 64, stride = (sw / 4u) * 5u;
+  const size_t rawBytes = (size_t)stride * sh;
+  uint8_t *raw = (uint8_t *)malloc(rawBytes);
+  uint16_t *lin = (uint16_t *)malloc((size_t)sw * sh * sizeof(uint16_t));
+  uint8_t *bgra = (uint8_t *)malloc((size_t)80 * 80 * 4u);
+  assert(raw && lin && bgra);
+
+  // Paint a bright red square in top-left quadrant (x < sw/2, y < sh/2) on dark gray background.
+  for (uint32_t bayer = 0; bayer < 4u; ++bayer) {
+    uint32_t rRow = 0, rCol = 0;
+    sm8750BayerRedOffset(bayer, &rRow, &rCol);
+    uint16_t *row = (uint16_t *)malloc((size_t)sw * sizeof(uint16_t));
+    assert(row != NULL);
+    for (uint32_t y = 0; y < sh; ++y) {
+      for (uint32_t x = 0; x < sw; ++x) {
+        const int inTL = (x < sw / 2u && y < sh / 2u);
+        const uint16_t rV = inTL ? 780u : 220u;
+        const uint16_t gV = 220u;
+        const uint16_t bV = 220u;
+        if ((y & 1u) == rRow && (x & 1u) == rCol) row[x] = rV;
+        else if ((y & 1u) == (rRow ^ 1u) && (x & 1u) == (rCol ^ 1u)) row[x] = bV;
+        else row[x] = gV;
+      }
+      pack_raw10_row(raw + (size_t)y * stride, row, sw);
+    }
+    free(row);
+
+    // Check every transform 0..7 places the red quadrant at the EXACT expected display quadrant and keeps R >> G, B.
+    // Expected display quadrant (qx, qy in {0,1}) where source top-left (0,0) lands:
+    const uint32_t expQ[8][2] = {
+        {0, 0}, // 0: 0 deg -> TL
+        {1, 1}, // 1: 180 deg -> BR
+        {1, 0}, // 2: 0 deg + mirrorX -> TR
+        {0, 1}, // 3: 180 deg + mirrorX -> BL
+        {1, 0}, // 4: 90 CW -> TR
+        {0, 1}, // 5: 270 CW -> BL
+        {0, 0}, // 6: 90 CW + mirrorX -> TL
+        {1, 1}, // 7: 270 CW + mirrorX -> BR
+    };
+    for (int tr = 0; tr < 8; ++tr) {
+      const uint32_t dw = (tr >= 4) ? (sh / 2u) : (sw / 2u);
+      const uint32_t dh = (tr >= 4) ? (sw / 2u) : (sh / 2u);
+      ErhaiIspAwbState awb = {1.0f, 1.0f, 1.0f, 1};
+      assert(erhaiIspRenderEx(raw, rawBytes, sw, sh, stride, bayer, 64u, tr,
+                              lin, (size_t)sw * sh, &awb, 1.0f, NULL,
+                              0, bgra, (size_t)dw * 4u, NULL, 0, dw, dh) == 0);
+      const uint32_t px = expQ[tr][0] ? (dw * 3u / 4u) : (dw / 4u);
+      const uint32_t py = expQ[tr][1] ? (dh * 3u / 4u) : (dh / 4u);
+      const uint8_t *p = bgra + ((size_t)py * dw + px) * 4u; // B, G, R, X
+      assert(p[2] > p[1] + 40u && p[2] > p[0] + 40u);
+      // Inverse ROI of that display quadrant center MUST land back inside source top-left (0..500, 0..500)!
+      uint32_t rx = 999, ry = 999;
+      erhaiIspInverseRoi((double)px / (double)dw, (double)py / (double)dh, tr, &rx, &ry);
+      assert(rx < 500u && ry < 500u);
+    }
+  }
+  free(raw);
+  free(lin);
+  free(bgra);
+}
+
 int main(void)
 {
   test_ccm_and_tone_lut_invariants();
@@ -514,6 +592,6 @@ int main(void)
   test_denoise_2d_3d_edge_and_motion();
   test_edge_cases_strides_and_sanitization();
   test_camera_app_matches_extension_bgra();
+  test_all_8_orientations_and_roi_inverse();
   puts("erhai-camera-isp-host: PASS");
-  return 0;
 }

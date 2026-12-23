@@ -54,7 +54,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
         }
         NSBitmapImageRep *image = nil;
         Sm8750CameraFocusStatus fst = {0};
-        unsigned maxFrames = probe ? 1 : (afWait ? (frames > 90 ? frames : 90) : frames);
+        unsigned maxFrames = probe ? 1 : (afWait ? (frames > 140 ? frames : 140) : frames);
         for (unsigned n=0; n<maxFrames; ++n) {
             NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10];
             do { image = [client frame]; }

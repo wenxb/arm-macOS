@@ -1218,6 +1218,16 @@ class Stream {
     ops.focusPublish(st);
   }
 
+  // Rolling-shutter exposure settle: at 30 fps indoor light (~25-33 ms exposure), frame N+2 can start
+  // integrating while a large VCM move is still in flight (~20 ms). Wait 3 frames for long exposures or
+  // large steps (> 40 DAC) so CDAF always measures a motion-free settled exposure.
+  unsigned afSettleFrames(uint16_t fromDac, uint16_t toDac) const
+  {
+    const uint32_t delta = toDac > fromDac ? uint32_t(toDac - fromDac) : uint32_t(fromDac - toDac);
+    const bool longExp = mode_ && r_.exposure > mode_->c / 3u;
+    return (longExp || delta > 40u) ? 3u : 2u;
+  }
+
   void streamLive()
   {
     AeStep current, previous;
@@ -1272,9 +1282,10 @@ class Stream {
           break;
         case kSm8750CameraFocusCmdManual: {
           af_.hold();
+          const uint16_t prevDac = uint16_t(actuator_.position() <= kSm8750CameraFocusMax ? actuator_.position() : 0u);
           const uint16_t target = fcmd.dac > kSm8750CameraFocusMax ? uint16_t(kSm8750CameraFocusMax) : uint16_t(fcmd.dac);
           if (actuator_.move(s, ops, target)) {
-            afSettleFrame = r_.bufDone + 2;
+            afSettleFrame = r_.bufDone + afSettleFrames(prevDac, target);
             afSettleUs = ops.nowUs() + prof.settleUs;
           } else if (actuator_.failed()) {
             af_.end();
@@ -1370,8 +1381,9 @@ class Stream {
                        id(), prof.chip, actuator_.position(), af_.lockSharp, af_.scans, af_.locks, af_.flat);
             }
             if (nextPos != af::kNone) {
+              const uint16_t prevDac = uint16_t(actuator_.position() <= kSm8750CameraFocusMax ? actuator_.position() : 0u);
               if (actuator_.move(s, ops, uint16_t(nextPos))) {
-                afSettleFrame = r_.bufDone + 2;
+                afSettleFrame = r_.bufDone + afSettleFrames(prevDac, uint16_t(nextPos));
                 afSettleUs = ops.nowUs() + prof.settleUs;
               } else if (actuator_.failed()) {
                 af_.end();

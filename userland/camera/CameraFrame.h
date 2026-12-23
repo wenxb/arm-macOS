@@ -32,6 +32,21 @@ static inline int erhaiCameraDefaultSize(const Sm8750CameraLiveFrame *f, uint32_
   return 0;
 }
 
+static inline int erhaiCameraDefaultSizeForTransform(const Sm8750CameraLiveFrame *f, int transform,
+                                                     uint32_t *dstW, uint32_t *dstH)
+{
+  uint32_t w = 0, h = 0;
+  if (erhaiCameraDefaultSize(f, &w, &h) != 0) return -1;
+  if (transform >= 4 && transform <= 7) {
+    *dstW = h;
+    *dstH = w;
+  } else {
+    *dstW = w;
+    *dstH = h;
+  }
+  return 0;
+}
+
 // Validate a live frame description and render its MIPI RAW10 payload into 32BGRA using the
 // single shared ErhaiCameraIsp.h pipeline (transform: 0=none, 1=rot180, 2=flipX, 3=flipY).
 static inline int erhaiCameraRenderBgraEx(const Sm8750CameraLiveFrame *f,

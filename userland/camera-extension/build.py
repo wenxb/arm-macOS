@@ -39,7 +39,7 @@ def build(work):
     subprocess.run([ld, '-arch', 'arm64e', '-platform_version', 'macos', '14.0', '26.1',
                     '-syslibroot', sdk, '-o', str(binary), str(obj),
                     '-framework', 'CoreMediaIO', '-framework', 'CoreMedia',
-                    '-framework', 'CoreVideo',
+                    '-framework', 'CoreVideo', '-framework', 'CoreGraphics',
                     '-framework', 'Foundation', '-framework', 'CoreFoundation',
                     '-framework', 'IOKit', '-lobjc', '-lSystem'], check=True)
     binary.chmod(0o755)

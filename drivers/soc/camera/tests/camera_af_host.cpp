@@ -74,28 +74,41 @@ static void testRaw10Sharpness()
 {
   const uint32_t w = 384, h = 288, bpl = (w / 4u) * 5u;
   // Flat frame -> sharpness 0
+  const uint32_t kBlack8 = af::kRawBlack10 >> 2;
+  // Flat frame -> sharpness 0
   {
     std::vector<uint8_t> flat(w * h, 80);
     auto raw = packRaw10(w, h, flat);
     uint32_t mean = 0;
     const uint32_t sh = af::raw10Sharpness(raw.data(), bpl, w, h, kSm8750CameraRGGB, 500, 500, &mean);
-    CHECK(mean == 80 - af::kRawBlack8 && sh == 0);
+    CHECK(mean == (80u << 2) - af::kRawBlack10 && sh == 0);
   }
-  // Dark frame -> rejected (0)
+  // Pitch-dark frame -> rejected (0)
   {
-    std::vector<uint8_t> dark(w * h, af::kRawBlack8 + 2);
+    std::vector<uint8_t> dark(w * h, uint8_t(kBlack8));
     auto raw = packRaw10(w, h, dark);
     uint32_t mean = 99;
     const uint32_t sh = af::raw10Sharpness(raw.data(), bpl, w, h, kSm8750CameraRGGB, 500, 500, &mean);
     CHECK(mean < af::kDarkMean && sh == 0);
   }
+  // Dim indoor frame (RAW8 mean=2 above black, i.e. 10-bit mean=8, amplitude=8 -> real ultrawide/tele dim scene)
+  {
+    std::vector<uint8_t> dim(w * h, uint8_t(kBlack8 + 2));
+    for (uint32_t y = 0; y < h; ++y)
+      for (uint32_t x = 0; x < w; ++x)
+        dim[y * w + x] = uint8_t(kBlack8 + ((((x / 4u) ^ (y / 4u)) & 1u) ? 4 : 1));
+    auto raw = packRaw10(w, h, dim);
+    uint32_t mean = 0;
+    const uint32_t sh = af::raw10Sharpness(raw.data(), bpl, w, h, kSm8750CameraGBRG, 500, 500, &mean);
+    CHECK(mean >= af::kDarkMean && sh > 100000u);
+  }
   // Sharp texture vs blurred texture, both RGGB and GBRG, plus exposure-scaling invariance
   auto makeStripes = [&](uint32_t base, uint32_t amp, bool verticalOnly) {
-    std::vector<uint8_t> msb(w * h, uint8_t(af::kRawBlack8 + base));
+    std::vector<uint8_t> msb(w * h, uint8_t(kBlack8 + base));
     for (uint32_t y = 0; y < h; ++y) {
       for (uint32_t x = 0; x < w; ++x) {
         const bool hi = verticalOnly ? ((y / 4u) & 1u) : (((x / 4u) ^ (y / 4u)) & 1u);
-        const uint32_t v = af::kRawBlack8 + (hi ? base + amp : base - amp);
+        const uint32_t v = kBlack8 + (hi ? base + amp : base - amp);
         msb[y * w + x] = uint8_t(v > 245 ? 245 : v);
       }
     }
@@ -122,10 +135,10 @@ static void testRaw10Sharpness()
 
   // ROI selectivity: texture ONLY in top-left corner; center ROI sees 0, top-left ROI sees high sharpness
   {
-    std::vector<uint8_t> corner(w * h, af::kRawBlack8 + 60);
+    std::vector<uint8_t> corner(w * h, uint8_t(kBlack8 + 60));
     for (uint32_t y = 0; y < h / 3u; ++y)
       for (uint32_t x = 0; x < w / 3u; ++x)
-        corner[y * w + x] = uint8_t(af::kRawBlack8 + ((((x / 4u) ^ (y / 4u)) & 1u) ? 90 : 30));
+        corner[y * w + x] = uint8_t(kBlack8 + ((((x / 4u) ^ (y / 4u)) & 1u) ? 90 : 30));
     auto raw = packRaw10(w, h, corner);
     const uint32_t sc = af::raw10Sharpness(raw.data(), bpl, w, h, kSm8750CameraRGGB, 500, 500);
     const uint32_t stl = af::raw10Sharpness(raw.data(), bpl, w, h, kSm8750CameraRGGB, 150, 150);
@@ -141,69 +154,87 @@ static uint32_t lorentzSharp(int dac, int peak, int halfWidth, uint32_t maxSharp
 
 static void testCdafFullSearch()
 {
-  // Sweep target peaks across the entire OnePlus 13 AK7316 & DW9768 scan ranges
-  for (int peak : {80, 180, 313, 450, 512, 680, 820, 940}) {
+  // Sweep target peaks across the ENTIRE 0..1023 infinity-to-macro mechanical stroke.
+  for (int peak : {0, 20, 80, 180, 313, 450, 512, 680, 820, 940, 1020}) {
     af::Continuous c;
-    c.begin(64, 960);
+    c.begin(0, 1023);
     int pos = 512;
     unsigned steps = 0;
     while (c.state != af::Continuous::locked && steps < 45) {
-      const int next = c.feed(lorentzSharp(pos, peak, 48), pos);
+      const int next = c.feed(lorentzSharp(pos, peak, 40), pos);
       if (next != af::kNone) pos = next;
       ++steps;
     }
     CHECK(c.state == af::Continuous::locked);
-    CHECK(std::abs(c.lockPos - peak) <= 18);
+    CHECK(std::abs(c.lockPos - peak) <= 14);
     CHECK(steps <= 35);
     CHECK(!c.flat);
+  }
+
+  // Decoy close-range bump near 600 must NOT stop full scan from finding the true infinity peak at 90.
+  {
+    af::Continuous c;
+    c.begin(0, 1023);
+    int pos = 512;
+    unsigned steps = 0;
+    while (c.state != af::Continuous::locked && steps < 45) {
+      const uint32_t sh = lorentzSharp(pos, 90, 36, 450000, 12000) +
+                          lorentzSharp(pos, 600, 50, 120000, 0);
+      const int next = c.feed(sh, pos);
+      if (next != af::kNone) pos = next;
+      ++steps;
+    }
+    CHECK(c.state == af::Continuous::locked);
+    CHECK(std::abs(c.lockPos - 90) <= 16);
   }
 }
 
 static void testCafSceneChangeAndExposureHold()
 {
   af::Continuous c;
-  c.begin(64, 960);
+  c.begin(0, 1023);
   int pos = 512;
-  int peak = 420;
-  auto step = [&](uint32_t luma, bool aeMoving) {
+  int peak = 780;
+  auto step = [&](uint32_t luma, bool aeMoving, uint32_t floor = 15000, uint32_t maxSharp = 400000) {
     af::Sample s;
-    s.sharp = lorentzSharp(pos, peak, 45);
+    s.sharp = lorentzSharp(pos, peak, 40, maxSharp, floor);
     s.luma = luma;
     s.valid = true;
     s.exposureMoving = aeMoving;
     const int next = c.feed(s, pos);
     if (next != af::kNone) pos = next;
   };
-  // Initial lock at 420
-  for (int i = 0; i < 40 && c.state != af::Continuous::locked; ++i) step(100000, false);
-  CHECK(c.state == af::Continuous::locked && std::abs(c.lockPos - 420) <= 16);
+  // Initial lock at macro 780
+  for (int i = 0; i < 45 && c.state != af::Continuous::locked; ++i) step(100000, false);
+  CHECK(c.state == af::Continuous::locked && std::abs(c.lockPos - 780) <= 14);
 
   // Settle holdoff
-  for (int i = 0; i < 35; ++i) step(100000, false);
+  for (int i = 0; i < 25; ++i) step(100000, false);
   CHECK(c.state == af::Continuous::locked && c.scans == 1);
 
-  // Exposure moving holds focus even if sharpness dips briefly
-  peak = 740;
+  // Exposure moving holds focus even if sharpness shifts
+  peak = 110;
   for (int i = 0; i < 15; ++i) step(100000, true);
   CHECK(c.state == af::Continuous::locked && c.exposureHeld >= 15);
 
-  // Once exposure settles, CAF detects scene change and relocks near 740
-  for (int i = 0; i < 100 && !(c.state == af::Continuous::locked && std::abs(c.lockPos - 740) <= 20); ++i)
-    step(100000, false);
-  CHECK(c.state == af::Continuous::locked && std::abs(c.lockPos - 740) <= 20);
+  // Moving from macro (780) to far/infinity (110) with a higher-contrast distant floor (70% of old lock!)
+  // must escalate past local search to full scan and lock cleanly at 110 (never stay stuck at 780!).
+  for (int i = 0; i < 100 && !(c.state == af::Continuous::locked && std::abs(c.lockPos - 110) <= 16); ++i)
+    step(100000, false, 260000, 900000);
+  CHECK(c.state == af::Continuous::locked && std::abs(c.lockPos - 110) <= 16);
   CHECK(c.locks >= 2);
 
   // Manual hold freezes CAF even when scene shifts dramatically
   c.hold();
-  peak = 200;
+  peak = 460;
   const int heldPos = pos;
   for (int i = 0; i < 60; ++i) step(50000, false);
   CHECK(c.state == af::Continuous::held && pos == heldPos);
 
-  // Restart resumes scan and locks at 200
+  // Restart resumes scan and locks at 460
   c.restart();
   for (int i = 0; i < 45 && c.state != af::Continuous::locked; ++i) step(50000, false);
-  CHECK(c.state == af::Continuous::locked && std::abs(c.lockPos - 200) <= 20);
+  CHECK(c.state == af::Continuous::locked && std::abs(c.lockPos - 460) <= 16);
 }
 
 int main()

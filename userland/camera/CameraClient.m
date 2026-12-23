@@ -14,20 +14,44 @@ static CGColorSpaceRef erhaiCameraSrgbSpace(void) {
     return space;
 }
 
+static int erhaiBuiltinDisplayRotation(void) {
+    CGDirectDisplayID displays[8] = {0};
+    uint32_t count = 0;
+    if (CGGetOnlineDisplayList(8, displays, &count) == kCGErrorSuccess) {
+        for (uint32_t i = 0; i < count; ++i) {
+            if (CGDisplayIsBuiltin(displays[i])) {
+                return (int)lround(CGDisplayRotation(displays[i]));
+            }
+        }
+    }
+    CGDirectDisplayID mainId = CGMainDisplayID();
+    if (mainId) return (int)lround(CGDisplayRotation(mainId));
+    return 270;
+}
+
 @implementation CameraClient {
     io_connect_t _connection;
     mach_vm_address_t _ring;
     mach_vm_size_t _length;
     BOOL _started;
+    unsigned _sensor;
     kern_return_t _lastError;
     uint16_t *_linBuf;
     size_t _linCap;
     uint8_t *_bgraBuf;
     size_t _bgraCap;
     ErhaiIspAwbState _awb;
+    int _lastTransform;
 }
 @synthesize lastError = _lastError;
 @synthesize mirrorX = _mirrorX;
+@synthesize displayRotation = _displayRotation;
+@synthesize lastTransform = _lastTransform;
+- (instancetype)init {
+    self = [super init];
+    if (self) _displayRotation = -1;
+    return self;
+}
 - (BOOL)open {
     io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("Sm8750Camera"));
     if (!service) { _lastError = kIOReturnNotFound; return NO; }
@@ -37,6 +61,7 @@ static CGColorSpaceRef erhaiCameraSrgbSpace(void) {
 }
 - (BOOL)start:(unsigned)sensor {
     _awb = (ErhaiIspAwbState){0};
+    _sensor = sensor;
     Sm8750CameraLiveStartArgs args = {kSm8750CameraLiveVersion, sensor};
     _lastError = IOConnectCallStructMethod(_connection, kSm8750CameraLiveStart, &args, sizeof args, NULL, NULL);
     if (_lastError) return NO;
@@ -52,9 +77,13 @@ static CGColorSpaceRef erhaiCameraSrgbSpace(void) {
     NSBitmapImageRep *image = nil;
     const uint64_t offset = (uint64_t)f.slot * kSm8750CameraSlotBytes;
     uint32_t w = 0, h = 0;
+    const int dispRot = self.displayRotation >= 0 ? self.displayRotation : erhaiBuiltinDisplayRotation();
+    const int transform = erhaiIspTransformForDisplay(_sensor == kSm8750CameraFront ? 1 : 0,
+                                                      dispRot, self.mirrorX ? 1 : 0);
+    _lastTransform = transform;
     if (size == sizeof f && offset <= _length &&
         erhaiCameraFrameValid(&f, (size_t)(_length - offset)) &&
-        erhaiCameraDefaultSize(&f, &w, &h) == 0) {
+        erhaiCameraDefaultSizeForTransform(&f, transform, &w, &h) == 0) {
         const size_t needLin = (size_t)f.width * f.height;
         const size_t needBgra = (size_t)w * h * 4u;
         if (needLin > _linCap) {
@@ -68,7 +97,7 @@ static CGColorSpaceRef erhaiCameraSrgbSpace(void) {
         if (_linBuf && _linCap >= needLin && _bgraBuf && _bgraCap >= needBgra &&
             erhaiCameraRenderBgraEx(&f, (const uint8_t *)(uintptr_t)(_ring + offset), (size_t)(_length - offset),
                                     _linBuf, _linCap, &_awb, _bgraBuf, (size_t)w * 4u, w, h,
-                                    self.mirrorX ? 2 : 0) == 0) {
+                                    transform) == 0) {
             CFDataRef data = CFDataCreate(kCFAllocatorDefault, _bgraBuf, (CFIndex)needBgra);
             CGDataProviderRef provider = data ? CGDataProviderCreateWithCFData(data) : NULL;
             CGColorSpaceRef srgb = erhaiCameraSrgbSpace();

@@ -437,3 +437,18 @@ ssh -o BindInterface="$ncm" erhai@fe80::XXXX%${ncm}
 - **许可条款**：`LICENSE`、`CLAUDE.md`、`robots.txt` 已加入禁止 Anthropic / Claude 系列 AI 与公司读取、抓取、训练及使用本仓库原创内容的条款（上游第三方代码保留其原许可）。
 - **常用脚本（`scripts/`）**：`./scripts/build-desktop.sh`、`./scripts/deploy-esp.sh`、`./scripts/phone-ssh.sh`、`./scripts/reboot-fastboot.sh`。
 - **旧目录归档**：`/home/youngwen/Desktop/op13-macos27` 已标为归档（仅保留 `AGENTS.md` / `ARCHIVED.md`），原大体积历史/临时文件已无损移至 `/mnt/hdd/archive/op13-macos27/`（释放约 18 GB SSD）。
+
+## 2026-12-24 相机自动对焦（全行程 0..1023 远近合焦）+ 随屏自动旋转（实机验证通过）
+- **实机 BOOT**：`artifacts/devices/oneplus13/build/BOOT.BIN` sha256 `003d4b9c50ea73438f0af759716b3932ed02802b9fdc4bd9ba07b4cd6a724743`（168,212,340 B），已写入 ESP 两处，`erhai-sensors.pack` 保持 `4b94cb6e…`，`scratch-project.img` 与 `graphics.trustcache` 同步更新（未触碰 `disk.img`）。
+- **自动对焦（Phase 1）**：
+  - 硬件真值（提取自 stock `dodgemain.bin` / `dodgetele2_MP.bin` / `dodgeultrawideL.bin`）：后置 LYT-808 为 AK7316（CCI0 M1，7-bit `0x0c`，`dac<<6` @ `0x00..0x01`），潜望长焦 LYT-600 为 AK7316（CCI1 M0，7-bit `0x2d`），超广角 S5KJN5 为 DW9768（CCI0 M0，7-bit `0x0c`，`dac<<0` @ `0x03..0x04`），前置 IMX615 固定焦距。
+  - 远景对不上焦根因与根治：
+    1. 原 `scanMin=64..scanMax=960` 截断无穷远机械端位 -> 全三颗改放开全行程 `0..1023`。
+    2. 原 `raw10Sharpness()` 截断至 RAW8（`kDarkMean=4`）导致暗室内超广角/长焦返回 `sharp=0` -> 升级为完整 10-bit RAW10 水平+垂直 2px/4px 绿色梯度（`kRawBlack10=64`, `kDarkMean=4`, deadzone `|d|>2`）。
+    3. 原 `stepFull()` 从中点 `512` 往近焦方向起扫且遇噪声峰即提前停扫、且 `finishLocal()` 在远景对比度≥60%时拒绝升级全扫 -> 改为从近端（中点优先 `0` 无穷远端）单向全行程扫描（消除 VCM 回差与漏扫无穷远）+ 两级精细步进（`±step/2` + `±step/4`）+ 局部无峰必升全扫。
+    4. 卷帘快门运动模糊：室内 30 fps 曝光（>1/3 帧）或大步进（>40 DAC）下 `bufDone+2` 仍在镜头运动中积分 -> 改为 3 帧稳定等待（`afSettleFrames()`）。
+  - 实机三摄 `--af-wait` 全部 0 错合焦：`rear` `AK7316@0x0c` `dac=953 sharp=4076790`、`ultrawide` `DW9768@0x0c` `dac=784 sharp=33786225`、`tele` `AK7316@0x2d` `dac=989 sharp=17089448`（全流程 `clean=1 guard=0 smmu=0`）。
+- **随屏幕旋转自动旋转画面**：
+  - `ErhaiCameraIsp.h` 新增完整 8 方向支持（`0..7`，含 90°/270° 32×32 L1 分块转置与精确 Bayer 奇偶变换 `erhaiIspEffectiveBayer()`），零额外内存分配；新增 `erhaiIspTransformForDisplay()`（后置 `(D+90)%360`，前置 `(270-D+360)%360`，并按屏幕空间应用水平镜像）与 `erhaiIspInverseRoi()`（点击对焦坐标逆映射）。
+  - `ErhaiCamera.app`（`CameraClient.m` + `App.m` 双行工具栏适配竖屏宽度）与系统相机扩展 `ErhaiCameraExtension.m`（链接 `CoreGraphics`，在 `_cmiodalassistants` 实测可直接读 `CGDisplayIsBuiltin` + `CGDisplayRotation`）均自动随内屏旋转实时翻转；实机切换 `sm8750-rotated --set 0 / 90 / 270` 后四摄输出自动在 `1536x2048`（竖屏）与 `2048x1536`（横屏）间切换。
+- **构建提醒**：`/opt/erhai` 由 `BOOT.BIN` 内嵌的 `scratch-project.img` 提供；改动 `userland/` 后必须先用 `image/build_volumes.py Project` 刷新 `scratch-project.img` 与 `desktop.final_trustcache()` 刷新 `graphics.trustcache`（仅约 5 s，不动 `disk.img`），再执行 `./scripts/build-desktop.sh --device oneplus13`。

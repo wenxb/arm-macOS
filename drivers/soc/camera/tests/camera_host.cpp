@@ -2322,14 +2322,16 @@ static void testLiveAutofocus()
 {
   // 1) All 3 AF-capable OnePlus 13 lenses converge to their optical peak and park cleanly on teardown.
   const struct { Sensor s; int peak; } cases[] = {
+    {Sensor::rear, 45},
     {Sensor::rear, 690},
     {Sensor::ultrawide, 440},
     {Sensor::tele, 290},
+    {Sensor::tele, 960},
   };
   for (const auto &tc : cases) {
     Rig r;
     r.b.lensPeak = tc.peak;
-    r.ops.liveLimit = 50;
+    r.ops.liveLimit = 110;
     r.ops.stopOnAfLock = true;
     Survey sv = r.survey();
     PowerOptions po;

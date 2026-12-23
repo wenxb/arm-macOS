@@ -12,16 +12,17 @@
 namespace sm8750camera {
 namespace af {
 
-// Linear RAW8 (top 8 bits of 10-bit pixel) above black: black8 = 16 (64 >> 2), saturated8 = 252 (1008 >> 2).
-// Mean of 4 in linear RAW8 corresponds to ~16 in 10-bit above black (~45 in sRGB gamma-encoded luma).
-constexpr uint32_t kRawBlack8 = 16;
-constexpr uint32_t kRawSat8 = 252;
+// Linear 10-bit RAW above black: black10 = 64, saturated10 = 1008.
+// Mean of 4 in 10-bit linear RAW corresponds to ~1.0 in RAW8 (~20 in sRGB gamma-encoded luma),
+// allowing CDAF to focus reliably on smaller-aperture ultrawide/tele lenses in dim indoor light.
+constexpr uint32_t kRawBlack10 = 64;
+constexpr uint32_t kRawSat10 = 1008;
 constexpr uint32_t kDarkMean = 4;
 constexpr int kNone = -1;
 
 // Normalized multi-scale green-channel gradient energy (x 2^24) over a 1/3 x 1/3 ROI centered at
 // (roiX, roiY) in [0..1000] within a MIPI-packed RAW10 frame.
-// Uses top-8-bit MSB bytes of same-color green pixels (fast, zero bit-unpacking, noise deadzone |d| <= 2).
+// Unpacks full 10-bit same-color green pixels from the already-fetched 5-byte MIPI group (noise deadzone |d| <= 3).
 // Returns 0 when the frame is too small or too dark to judge.
 inline uint32_t raw10Sharpness(const uint8_t *buf, uint32_t stride, uint32_t width, uint32_t height,
                                uint32_t bayer, uint32_t roiX = 500, uint32_t roiY = 500,
@@ -56,37 +57,45 @@ inline uint32_t raw10Sharpness(const uint8_t *buf, uint32_t stride, uint32_t wid
   uint64_t grad = 0, luma = 0, n = 0;
   for (uint32_t y = y0; y < y1; y += 8u) {
     const uint8_t *row = buf + size_t(y) * stride;
+    const uint8_t *row2 = buf + size_t(y + 2u) * stride;
     const uint8_t *row4 = buf + size_t(y + 4u) * stride;
     for (uint32_t x = x0; x < x1; x += 8u) {
       const size_t gOff = size_t(x / 4u) * 5u;
       const uint8_t *g = row + gOff;
       const uint8_t *gNext = g + 5;
-      const uint8_t *gDown = row4 + gOff;
+      const uint8_t *gDown2 = row2 + gOff;
+      const uint8_t *gDown4 = row4 + gOff;
 
-      const uint32_t ra = g[goff];
-      const uint32_t rb = g[goff + 2u];
-      const uint32_t rc = gNext[goff];
-      const uint32_t rd = gDown[goff];
+      const uint32_t ra = (uint32_t(g[goff]) << 2) | ((g[4] >> (2u * goff)) & 3u);
+      const uint32_t rb = (uint32_t(g[goff + 2u]) << 2) | ((g[4] >> (2u * (goff + 2u))) & 3u);
+      const uint32_t rc = (uint32_t(gNext[goff]) << 2) | ((gNext[4] >> (2u * goff)) & 3u);
+      const uint32_t rd2 = (uint32_t(gDown2[goff]) << 2) | ((gDown2[4] >> (2u * goff)) & 3u);
+      const uint32_t rd4 = (uint32_t(gDown4[goff]) << 2) | ((gDown4[4] >> (2u * goff)) & 3u);
 
-      const int a = ra > kRawBlack8 ? int(ra - kRawBlack8) : 0;
+      const int a = ra > kRawBlack10 ? int(ra - kRawBlack10) : 0;
       luma += uint64_t(a);
       ++n;
 
-      if (ra >= kRawSat8) continue;
-      if (rb < kRawSat8) {
-        const int b = rb > kRawBlack8 ? int(rb - kRawBlack8) : 0;
+      if (ra >= kRawSat10) continue;
+      if (rb < kRawSat10) {
+        const int b = rb > kRawBlack10 ? int(rb - kRawBlack10) : 0;
         const int d2 = b - a;
-        if (d2 > 2 || d2 < -2) grad += uint64_t(d2 * d2);
+        if (d2 > 2 || d2 < -2) grad += 2ull * uint64_t(d2 * d2);
       }
-      if (rc < kRawSat8) {
-        const int c = rc > kRawBlack8 ? int(rc - kRawBlack8) : 0;
+      if (rc < kRawSat10) {
+        const int c = rc > kRawBlack10 ? int(rc - kRawBlack10) : 0;
         const int d4 = c - a;
         if (d4 > 2 || d4 < -2) grad += uint64_t(d4 * d4);
       }
-      if (rd < kRawSat8) {
-        const int d = rd > kRawBlack8 ? int(rd - kRawBlack8) : 0;
-        const int dv = d - a;
-        if (dv > 2 || dv < -2) grad += uint64_t(dv * dv);
+      if (rd2 < kRawSat10) {
+        const int d = rd2 > kRawBlack10 ? int(rd2 - kRawBlack10) : 0;
+        const int dv2 = d - a;
+        if (dv2 > 2 || dv2 < -2) grad += 2ull * uint64_t(dv2 * dv2);
+      }
+      if (rd4 < kRawSat10) {
+        const int d = rd4 > kRawBlack10 ? int(rd4 - kRawBlack10) : 0;
+        const int dv4 = d - a;
+        if (dv4 > 2 || dv4 < -2) grad += uint64_t(dv4 * dv4);
       }
     }
   }
@@ -121,15 +130,15 @@ class Continuous {
   enum Kind : uint8_t { kindNone, kindFull, kindLocal };
   enum Reason : uint8_t { reasonNone, reasonSharp, reasonLuma, reasonBoth, reasonDark, reasonEnable };
 
-  static constexpr unsigned kHist = 40;
-  static constexpr unsigned kSteps = 16;
-  static constexpr unsigned kHoldoff = 24;
-  static constexpr unsigned kEnter = 6;
-  static constexpr unsigned kStable = 12;
-  static constexpr unsigned kChangedMax = 75;
+  static constexpr unsigned kHist = 48;
+  static constexpr unsigned kSteps = 18;
+  static constexpr unsigned kHoldoff = 15;
+  static constexpr unsigned kEnter = 4;
+  static constexpr unsigned kStable = 8;
+  static constexpr unsigned kChangedMax = 45;
   static constexpr unsigned kExposureHoldMax = 45;
   static constexpr unsigned kQuiet = 600;
-  static constexpr unsigned kPersist = 120;
+  static constexpr unsigned kPersist = 90;
   static constexpr unsigned kLocalMax = 10;
   static constexpr int kSameCodes = 20;
   static constexpr uint32_t kSharpFloor = 8192;
@@ -218,6 +227,7 @@ class Continuous {
     case locked:
     case changed:
       if (!watch(s, pos)) return kNone;
+      if (state == scan && seekStart_ && pos != sweepStart_) return sweepStart_;
       break;
     case verify:
       if (uint64_t(s.sharp) * 100 < uint64_t(best) * 85 && pos != bestPos_) return bestPos_;
@@ -226,12 +236,14 @@ class Continuous {
     case wait:
       fromChange_ = false;
       startFull(pos);
+      if (seekStart_ && pos != sweepStart_) return sweepStart_;
       break;
     case scan:
     case fine:
     case local:
       break;
     }
+    seekStart_ = false;
     record(s.sharp, pos);
     return state == local ? stepLocal(s.sharp, pos) : stepFull(pos);
   }
@@ -242,9 +254,9 @@ class Continuous {
 
  private:
   int min_ = 0, max_ = 1023, localStep_ = 32;
-  int step_ = 1, dir_ = 1, origin_ = 0, bestPos_ = 0;
-  unsigned drops_ = 0, n_ = 0;
-  bool reversed_ = false, haveBest_ = false, haveFloor_ = false;
+  int step_ = 1, dir_ = 1, origin_ = 0, bestPos_ = 0, sweepStart_ = 0;
+  unsigned drops_ = 0, n_ = 0, fineStage_ = 0;
+  bool seekStart_ = false, haveBest_ = false, haveFloor_ = false;
   int fine_[2] = {kNone, kNone};
   int histPos_[kHist] = {};
   uint32_t histVal_[kHist] = {};
@@ -335,10 +347,10 @@ class Continuous {
       lockLuma = filteredLuma;
       return false;
     }
-    const bool lumaBig = lockLuma && filteredLuma && !inBand(filteredLuma, lockLuma, 50, 200);
+    const bool lumaBig = lockLuma && filteredLuma && !inBand(filteredLuma, lockLuma, 60, 165);
     ++relocks;
     fromChange_ = true;
-    if (!inBand(cur, ref, 40, 250) || lumaBig) startFull(pos);
+    if (!inBand(cur, ref, 65, 160) || lumaBig) startFull(pos);
     else startLocal(pos);
     return true;
   }
@@ -370,8 +382,8 @@ class Continuous {
   void resetSearch(int pos)
   {
     origin_ = pos;
-    reversed_ = haveBest_ = haveFloor_ = false;
-    drops_ = n_ = samples = 0;
+    seekStart_ = haveBest_ = haveFloor_ = false;
+    drops_ = n_ = samples = fineStage_ = 0;
     best = floor = 0;
     fine_[0] = fine_[1] = kNone;
     prevLockSharp_ = lockSharp;
@@ -382,7 +394,11 @@ class Continuous {
     resetSearch(pos);
     step_ = (max_ - min_) / int(kSteps);
     if (step_ < 1) step_ = 1;
-    dir_ = pos <= (min_ + max_) / 2 ? 1 : -1;
+    // Start monotonically from whichever end is closer (preferring min_/infinity on midpoint tie)
+    // so every coarse sweep covers the entire infinity-to-macro range in one backlash-free pass.
+    sweepStart_ = (pos - min_) <= (max_ - pos) + 1 ? min_ : max_;
+    dir_ = sweepStart_ == min_ ? 1 : -1;
+    seekStart_ = (pos != sweepStart_);
     state = scan;
     kind = kindFull;
     ++scans;
@@ -411,7 +427,7 @@ class Continuous {
       bestPos_ = pos;
       haveBest_ = true;
       drops_ = 0;
-    } else if (uint64_t(sh) * 100 < uint64_t(best) * 85) {
+    } else if (uint64_t(sh) * 100 < uint64_t(best) * 65) {
       ++drops_;
     }
     if (!haveFloor_ || sh < floor) {
@@ -422,7 +438,6 @@ class Continuous {
 
   int stepFull(int pos)
   {
-    const bool peaked = uint64_t(best) * 10 > uint64_t(floor) * 16;
     if (state == fine) {
       for (int &f : fine_) {
         if (f < 0) continue;
@@ -430,23 +445,40 @@ class Continuous {
         f = kNone;
         if (next != pos) return next;
       }
+      if (fineStage_ == 0) {
+        const int q = step_ / 4 > 4 ? step_ / 4 : 4;
+        fineStage_ = 1;
+        fine_[0] = clamp(bestPos_ - q);
+        fine_[1] = clamp(bestPos_ + q);
+        for (int &f : fine_) {
+          if (f < 0) continue;
+          const int next = f;
+          f = kNone;
+          if (next != pos) return next;
+        }
+      }
       state = verify;
       return moveTo(peak(), pos);
     }
+    const int span = max_ - min_;
+    const int covered = dir_ > 0 ? (pos - sweepStart_) : (sweepStart_ - pos);
+    const bool strongPeak = uint64_t(best) * 10 >= uint64_t(floor) * 30;
+    const bool earlyDone = covered * 10 >= span * 6 && strongPeak && drops_ >= 3;
     int next = clamp(pos + dir_ * step_);
-    if (next != pos && n_ < kHist && !(drops_ >= 2 && peaked)) return next;
-    if (!reversed_ && (bestPos_ == origin_ || !peaked)) {
-      next = clamp(origin_ - dir_ * step_);
-      dir_ = -dir_;
-      reversed_ = true;
-      drops_ = 0;
-      if (next != origin_ && n_ < kHist) return moveTo(next, pos);
-    }
-    const int p = peak();
-    fine_[0] = clamp(p - step_ / 4);
-    fine_[1] = clamp(p + step_ / 4);
+    if (next != pos && n_ + 6 < kHist && !earlyDone) return next;
+    const int half = step_ / 2 > 8 ? step_ / 2 : 8;
+    fineStage_ = 0;
+    fine_[0] = clamp(bestPos_ - half);
+    fine_[1] = clamp(bestPos_ + half);
     state = fine;
-    return moveTo(p, pos);
+    for (int &f : fine_) {
+      if (f < 0) continue;
+      const int fn = f;
+      f = kNone;
+      if (fn != pos) return fn;
+    }
+    state = verify;
+    return moveTo(peak(), pos);
   }
 
   int stepLocal(uint32_t sh, int pos)
@@ -490,8 +522,8 @@ class Continuous {
   }
   int finishLocal(uint32_t sh, int pos)
   {
-    const bool noPeak = uint64_t(best) * 100 < uint64_t(floor) * 108;
-    if (noPeak && uint64_t(best) * 10 < uint64_t(prevLockSharp_) * 6) return escalate(sh, pos);
+    const bool noPeak = uint64_t(best) * 100 < uint64_t(floor) * 108 || bestPos_ == origin_;
+    if (noPeak) return escalate(sh, pos);
     state = verify;
     return moveTo(peak(), pos);
   }
@@ -499,6 +531,7 @@ class Continuous {
   {
     ++escalations;
     startFull(pos);
+    if (seekStart_ && pos != sweepStart_) return sweepStart_;
     record(sh, pos);
     return stepFull(pos);
   }

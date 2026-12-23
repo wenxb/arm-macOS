@@ -12,20 +12,31 @@ HOST="${ARM_MACOS_HOST:-}"
 discover_peer() {
     local iface="$1"
     ip link show "$iface" >/dev/null 2>&1 || return 1
-    ip -6 neigh show dev "$iface" 2>/dev/null | awk '$1 ~ /^fe80::/ && $1 != "fe80::1" {print $1; exit}'
+    local self
+    self="$(ip -6 addr show dev "$iface" scope link 2>/dev/null | awk '/inet6/{sub(/\/.*/,"",$2); print $2; exit}')"
+    local peer
+    peer="$(ping6 -c 2 -W 1 -I "$iface" ff02::1 2>/dev/null | awk -v self="$self" '
+        /bytes from fe80::/ {
+            addr = $4
+            sub(/%.*/, "", addr)
+            sub(/:$/, "", addr)
+            if (addr != self && addr != "fe80::1") { print addr; exit }
+        }')"
+    if [[ -n "$peer" ]]; then
+        printf '%s\n' "$peer"
+        return 0
+    fi
+    ip -6 neigh show dev "$iface" 2>/dev/null | awk -v self="$self" '$1 ~ /^fe80::/ && $1 != self && $1 != "fe80::1" && $NF != "FAILED" {print $1; exit}'
 }
 
 if [[ -z "$HOST" ]]; then
-    for iface in "$USB_IFACE" "$WIFI_IFACE"; do
-        if ip link show "$iface" >/dev/null 2>&1; then
-            ping6 -c 1 -W 1 -I "$iface" ff02::1 >/dev/null 2>&1 || true
-            peer="$(discover_peer "$iface" || true)"
-            if [[ -n "$peer" ]]; then
-                HOST="${peer}%${iface}"
-                break
-            fi
-        fi
-    done
+    if ip link show "$USB_IFACE" >/dev/null 2>&1; then
+        peer="$(discover_peer "$USB_IFACE" || true)"
+        [[ -n "$peer" ]] && HOST="${peer}%${USB_IFACE}"
+    elif ip link show "$WIFI_IFACE" >/dev/null 2>&1; then
+        peer="$(discover_peer "$WIFI_IFACE" || true)"
+        [[ -n "$peer" ]] && HOST="${peer}%${WIFI_IFACE}"
+    fi
 fi
 
 if [[ -z "$HOST" ]]; then

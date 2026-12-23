@@ -218,7 +218,7 @@ static inline uint8_t erhaiIspClampU8(int32_t v, int32_t lo, int32_t hi)
 static inline int erhaiIspCropRect(uint32_t srcW, uint32_t srcH, uint32_t dstW, uint32_t dstH,
                                    uint32_t *cropX, uint32_t *cropY, uint32_t *cropW, uint32_t *cropH)
 {
-  if (srcW < 8 || srcH < 8 || (srcW & 3u) || (srcH & 1u) || dstW < 4 || dstH < 4 || (dstW & 1u) || (dstH & 1u))
+  if (srcW < 8 || srcH < 8 || (srcW & 1u) || (srcH & 1u) || dstW < 4 || dstH < 4 || (dstW & 1u) || (dstH & 1u))
     return -1;
   uint32_t cw = srcW;
   uint32_t ch = srcH;
@@ -239,8 +239,73 @@ static inline int erhaiIspCropRect(uint32_t srcW, uint32_t srcH, uint32_t dstW, 
 }
 
 // Unpack MIPI RAW10 (4 pixels in 5 bytes) into linear uint16_t minus black level.
-// Orientation transform (rotate180 parameter):
-//   0 = identity, 1 = 180 deg (flipX+flipY, bayer^3), 2 = flipX only (bayer^1), 3 = flipY only (bayer^2).
+// Orientation transform:
+//   0 = identity (0 deg)
+//   1 = 180 deg (flipX + flipY)
+//   2 = 0 deg + mirrorX (flipX)
+//   3 = 180 deg + mirrorX (flipY)
+//   4 = 90 deg CW (rotW = srcH, rotH = srcW; sx = dy, sy = srcH - 1 - dx)
+//   5 = 270 deg CW (rotW = srcH, rotH = srcW; sx = srcW - 1 - dy, sy = dx)
+//   6 = 90 deg CW + mirrorX (transpose; sx = dy, sy = dx)
+//   7 = 270 deg CW + mirrorX (anti-transpose; sx = srcW - 1 - dy, sy = srcH - 1 - dx)
+static inline uint32_t erhaiIspEffectiveBayer(uint32_t bayer, int transform)
+{
+  const uint32_t rCol = bayer & 1u;
+  const uint32_t rRow = (bayer >> 1) & 1u;
+  uint32_t er = rRow, ec = rCol;
+  switch (transform) {
+  case 1: er = rRow ^ 1u; ec = rCol ^ 1u; break;
+  case 2: er = rRow;      ec = rCol ^ 1u; break;
+  case 3: er = rRow ^ 1u; ec = rCol;      break;
+  case 4: er = rCol;      ec = rRow ^ 1u; break;
+  case 5: er = rCol ^ 1u; ec = rRow;      break;
+  case 6: er = rCol;      ec = rRow;      break;
+  case 7: er = rCol ^ 1u; ec = rRow ^ 1u; break;
+  default: break;
+  }
+  return (er << 1) | ec;
+}
+
+// Map OnePlus 13 built-in display rotation (CGDisplayRotation: 0=portrait, 90=landscape-left,
+// 180=portrait-inverted, 270=landscape-right where cameras are natively upright) and display-space
+// horizontal mirror into ErhaiCameraIsp transform codes 0..7.
+static inline int erhaiIspTransformForDisplay(int isFront, int displayRotDeg, int mirrorX)
+{
+  int d = displayRotDeg % 360;
+  if (d < 0) d += 360;
+  d = ((d + 45) / 90) * 90;
+  d %= 360;
+  const int rotCW = isFront ? ((270 - d + 360) % 360) : ((d + 90) % 360);
+  const int mx = mirrorX ? 1 : 0;
+  switch (rotCW) {
+  case 90:  return mx ? 6 : 4;
+  case 180: return mx ? 3 : 1;
+  case 270: return mx ? 7 : 5;
+  default:  return mx ? 2 : 0;
+  }
+}
+
+// Inverse-map a normalized top-left-origin display tap (dx, dy in [0..1]) through ISP transform 0..7
+// back into raw sensor ROI coordinates [0..1000] for tap-to-focus.
+static inline void erhaiIspInverseRoi(double dx, double dy, int transform, uint32_t *roiX, uint32_t *roiY)
+{
+  if (dx < 0.0) dx = 0.0; else if (dx > 1.0) dx = 1.0;
+  if (dy < 0.0) dy = 0.0; else if (dy > 1.0) dy = 1.0;
+  double sx = dx, sy = dy;
+  switch (transform) {
+  case 1: sx = 1.0 - dx; sy = 1.0 - dy; break;
+  case 2: sx = 1.0 - dx; sy = dy;       break;
+  case 3: sx = dx;       sy = 1.0 - dy; break;
+  case 4: sx = dy;       sy = 1.0 - dx; break;
+  case 5: sx = 1.0 - dy; sy = dx;       break;
+  case 6: sx = dy;       sy = dx;       break;
+  case 7: sx = 1.0 - dy; sy = 1.0 - dx; break;
+  default: break;
+  }
+  if (roiX) *roiX = (uint32_t)(sx * 1000.0 + 0.5);
+  if (roiY) *roiY = (uint32_t)(sy * 1000.0 + 0.5);
+}
+
 typedef struct {
   const uint8_t *raw;
   uint16_t *lin;
@@ -258,8 +323,47 @@ static inline void erhaiIspUnpackRows(const ErhaiIspUnpackJob *job, uint32_t y0,
   const uint32_t h = job->srcH;
   const uint32_t groups = w >> 2;
   const uint32_t blk = job->black;
-  const int flipX = (job->rotate180 == 1 || job->rotate180 == 2);
-  const int flipY = (job->rotate180 == 1 || job->rotate180 == 3);
+  const int tr = job->rotate180;
+  if (tr >= 4 && tr <= 7) {
+    // 32x32 L1-tiled transpose unpack for 90/270 deg rotations: dst has width=h, height=w.
+    uint16_t tile[32][32];
+    const uint32_t rotW = h;
+    const int flipDstX = (tr == 4 || tr == 7); // dx = h - 1 - sy when true, else dx = sy
+    const int flipDstY = (tr == 5 || tr == 7); // dy = w - 1 - sx when true, else dy = sx
+    for (uint32_t by = y0; by < y1; by += 32u) {
+      const uint32_t bh = (by + 32u <= y1) ? 32u : (y1 - by);
+      for (uint32_t bx = 0; bx < w; bx += 32u) {
+        const uint32_t bw = (bx + 32u <= w) ? 32u : (w - bx);
+        const uint32_t bg = bw >> 2;
+        for (uint32_t ty = 0; ty < bh; ++ty) {
+          const uint8_t *line = job->raw + (size_t)(by + ty) * job->stride + (size_t)(bx >> 2) * 5u;
+          for (uint32_t g = 0; g < bg; ++g) {
+            uint32_t v[4];
+            sm8750Raw10Group(line + (size_t)g * 5u, v);
+            tile[ty][g * 4u + 0u] = (uint16_t)(v[0] > blk ? v[0] - blk : 0u);
+            tile[ty][g * 4u + 1u] = (uint16_t)(v[1] > blk ? v[1] - blk : 0u);
+            tile[ty][g * 4u + 2u] = (uint16_t)(v[2] > blk ? v[2] - blk : 0u);
+            tile[ty][g * 4u + 3u] = (uint16_t)(v[3] > blk ? v[3] - blk : 0u);
+          }
+        }
+        for (uint32_t tx = 0; tx < bw; ++tx) {
+          const uint32_t sx = bx + tx;
+          const uint32_t dy = flipDstY ? (w - 1u - sx) : sx;
+          uint16_t *dstRow = job->lin + (size_t)dy * rotW;
+          if (!flipDstX) {
+            uint16_t *dst = dstRow + by;
+            for (uint32_t ty = 0; ty < bh; ++ty) dst[ty] = tile[ty][tx];
+          } else {
+            uint16_t *dst = dstRow + (h - 1u - by);
+            for (uint32_t ty = 0; ty < bh; ++ty) dst[-(ptrdiff_t)ty] = tile[ty][tx];
+          }
+        }
+      }
+    }
+    return;
+  }
+  const int flipX = (tr == 1 || tr == 2);
+  const int flipY = (tr == 1 || tr == 3);
   for (uint32_t dy = y0; dy < y1; ++dy) {
     const uint32_t sy = flipY ? (h - 1u - dy) : dy;
     const uint8_t *line = job->raw + (size_t)sy * job->stride;
@@ -291,9 +395,13 @@ static inline void erhaiIspUnpackRows(const ErhaiIspUnpackJob *job, uint32_t y0,
 static inline void erhaiIspUnpackStrip(void *ctx, size_t idx)
 {
   const ErhaiIspUnpackJob *job = (const ErhaiIspUnpackJob *)ctx;
-  const uint32_t y0 = (uint32_t)((uint64_t)idx * job->srcH / job->strips);
-  const uint32_t y1 = (uint32_t)((uint64_t)(idx + 1u) * job->srcH / job->strips);
-  erhaiIspUnpackRows(job, y0, y1);
+  uint32_t y0 = (uint32_t)((uint64_t)idx * job->srcH / job->strips);
+  uint32_t y1 = (uint32_t)((uint64_t)(idx + 1u) * job->srcH / job->strips);
+  if (job->rotate180 >= 4 && job->rotate180 <= 7) {
+    if (idx > 0) y0 &= ~31u;
+    if (idx + 1u < job->strips) y1 &= ~31u;
+  }
+  if (y1 > y0) erhaiIspUnpackRows(job, y0, y1);
 }
 #endif
 
@@ -943,8 +1051,13 @@ static inline int erhaiIspRenderEx(const uint8_t *raw, size_t rawBytes,
     awb->initialized = 0;
   }
 
+  const int swapAxes = (rotate180 >= 4 && rotate180 <= 7);
+  const uint32_t rotW = swapAxes ? srcH : srcW;
+  const uint32_t rotH = swapAxes ? srcW : srcH;
+  if (rotW < 8 || rotH < 8 || (rotW & 1u) || (rotH & 1u)) return -1;
+
   uint32_t cropX = 0, cropY = 0, cropW = 0, cropH = 0;
-  if (erhaiIspCropRect(srcW, srcH, dstW, dstH, &cropX, &cropY, &cropW, &cropH) != 0) return -1;
+  if (erhaiIspCropRect(rotW, rotH, dstW, dstH, &cropX, &cropY, &cropW, &cropH) != 0) return -1;
 
   const uint32_t strips = 6u;
   ErhaiIspUnpackJob ujob = {raw, lin, srcW, srcH, srcStride, black, rotate180, strips};
@@ -954,10 +1067,8 @@ static inline int erhaiIspRenderEx(const uint8_t *raw, size_t rawBytes,
   erhaiIspUnpackRows(&ujob, 0, srcH);
 #endif
 
-  const uint32_t flipX = (rotate180 == 1 || rotate180 == 2) ? 1u : 0u;
-  const uint32_t flipY = (rotate180 == 1 || rotate180 == 3) ? 2u : 0u;
-  const uint32_t effBayer = bayer ^ flipX ^ flipY;
-  erhaiIspUpdateAwb(lin, srcW, srcH, effBayer, black, sensorGain, awb);
+  const uint32_t effBayer = erhaiIspEffectiveBayer(bayer, rotate180);
+  erhaiIspUpdateAwb(lin, rotW, rotH, effBayer, black, sensorGain, awb);
 
   // Map effective total gain (analogue * digital) into noiseLevel [0..256].
   const float effGain = sensorGain * awb->digital;
@@ -986,7 +1097,7 @@ static inline int erhaiIspRenderEx(const uint8_t *raw, size_t rawBytes,
 
   ErhaiIspRenderJob rjob = {
       lin,    erhaiIspToneLut4096(), rPlane0, rPlane1, rStride0, rStride1,
-      srcW,   srcH,                  cropX,   cropY,   cropW,    cropH,
+      rotW,   rotH,                  cropX,   cropY,   cropW,    cropH,
       dstW,   dstH,                  effBayer,
       mulR,   mulG,                  mulB,    erhaiIspBuildCcm(noiseLevel),
       strips, is420v,                noiseLevel >= 96u ? 1 : 0,
