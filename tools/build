@@ -1288,8 +1288,12 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
             inventory_dir = output / 'boot-trust-inventory'
             inventory_dir.mkdir(exist_ok=True)
             tools = output / 'desktop/volumes/tools'
-            if tools.is_dir() and not (inventory_dir / 'tools').exists():
-                (inventory_dir / 'tools').symlink_to(tools.resolve(), target_is_directory=True)
+            if tools.is_dir():
+                link = inventory_dir / 'tools'
+                if link.is_symlink() and not link.exists():
+                    link.unlink()
+                if not link.exists():
+                    link.symlink_to(tools.resolve(), target_is_directory=True)
             if not os.environ.get('APFS_PREBUILT_DIR'):
                 container_image(inputs, inventory_dir)
             scanner = trust_gate.prepare_scanner(inventory_dir)

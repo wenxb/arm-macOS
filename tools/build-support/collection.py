@@ -144,18 +144,21 @@ def readback(path, expected, codeless):
 
 
 def load_copyrights(specs, driver_root):
+    roots = (driver_root,) if isinstance(driver_root, (Path, str)) else tuple(driver_root)
+    roots = tuple(Path(r) for r in roots if Path(r).is_dir())
     # Local descriptors own bundle attribution, including imported drivers whose
     # code and link descriptors come from upstream. The upstream paths of a tree
     # imported with an ORIGIN.toml hold upstream's descriptors, not local ones.
-    upstream = [origin.parent / path.removeprefix('package/') for origin in driver_root.rglob('ORIGIN.toml')
+    upstream = [origin.parent / path.removeprefix('package/') for root in roots for origin in root.rglob('ORIGIN.toml')
                 for path in tomllib.loads(origin.read_text())['paths']]
     metadata = {}
-    for path in driver_root.rglob('*.json'):
-        if any(path.is_relative_to(directory) for directory in upstream):
-            continue
-        descriptor = json.loads(path.read_text())
-        if 'bundle' in descriptor:
-            metadata[descriptor['bundle']] = descriptor
+    for root in roots:
+        for path in root.rglob('*.json'):
+            if any(path.is_relative_to(directory) for directory in upstream):
+                continue
+            descriptor = json.loads(path.read_text())
+            if 'bundle' in descriptor:
+                metadata[descriptor['bundle']] = descriptor
     copyrights = {}
     for path in specs:
         identifier = json.loads(path.read_text())['bundle']
@@ -411,7 +414,7 @@ def main():
     keep = KEEP.read_text().split()
     specs = [(build / 'persistent-kexts' if persistent and name == 'NativeUfs' else objects) /
              (name + '.json') for name in MODULES]
-    copyrights = load_copyrights(specs, REPO / 'drivers')
+    copyrights = load_copyrights(specs, (REPO / 'drivers', REPO / 'devices/oneplus13/drivers'))
     kernel = build / 'builder/out/k27/kernel.macho'
     base = build / 'driver-inputs/desktop_collection.bin'
     local = lambda path: build / Path(path).relative_to(CONTAINER_BUILD)  # noqa: E731

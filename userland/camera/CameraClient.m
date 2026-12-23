@@ -5,6 +5,7 @@
 #include <stdlib.h>
 _Static_assert(sizeof(Sm8750CameraLiveFrame)==72, "Camera response ABI");
 _Static_assert(sizeof(Sm8750CameraLiveStartArgs)==8 && sizeof(Sm8750CameraLiveReleaseArgs)==16, "Camera request ABI");
+_Static_assert(sizeof(Sm8750CameraFocusArgs)==24 && sizeof(Sm8750CameraFocusStatus)==40, "Camera focus ABI");
 
 static CGColorSpaceRef erhaiCameraSrgbSpace(void) {
     static CGColorSpaceRef space;
@@ -86,6 +87,37 @@ static CGColorSpaceRef erhaiCameraSrgbSpace(void) {
     kern_return_t rc = IOConnectCallStructMethod(_connection, kSm8750CameraLiveRelease, &release, sizeof release, NULL, NULL);
     if (rc) { _lastError = rc; return nil; }
     return image;
+}
+- (BOOL)focusStatus:(Sm8750CameraFocusStatus *)out {
+    if (!_connection || !out) { _lastError = kIOReturnBadArgument; return NO; }
+    size_t size = sizeof(*out);
+    _lastError = IOConnectCallStructMethod(_connection, kSm8750CameraFocusGet, NULL, 0, out, &size);
+    return !_lastError && size == sizeof(*out);
+}
+- (BOOL)sendFocus:(Sm8750CameraFocusArgs)args {
+    if (!_connection) { _lastError = kIOReturnNotOpen; return NO; }
+    Sm8750CameraFocusStatus st = {0}; size_t outSize = sizeof st;
+    _lastError = IOConnectCallStructMethod(_connection, kSm8750CameraFocusSet, &args, sizeof args, &st, &outSize);
+    return !_lastError;
+}
+- (BOOL)setAutoFocus {
+    Sm8750CameraFocusArgs args = {kSm8750CameraLiveVersion, kSm8750CameraFocusCmdAuto, 0, 500, 500, 0};
+    return [self sendFocus:args];
+}
+- (BOOL)setManualFocus:(uint32_t)dac {
+    if (dac > kSm8750CameraFocusMax) dac = kSm8750CameraFocusMax;
+    Sm8750CameraFocusArgs args = {kSm8750CameraLiveVersion, kSm8750CameraFocusCmdManual, dac, 500, 500, 0};
+    return [self sendFocus:args];
+}
+- (BOOL)triggerFocusScan {
+    Sm8750CameraFocusArgs args = {kSm8750CameraLiveVersion, kSm8750CameraFocusCmdScan, 0, 500, 500, 0};
+    return [self sendFocus:args];
+}
+- (BOOL)triggerFocusAtX:(uint32_t)roiX y:(uint32_t)roiY {
+    if (roiX > 1000u) roiX = 1000u;
+    if (roiY > 1000u) roiY = 1000u;
+    Sm8750CameraFocusArgs args = {kSm8750CameraLiveVersion, kSm8750CameraFocusCmdSetRoi, 0, roiX, roiY, 0};
+    return [self sendFocus:args];
 }
 - (void)close {
     if (_started) {

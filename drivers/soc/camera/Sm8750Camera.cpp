@@ -66,6 +66,11 @@ IOBufferMemoryDescriptor *gLiveMemory;
 uint64_t gLiveToken;
 bool gLiveActive, gLiveStop, gSuspended, gHardwareUnsafe;
 uint32_t gLiveSensor, gLiveAntiBandingHz;
+Sm8750CameraFocusStatus gFocusStatus = {
+  kSm8750CameraLiveVersion, 0, kSm8750CameraFocusStateOff, kSm8750CameraFocusUnknown, 0, 1, 500, 500, 0, 0
+};
+Sm8750CameraFocusArgs gFocusPendingCmd = {};
+bool gFocusCmdPending = false;
 
 void cancelLiveLocked()
 {
@@ -848,6 +853,23 @@ class Ops {
     }
     IOLockUnlock(gServeLock);
   }
+  bool focusPollCommand(Sm8750CameraFocusArgs &cmd)
+  {
+    IOLockLock(gServeLock);
+    const bool have = gFocusCmdPending;
+    if (have) {
+      cmd = gFocusPendingCmd;
+      gFocusCmdPending = false;
+    }
+    IOLockUnlock(gServeLock);
+    return have;
+  }
+  void focusPublish(const Sm8750CameraFocusStatus &st)
+  {
+    IOLockLock(gServeLock);
+    gFocusStatus = st;
+    IOLockUnlock(gServeLock);
+  }
   const Survey *survey = nullptr;
   bool gccHeld = false;
 };
@@ -985,12 +1007,16 @@ void Sm8750Camera::serveLive(uint32_t sensor, uint32_t antiBandingHz)
   gLiveStatus.state = !result || result->ok ? kSm8750CameraStopped : kSm8750CameraFailed;
   if (!gLiveStatus.cleanOff || gLiveStatus.guardFault || gLiveStatus.smmuFault) gHardwareUnsafe = true;
   note("abi2 live stopped sensor=%u state=%u clean=%u guard=%u smmu=%#x frames=%llu drops=%llu paced=%llu ae=%u failedStep=%d "
-       "sof=%u bufdone=%u missed=%llu slotfull=%llu drained=%u targets=%u",
+       "sof=%u bufdone=%u missed=%llu slotfull=%llu drained=%u targets=%u af=%u/%u/%u/%u",
        sensor, gLiveStatus.state, gLiveStatus.cleanOff, gLiveStatus.guardFault, gLiveStatus.smmuFault,
        (unsigned long long)gLiveStatus.produced, (unsigned long long)gLiveStatus.dropped,
        (unsigned long long)gLiveStatus.paced, gLiveStatus.aeSamples, int(gLiveStatus.failedStep),
        result ? result->sof : 0u, result ? result->bufDone : 0u, (unsigned long long)gLiveMissed,
-       (unsigned long long)gLiveSlotFull, result ? result->liveDrained : 0u, result ? result->liveTargets : 0u);
+       (unsigned long long)gLiveSlotFull, result ? result->liveDrained : 0u, result ? result->liveTargets : 0u,
+       result ? result->afState : 0u, result ? result->afDac : kSm8750CameraFocusUnknown,
+       result ? result->afScans : 0u, result ? result->afLocks : 0u);
+  gFocusStatus = {kSm8750CameraLiveVersion, 0, kSm8750CameraFocusStateOff, kSm8750CameraFocusUnknown, 0, 1, 500, 500, 0, 0};
+  gFocusCmdPending = false;
   IOBufferMemoryDescriptor *mem = gLiveMemory;
   gLiveMemory = nullptr;
   gLiveActive = false;
@@ -1176,6 +1202,8 @@ IOReturn Sm8750CameraUserClient::startLive(const Sm8750CameraLiveStartArgs &args
   gLiveStatus.version = kSm8750CameraLiveVersion;
   gLiveStatus.sensor = args.sensor;
   gLiveStatus.state = kSm8750CameraStarting;
+  gFocusStatus = {kSm8750CameraLiveVersion, args.sensor, kSm8750CameraFocusStateInit, kSm8750CameraFocusUnknown, 0, 1, 500, 500, 0, 0};
+  gFocusCmdPending = false;
   for (auto &state : gSlotState) state = slotFree;
   gLiveStop = false;
   gLiveActive = true;
@@ -1268,6 +1296,47 @@ IOReturn Sm8750CameraUserClient::externalMethod(uint32_t selector, IOExternalMet
     return kIOReturnBadArgument;
   }
   if (selector >= kSm8750CameraLiveStart && selector <= kSm8750CameraLiveRelease) return liveMethod(selector, a);
+  if (selector == kSm8750CameraFocusGet) {
+    if (a->structureInputSize || !a->structureOutput || a->structureOutputSize != sizeof(Sm8750CameraFocusStatus))
+      return kIOReturnBadArgument;
+    IOLockLock(gServeLock);
+    if (closed_) {
+      IOLockUnlock(gServeLock);
+      return kIOReturnNotOpen;
+    }
+    memcpy(a->structureOutput, &gFocusStatus, sizeof gFocusStatus);
+    IOLockUnlock(gServeLock);
+    return kIOReturnSuccess;
+  }
+  if (selector == kSm8750CameraFocusSet) {
+    if (!a->structureInput || a->structureInputSize != sizeof(Sm8750CameraFocusArgs) ||
+        !a->structureOutput || a->structureOutputSize != sizeof(Sm8750CameraFocusStatus))
+      return kIOReturnBadArgument;
+    Sm8750CameraFocusArgs args = {};
+    memcpy(&args, a->structureInput, sizeof args);
+    if (args.version != kSm8750CameraLiveVersion || args.command > kSm8750CameraFocusCmdSetRoi ||
+        (args.command == kSm8750CameraFocusCmdManual && args.dac > kSm8750CameraFocusMax) ||
+        (args.command == kSm8750CameraFocusCmdSetRoi && (args.roiX > 1000u || args.roiY > 1000u)))
+      return kIOReturnBadArgument;
+    IOLockLock(gServeLock);
+    if (closed_) {
+      IOLockUnlock(gServeLock);
+      return kIOReturnNotOpen;
+    }
+    if (!gLiveActive) {
+      IOLockUnlock(gServeLock);
+      return kIOReturnNotReady;
+    }
+    if (!admin_ && (!token_ || token_ != gLiveToken)) {
+      IOLockUnlock(gServeLock);
+      return kIOReturnNotPrivileged;
+    }
+    gFocusPendingCmd = args;
+    gFocusCmdPending = true;
+    memcpy(a->structureOutput, &gFocusStatus, sizeof gFocusStatus);
+    IOLockUnlock(gServeLock);
+    return kIOReturnSuccess;
+  }
   return kIOReturnUnsupported;
 }
 

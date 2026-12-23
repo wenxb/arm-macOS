@@ -209,6 +209,10 @@ struct Board {
   bool strictWmOff = false;
   std::function<void(unsigned frame, bool before)> frameHook;   // around each written frame (frame: 1 the first)
   std::function<void(uint32_t addr)> aupHook;                   // on every AUP with the latched WM image address (>> 8)
+  bool actuatorPresent = true, actuatorFail = false;
+  int lensPeak = -1, lensWidth = 55;
+  unsigned actuatorDac[4] = {}, actuatorWrites[4] = {}, actuatorMoves[4] = {};
+  bool actuatorParked[4] = {};
   bool mm1On = false;
   // The tablet's rules (tabletC1/tabletC3): an MCLK RCG on the XO has a root and its branch runs only while GCC's camera XO branch
   // is enabled; a BUF_DONE set at once at stream-on, before any frame (a stale bit).
@@ -985,12 +989,23 @@ struct Board {
     sceneEgSet[si] = 1;
     const uint64_t lit = scene[si] * eg / 1000;
     const unsigned sceneValue = sceneBlack ? 64 : scene[si] ? unsigned(64 + (lit > 959 ? 959 : lit)) : 300;
+    int texAmp = 0;
+    if (!bars && lensPeak >= 0) {
+      const int64_t dd = int64_t(actuatorDac[si]) - int64_t(lensPeak);
+      const int64_t w2 = int64_t(lensWidth) * lensWidth;
+      texAmp = int((120 * w2) / (w2 + dd * dd));
+    }
     for (unsigned y = 0; y < height; ++y)
       for (unsigned x = 0; x < width; x += 4) {
         uint8_t g[5] = {};
         for (unsigned k = 0; k < 4; ++k) {
           const unsigned px = x + k, pos = (y & 1u) * 2 + (px & 1u);
-          const unsigned val = bars ? rgb[px * 8 / width][pos] : (sceneValue + pos > 1023 ? 1023 : sceneValue + pos);
+          unsigned val = bars ? rgb[px * 8 / width][pos] : (sceneValue + pos > 1023 ? 1023 : sceneValue + pos);
+          if (texAmp > 0) {
+            const bool hi = (((px / 4u) ^ (y / 4u)) & 1u) != 0;
+            const int tv = int(val) + (hi ? texAmp : -texAmp);
+            val = tv < 68 ? 68u : tv > 980 ? 980u : unsigned(tv);
+          }
           g[k] = uint8_t(val >> 2);
           g[4] |= uint8_t((val & 3u) << (2 * k));
         }
@@ -1107,6 +1122,35 @@ struct Board {
           bytes.push_back(uint8_t(queue[word] >> (8 * (b % 4))));
         }
         i += (count + 1 + 3) / 4 - 1;
+        const auto prof = actuatorProfile(which);
+        const bool isActuator = valid && prof.kind != ActuatorKind::none && address == prof.address;
+        if (isActuator) {
+          const unsigned si = unsigned(which);
+          if (!cciPinsPulled || !actuatorPresent || actuatorFail) {
+            error = true;
+            status |= cciNack(m, q) | (1u << 13);
+            break;
+          }
+          ++actuatorWrites[si];
+          if (prof.kind == ActuatorKind::ak7316) {
+            if (count == 3 && bytes[0] == 0x00) {
+              actuatorDac[si] = (unsigned(bytes[1]) << 2) | (unsigned(bytes[2]) >> 6);
+              ++actuatorMoves[si];
+            } else if (count == 2 && bytes[0] == 0x00) {
+              actuatorDac[si] = (unsigned(bytes[1]) << 2) | (actuatorDac[si] & 3u);
+            } else if (count == 2 && bytes[0] == 0x02 && bytes[1] == 0x20) {
+              actuatorParked[si] = true;
+            }
+          } else if (prof.kind == ActuatorKind::dw9768) {
+            if (count == 3 && bytes[0] == 0x03) {
+              actuatorDac[si] = (unsigned(bytes[1] & 3u) << 8) | unsigned(bytes[2]);
+              ++actuatorMoves[si];
+            } else if (count == 2 && bytes[0] == 0x02 && bytes[1] == 0x01) {
+              actuatorParked[si] = true;
+            }
+          }
+          continue;
+        }
         const bool exposure = count >= 2 && uint16_t(bytes[0] << 8 | bytes[1]) == 0x0202;
         if (exposure) ++exposureWrites;
         if (!valid || !cciPinsPulled || address != slave.address || !sensorReady(which) ||
@@ -1395,13 +1439,14 @@ struct TestOps {
   // Live alternating-target checks: liveFrameDelayUs advances the clock (frames due meanwhile are produced) inside the
   // liveFrameDelayAt-th liveFrame (0: every one); muteAfter silences the sensor after that many liveFrames.
   unsigned liveFrameDelayUs = 0, liveFrameDelayAt = 0, muteAfter = 0;
-  bool allowMissing = false, contiguous = false;
+  bool allowMissing = false, contiguous = false, stopOnAfLock = false;
   uint64_t missingSum = 0;
   const uint8_t *lastRaw = nullptr, *firstRaw = nullptr;
   bool liveCancelled()
   {
     return (liveLimit && liveFrames >= liveLimit) || (cancelAtUs && b.now >= cancelAtUs) ||
-           (cancelStep && !steps.empty() && steps.back() >= cancelStep);
+           (cancelStep && !steps.empty() && steps.back() >= cancelStep) ||
+           (stopOnAfLock && lastFocus.state == kSm8750CameraFocusStateLocked);
   }
   uint64_t hostTicks() { return b.now; }
   void livePaced(uint64_t missing)
@@ -1453,6 +1498,17 @@ struct TestOps {
     if (liveFrameDelayUs && (!liveFrameDelayAt || liveFrames == liveFrameDelayAt)) udelay(liveFrameDelayUs);
     if (muteAfter && liveFrames == muteAfter) b.sensorMute = true;
   }
+  bool hasFocusCmd = false;
+  Sm8750CameraFocusArgs focusCmd = {};
+  Sm8750CameraFocusStatus lastFocus = {};
+  bool focusPollCommand(Sm8750CameraFocusArgs &cmd)
+  {
+    if (!hasFocusCmd) return false;
+    cmd = focusCmd;
+    hasFocusCmd = false;
+    return true;
+  }
+  void focusPublish(const Sm8750CameraFocusStatus &st) { lastFocus = st; }
   uint64_t nowUs() { return b.now; }
   void msleep(unsigned ms) { udelay(ms * 1000); }
   int vrm(unsigned rail, const VrmCmd *cmds, unsigned n) { return b.vrm(rail, cmds, n); }
@@ -2262,6 +2318,99 @@ static void testSmmuL3ScatterGatherAndLifecycle() {
   }
 }
 
+static void testLiveAutofocus()
+{
+  // 1) All 3 AF-capable OnePlus 13 lenses converge to their optical peak and park cleanly on teardown.
+  const struct { Sensor s; int peak; } cases[] = {
+    {Sensor::rear, 690},
+    {Sensor::ultrawide, 440},
+    {Sensor::tele, 290},
+  };
+  for (const auto &tc : cases) {
+    Rig r;
+    r.b.lensPeak = tc.peak;
+    r.ops.liveLimit = 50;
+    r.ops.stopOnAfLock = true;
+    Survey sv = r.survey();
+    PowerOptions po;
+    StreamOptions opt;
+    opt.live = true;
+    opt.pattern = false;
+    opt.ae = false;
+    opt.af = true;
+    Session<TestOps> session(r.ops, po);
+    Stream<TestOps> stream(r.ops, session, opt);
+    const auto &res = stream.run(tc.s, r.loader, r.pmic, r.so, sv);
+    const unsigned si = unsigned(tc.s);
+    CHECK(res.ok && res.cleanOff && res.bufferFreed);
+    CHECK(res.afState == kSm8750CameraFocusStateLocked);
+    CHECK(res.afLocks >= 1 && res.afScans >= 1 && res.afMoves >= 2);
+    CHECK(res.afDac <= kSm8750CameraFocusMax && std::abs(int(res.afDac) - tc.peak) <= 28);
+    CHECK(r.b.actuatorParked[si]);
+    verify(r.b);
+  }
+
+  // 2) Manual DAC override takes control immediately and moves the VCM without interrupting frames.
+  {
+    Rig r;
+    r.b.lensPeak = 700;
+    r.ops.liveLimit = 8;
+    r.ops.hasFocusCmd = true;
+    r.ops.focusCmd = {kSm8750CameraLiveVersion, kSm8750CameraFocusCmdManual, 250, 500, 500, 0};
+    Survey sv = r.survey();
+    PowerOptions po;
+    StreamOptions opt;
+    opt.live = true;
+    opt.pattern = false;
+    opt.ae = false;
+    opt.af = true;
+    Session<TestOps> session(r.ops, po);
+    Stream<TestOps> stream(r.ops, session, opt);
+    const auto &res = stream.run(Sensor::rear, r.loader, r.pmic, r.so, sv);
+    CHECK(res.ok && res.cleanOff && res.afState == kSm8750CameraFocusStateManual && res.afDac == 250);
+    CHECK(r.b.actuatorParked[unsigned(Sensor::rear)]);
+    verify(r.b);
+  }
+
+  // 3) Actuator NACK fails AF gracefully without stalling or breaking the camera video stream.
+  {
+    Rig r;
+    r.b.actuatorFail = true;
+    r.ops.liveLimit = 4;
+    Survey sv = r.survey();
+    PowerOptions po;
+    StreamOptions opt;
+    opt.live = true;
+    opt.pattern = false;
+    opt.ae = false;
+    opt.af = true;
+    Session<TestOps> session(r.ops, po);
+    Stream<TestOps> stream(r.ops, session, opt);
+    const auto &res = stream.run(Sensor::tele, r.loader, r.pmic, r.so, sv);
+    CHECK(res.ok && res.cleanOff && res.bufferFreed && r.ops.liveFrames == 4);
+    CHECK(res.afState == kSm8750CameraFocusStateFailed && res.afDac == kSm8750CameraFocusUnknown);
+    verify(r.b);
+  }
+
+  // 4) Front IMX615 is fixed focus -> reports Unavailable cleanly.
+  {
+    Rig r;
+    r.ops.liveLimit = 4;
+    Survey sv = r.survey();
+    PowerOptions po;
+    StreamOptions opt;
+    opt.live = true;
+    opt.pattern = false;
+    opt.ae = false;
+    opt.af = true;
+    Session<TestOps> session(r.ops, po);
+    Stream<TestOps> stream(r.ops, session, opt);
+    const auto &res = stream.run(Sensor::front, r.loader, r.pmic, r.so, sv);
+    CHECK(res.ok && res.cleanOff && res.afState == kSm8750CameraFocusStateUnavailable);
+    verify(r.b);
+  }
+}
+
 int main() {
   testBoard(); testExposureFacts(); testSensors(); testClient(); testFailures();
   testStream(Sensor::rear,false); testStream(Sensor::front,false);
@@ -2273,6 +2422,7 @@ int main() {
   testPllStandbyReopen();
   testAntiBanding();
   testSmmuL3ScatterGatherAndLifecycle();
-  printf("camera_host: %s (%d failures)\n",failures ? "FAILED":"L1-L4, failure cleanup, full readout, UserClient leases, L3 SMMU and alternating live targets passed",failures);
+  testLiveAutofocus();
+  printf("camera_host: %s (%d failures)\n",failures ? "FAILED":"L1-L4, failure cleanup, full readout, UserClient leases, L3 SMMU, alternating live targets and live autofocus passed",failures);
   return failures ? 1:0;
 }

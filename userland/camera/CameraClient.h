@@ -8,5 +8,10 @@
 - (BOOL)open;
 - (BOOL)start:(unsigned)sensor;
 - (NSBitmapImageRep *)frame;
+- (BOOL)focusStatus:(Sm8750CameraFocusStatus *)out;
+- (BOOL)setAutoFocus;
+- (BOOL)setManualFocus:(uint32_t)dac;
+- (BOOL)triggerFocusScan;
+- (BOOL)triggerFocusAtX:(uint32_t)roiX y:(uint32_t)roiY;
 - (void)close;
 @end

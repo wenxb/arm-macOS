@@ -87,6 +87,26 @@ class CciMaster {
     return run(q, cciQReport(m, q));
   }
 
+  // Short-timeout auxiliary transfer for a VCM actuator sharing this CCI master: a NACK or bus error
+  // recovers only this master within ~2 ms so live streaming is never stalled.
+  static constexpr unsigned kAuxTimeoutUs = 2000;
+  CciResult writeAux(uint8_t address, const uint8_t *bytes, unsigned count)
+  {
+    if (!ready) return CciResult::notReady;
+    if (!count || count > kCciMaxWrite) return CciResult::tooLong;
+    ++transfers;
+    const unsigned m = master_, q = 0;
+    if (io_.rd(io_.ctx, cciCurCount(m, q))) return fail(CciResult::queueBusy);
+    load(q, kCciSetParam | uint32_t(address & 0x7f) << 4, "CCI Q0: SET_PARAM aux address");
+    uint8_t packed[12] = {uint8_t(kCciWrite | count << 4)};
+    for (unsigned i = 0; i < count; ++i) packed[1 + i] = bytes[i];
+    for (unsigned i = 0; i < count + 1; i += 4)
+      load(q, uint32_t(packed[i]) | uint32_t(packed[i + 1]) << 8 | uint32_t(packed[i + 2]) << 16 | uint32_t(packed[i + 3]) << 24,
+           "CCI Q0: WRITE aux command and data");
+    load(q, kCciReport | kCciReportIrq, "CCI Q0: REPORT");
+    return run(q, cciQReport(m, q), kAuxTimeoutUs);
+  }
+
   // Reads `count` (1..kCciMaxRead) bytes at 7-bit `address` after writing the register address (regBytes 1 or 2, big-endian).
   CciResult readReg(uint8_t address, uint16_t reg, unsigned regBytes, uint8_t *out, unsigned count)
   {
@@ -137,41 +157,41 @@ class CciMaster {
     io_.wr(io_.ctx, kCciIrqGlobalClear, 1, "CCI IRQ global clear");
   }
   // Polls the IRQ status for any of `bits` (or master 1's errors), 10 us a try, 100 ms at most. lastStatus gets the word.
-  bool waitBits(uint32_t bits)
+  bool waitBits(uint32_t bits, unsigned timeoutUs = kCciTimeoutMs * 1000)
   {
     for (unsigned waited = 0;; waited += 10) {
       lastStatus = io_.rd(io_.ctx, kCciIrqStatus);
       if (lastStatus & (bits | cciErrors(master_))) return (lastStatus & bits) && !(lastStatus & cciErrors(master_));
-      if (waited >= kCciTimeoutMs * 1000) return false;
+      if (waited >= timeoutUs) return false;
       io_.udelay(io_.ctx, 10);
     }
   }
-  CciResult run(unsigned q, uint32_t doneBit)
+  CciResult run(unsigned q, uint32_t doneBit, unsigned timeoutUs = kCciTimeoutMs * 1000)
   {
     const unsigned m = master_;
     io_.wr(io_.ctx, cciExecCount(m, q), io_.rd(io_.ctx, cciCurCount(m, q)), "CCI: EXEC_WORD_CNT := CUR_WORD_CNT");
     io_.wr(io_.ctx, kCciQueueStart, 1u << (2 * m + q), "CCI QUEUE_START");
-    const bool done = waitBits(doneBit);
+    const bool done = waitBits(doneBit, timeoutUs);
     const uint32_t status = lastStatus;
     clearIrq(status);
     if (done) return CciResult::ok;
     const CciResult why = (status & (cciNack(m, 0) | cciNack(m, 1))) ? CciResult::nack
                           : (status & cciErrors(m))                   ? CciResult::error
                                                                       : CciResult::timeout;
-    recover();
+    recover(timeoutUs);
     lastStatus = status;
     return fail(why);
   }
-  // Master 1 halted, then reset (as Linux's interrupt handler and timeout path do).
-  void recover()
+  // Master halted, then reset (as Linux's interrupt handler and timeout path do).
+  void recover(unsigned timeoutUs = kCciTimeoutMs * 1000)
   {
     ++resets;
     const unsigned m = master_;
     io_.wr(io_.ctx, kCciHaltReq, 1u << m, "CCI HALT_REQ: this master");
-    waitBits(cciHaltAck(m));
+    waitBits(cciHaltAck(m), timeoutUs);
     clearIrq(lastStatus);
     io_.wr(io_.ctx, kCciResetCmd, m ? kCciResetM1 : kCciResetM0, "CCI RESET_CMD: this master");
-    waitBits(kCciRstDone);
+    waitBits(kCciRstDone, timeoutUs);
     clearIrq(lastStatus);
   }
   CciResult fail(CciResult r)

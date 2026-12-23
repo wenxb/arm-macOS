@@ -195,6 +195,15 @@ class Session {
     const uint8_t a[2] = {uint8_t(reg >> 8), uint8_t(reg)};
     return (r_.i2c = bit_.writeRead(f_->address, a, 2, out, n)) == I2c::ok;
   }
+  // Auxiliary VCM actuator write over the active sensor's CCI master (silent bus logging, short timeout).
+  bool actuatorWrite(uint8_t address, const uint8_t *bytes, unsigned count)
+  {
+    if (!viaCci() || !u_.cciUp || !r_.idOk || !bytes || !count || count > kCciMaxWrite) return false;
+    quietBus_ = true;
+    r_.cci = cci_.writeAux(address, bytes, count);
+    quietBus_ = false;
+    return r_.cci == CciResult::ok;
+  }
 
   bool configureSensor(bool bin) { return sensorConstructed_ && device().configure(bin); }
   bool controlSensor(unsigned exposure, unsigned gain) {

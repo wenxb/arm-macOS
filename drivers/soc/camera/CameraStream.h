@@ -8,6 +8,9 @@
 #include "CameraSmmu.h"
 #include "CameraTables.h"   // generated from data/camera (tooling/camera/sensor-tables.py header)
 #include "CameraCphySm8750.h"
+#include "CameraLease.h"
+#include "CameraActuator.h"
+#include "CameraAf.h"
 
 namespace sm8750camera {
 
@@ -29,6 +32,7 @@ struct StreamOptions {
   bool ae = true;
   unsigned aeTarget = 160, aeSteps = 8, aeSettle = 2;
   unsigned antiBandingHz = 0;     // AC-mains flicker suppression for live AE (0: off, 50: 10 ms, 60: 8.33 ms)
+  bool af = true;                 // continuous contrast autofocus on live rear/ultrawide/tele streams
 };
 
 // One exposure-loop sample: rows in pairs (all four Bayer positions) spread over the frame.
@@ -247,6 +251,8 @@ struct StreamResult {
   uint32_t exposure = 0, gain = 0;
   bool readBack = false;
   uint32_t readExposure = 0, readGain = 0;
+  uint32_t afState = kSm8750CameraFocusStateOff, afDac = kSm8750CameraFocusUnknown, afSharpness = 0;
+  unsigned afScans = 0, afLocks = 0, afMoves = 0;
   SensorResult sensor;
 };
 
@@ -1046,6 +1052,20 @@ class Stream {
       putQuiet(c + kCsidRdiClear, r_.preRdi);
       putQuiet(c + kCsidIrqCmd, 1);
     }
+    const ActuatorProfile prof = actuatorProfile(which_);
+    actuator_.reset();
+    af_.end();
+    if (opt.live && opt.af && !opt.pattern && prof.kind != ActuatorKind::none) {
+      publishFocus(kSm8750CameraFocusStateInit, kSm8750CameraFocusUnknown, 0, 500u, 500u);
+      if (actuator_.init(s, ops, which_)) {
+        af_.begin(int(prof.scanMin), int(prof.scanMax));
+        publishFocus(af_.abiState(), actuator_.position(), 0, 500u, 500u);
+      } else {
+        publishFocus(kSm8750CameraFocusStateFailed, kSm8750CameraFocusUnknown, 0, 500u, 500u);
+      }
+    } else if (opt.live) {
+      publishFocus(kSm8750CameraFocusStateUnavailable, kSm8750CameraFocusUnknown, 0, 500u, 500u);
+    }
     u_.streaming = true;
     if (!s.startSensor()) return fail(kStepL3Sensor2, StreamFailure::table, "stream on");
     r_.streamed = true;
@@ -1175,17 +1195,48 @@ class Stream {
     return true;
   }
 
+  void publishFocus(uint32_t state, uint32_t dac, uint32_t sharp, uint32_t roiX, uint32_t roiY)
+  {
+    r_.afState = state;
+    r_.afDac = dac;
+    r_.afSharpness = sharp;
+    r_.afScans = af_.scans;
+    r_.afLocks = af_.locks;
+    r_.afMoves = actuator_.moves();
+    const Sm8750CameraFocusStatus st = {
+      kSm8750CameraLiveVersion,
+      id(),
+      state,
+      dac,
+      sharp,
+      af_.continuous ? 1u : 0u,
+      roiX,
+      roiY,
+      af_.scans,
+      af_.locks,
+    };
+    ops.focusPublish(st);
+  }
+
   void streamLive()
   {
     AeStep current, previous;
     bool havePrevious = false;
     unsigned nextAe = 1;
+    unsigned aeSettledFrame = 0;
     uint64_t firstBufUs = 0;
     uint64_t firstSeq = 0;
     uint32_t liveBand = 0;
     unsigned bandStage = 0;   // 0: unlatched, 1: quick latch (>=6 frames), 2: final latch (>=30 frames)
-    ops.note("abi2 live %s mode %ux%u RAW10 stride %u targets=%u", f_->name, r_.width, r_.height,
-             r_.frameBytes / r_.height, targets_);
+
+    uint32_t roiX = 500u, roiY = 500u;
+    unsigned afSettleFrame = actuator_.ready() ? 2u : 0u;
+    uint64_t afSettleUs = actuator_.ready() ? ops.nowUs() + actuator_.profile().settleUs : 0u;
+    uint32_t afLastSharp = 0;
+    const ActuatorProfile prof = actuatorProfile(which_);
+
+    ops.note("abi2 live %s mode %ux%u RAW10 stride %u targets=%u af=%u", f_->name, r_.width, r_.height,
+             r_.frameBytes / r_.height, targets_, actuator_.ready());
     while (waitFrame(true)) {
       // BUF_DONE consumed the queued address. One target: it stays unarmed during cache synchronization, copy and AE sampling.
       // Two: waitFrame armed the other one already; this one (done_) is the CPU's until the loop comes round again.
@@ -1195,17 +1246,57 @@ class Stream {
         firstSeq = sequence_;
       }
       if (opt.liveDiagnostics && r_.bufDone <= 20) traceLiveFrame();
+      bool frameInvalidated = false;
       if (opt.liveProbeFrames) {
         if (r_.bufDone >= opt.liveProbeFrames) break;
       } else if (sofTicks_ && sequence_ > completedSequence_) {
         const uint64_t missing = sequence_ - completedSequence_ - 1;
         ops.cacheInvalidate(frameCpu(), r_.frameBytes);
+        frameInvalidated = true;
         ops.liveFrame(frameCpu(), r_, sequence_, sofTicks_, missing);
         completedSequence_ = sequence_;
       } else {
         ops.livePaced(1);
       }
       sofTicks_ = 0;
+
+      // Apply any pending user focus command immediately before sampling.
+      Sm8750CameraFocusArgs fcmd = {};
+      if (ops.focusPollCommand(fcmd) && actuator_.ready()) {
+        switch (fcmd.command) {
+        case kSm8750CameraFocusCmdAuto:
+          roiX = 500u;
+          roiY = 500u;
+          af_.setContinuous(true);
+          af_.restart();
+          break;
+        case kSm8750CameraFocusCmdManual: {
+          af_.hold();
+          const uint16_t target = fcmd.dac > kSm8750CameraFocusMax ? uint16_t(kSm8750CameraFocusMax) : uint16_t(fcmd.dac);
+          if (actuator_.move(s, ops, target)) {
+            afSettleFrame = r_.bufDone + 2;
+            afSettleUs = ops.nowUs() + prof.settleUs;
+          } else if (actuator_.failed()) {
+            af_.end();
+            publishFocus(kSm8750CameraFocusStateFailed, kSm8750CameraFocusUnknown, afLastSharp, roiX, roiY);
+          }
+          break;
+        }
+        case kSm8750CameraFocusCmdScan:
+          af_.restart();
+          break;
+        case kSm8750CameraFocusCmdSetRoi:
+          roiX = fcmd.roiX <= 1000u ? fcmd.roiX : 500u;
+          roiY = fcmd.roiY <= 1000u ? fcmd.roiY : 500u;
+          af_.setContinuous(true);
+          af_.restart();
+          break;
+        default:
+          break;
+        }
+      }
+
+      // Auto-exposure (runs on schedule; raw10Sharpness is normalized by mean^2 and AF skips exposure transition frames).
       if (aeOn() && r_.bufDone >= nextAe) {
         current = AeStep{};
         current.exposure = r_.exposure;
@@ -1241,16 +1332,57 @@ class Stream {
                               (current.exposure % band) != 0;
         if (r_.aeVerdict == AeVerdict::none || needSnap) {
           uint32_t e, g;
-          if (!aeSplit(f, eCap, next, e, g, band) ||
-              ((e != current.exposure || g != current.gain) && !aeApply(e, g))) {
+          if (!aeSplit(f, eCap, next, e, g, band)) {
             fail(kStepL3Stream, StreamFailure::table, "continuous exposure control failed");
             break;
+          }
+          if (e != current.exposure || g != current.gain) {
+            if (!aeApply(e, g)) {
+              fail(kStepL3Stream, StreamFailure::table, "continuous exposure control failed");
+              break;
+            }
+            aeSettledFrame = r_.bufDone + 4;
           }
         }
         previous = current;
         havePrevious = true;
         nextAe = r_.bufDone + 6;
       }
+      // Contrast-detection + continuous autofocus on settled frames.
+      if (actuator_.ready()) {
+        const uint64_t now = ops.nowUs();
+        if (r_.bufDone >= afSettleFrame && now >= afSettleUs) {
+          if (!frameInvalidated) ops.cacheInvalidate(frameCpu(), r_.frameBytes);
+          uint32_t rawMean = 0;
+          afLastSharp = af::raw10Sharpness(frameCpu(), aeStride(), r_.width, r_.height,
+                                           sensorBayer(id()), roiX, roiY, &rawMean);
+          const bool aeMoving = aeOn() && (r_.aeCount == 0 || r_.bufDone < aeSettledFrame);
+          if ((!aeMoving || r_.bufDone >= 16) && (!af_.searching() || !aeMoving)) {
+            af::Sample sample;
+            sample.sharp = afLastSharp;
+            sample.luma = af::sceneLuminance(rawMean, r_.exposure, r_.gain);
+            sample.valid = rawMean >= af::kDarkMean;
+            sample.exposureMoving = aeMoving;
+            const auto prevState = af_.state;
+            const int nextPos = af_.feed(sample, int(actuator_.position()));
+            if (af_.state == af::Continuous::locked && prevState != af::Continuous::locked) {
+              ops.note("af: locked sensor=%u chip=%s dac=%u sharp=%u scans=%u locks=%u flat=%u",
+                       id(), prof.chip, actuator_.position(), af_.lockSharp, af_.scans, af_.locks, af_.flat);
+            }
+            if (nextPos != af::kNone) {
+              if (actuator_.move(s, ops, uint16_t(nextPos))) {
+                afSettleFrame = r_.bufDone + 2;
+                afSettleUs = ops.nowUs() + prof.settleUs;
+              } else if (actuator_.failed()) {
+                af_.end();
+              }
+            }
+          }
+        }
+        publishFocus(actuator_.failed() ? uint32_t(kSm8750CameraFocusStateFailed) : af_.abiState(),
+                     actuator_.position(), afLastSharp, roiX, roiY);
+      }
+
       if (ops.liveCancelled()) break;
       if (opt.liveProbeFrames && ops.nowUs() >= deadline_) {
         fail(kStepL3Stream, StreamFailure::frameTimeout, "bounded live stream deadline");
@@ -1265,6 +1397,15 @@ class Stream {
     while (targetPending_ && !quarantined_ && waitFrame(true)) {
     }
     draining_ = false;
+    if (!quarantined_ && actuator_.ready()) {
+      actuator_.park(s, ops);
+    }
+    af_.end();
+    const Sm8750CameraFocusStatus offSt = {
+      kSm8750CameraLiveVersion, 0, kSm8750CameraFocusStateOff, kSm8750CameraFocusUnknown,
+      afLastSharp, 1u, roiX, roiY, af_.scans, af_.locks,
+    };
+    ops.focusPublish(offSt);
   }
 
   // One frame (a BUF_DONE of RDI0 at least opt.staleUs after stream-on and after the previous frame), re-arming the write master
@@ -1556,6 +1697,7 @@ class Stream {
       r_.wmStopped = true;
     }
     if (!checkLiveDma(kStepL3Stop)) return;
+    if (!quarantined_ && actuator_.ready()) actuator_.park(s, ops);
     if (u_.csid) {
       put(c + kCsidRdiCtrl, 0, "CSID RDI0 CTRL: stop");
       put(c + kCsidRdiCfg0, ops.rd(c + kCsidRdiCfg0) & ~kRdiCfg0Enable, "CSID RDI0 CFG0: disable");
@@ -1716,6 +1858,8 @@ class Stream {
   uint64_t t0_ = 0, deadline_ = 0, frameDeadline_ = 0, last_ = 0;
   uint32_t rdiSince_ = 0, rxSince_ = 0;
   unsigned sofLogged_ = 0, eofLogged_ = 0;
+  CameraActuator actuator_;
+  af::Continuous af_;
 };
 
 }  // namespace sm8750camera

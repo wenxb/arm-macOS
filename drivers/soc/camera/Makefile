@@ -13,7 +13,10 @@ $(OUT)/camera_host: tests/camera_host.cpp $(HEADERS) $(OUT)/ErhaiCameraBoard.h
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< -o $@
 $(OUT)/camera_sensor_host: tests/camera_sensor_host.cpp $(HEADERS) $(OUT)/ErhaiCameraBoard.h
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< -o $@
-test: $(OUT)/camera_host $(OUT)/camera_sensor_host
+$(OUT)/camera_af_host: tests/camera_af_host.cpp $(HEADERS) $(OUT)/ErhaiCameraBoard.h
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< -o $@
+test: $(OUT)/camera_host $(OUT)/camera_sensor_host $(OUT)/camera_af_host
 	$(OUT)/camera_sensor_host
+	$(OUT)/camera_af_host
 	$(OUT)/camera_host
 	python3 tests/check-readonly.py

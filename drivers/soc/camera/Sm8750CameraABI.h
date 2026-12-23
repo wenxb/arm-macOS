@@ -20,6 +20,8 @@ enum {
   kSm8750CameraLiveInfo,
   kSm8750CameraLiveWait,
   kSm8750CameraLiveRelease,
+  kSm8750CameraFocusGet,
+  kSm8750CameraFocusSet,
 };
 enum { kSm8750CameraMemoryRing = 1 };
 enum { kSm8750CameraStarting = 1, kSm8750CameraStreaming, kSm8750CameraStopped, kSm8750CameraFailed };
@@ -43,3 +45,32 @@ typedef struct {
   uint32_t version, sensor, state, failedStep, guardFault, smmuFault, cleanOff, aeSamples;
   uint64_t produced, dropped, paced;
 } Sm8750CameraLiveStatus;
+
+// Autofocus / VCM actuator control on an active live stream (rear, ultrawide, tele; front is fixed focus).
+enum {
+  kSm8750CameraFocusMax = 1023,
+  kSm8750CameraFocusUnknown = 1025,
+};
+enum {
+  kSm8750CameraFocusCmdAuto = 0,    // enable continuous AF and trigger fresh scan
+  kSm8750CameraFocusCmdManual = 1,  // hold lens at `dac` (0..1023)
+  kSm8750CameraFocusCmdScan = 2,    // trigger fresh AF scan (keeps current continuous mode)
+  kSm8750CameraFocusCmdSetRoi = 3,  // update AF ROI (roiX, roiY in 0..1000) and trigger fresh scan
+};
+enum {
+  kSm8750CameraFocusStateOff = 0,
+  kSm8750CameraFocusStateInit,
+  kSm8750CameraFocusStateSearching,
+  kSm8750CameraFocusStateLocked,
+  kSm8750CameraFocusStateManual,
+  kSm8750CameraFocusStateUnavailable,
+  kSm8750CameraFocusStateFailed,
+};
+
+typedef struct {
+  uint32_t version, command, dac, roiX, roiY, reserved;
+} Sm8750CameraFocusArgs;
+
+typedef struct {
+  uint32_t version, sensor, state, dac, sharpness, continuous, roiX, roiY, scans, locks;
+} Sm8750CameraFocusStatus;

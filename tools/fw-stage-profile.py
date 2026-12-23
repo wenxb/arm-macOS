@@ -123,7 +123,7 @@ def main():
         "  *MemoryDescriptorCount = mRegionCount ? mRegionCount : (UINT8)ARRAY_SIZE (mBaseMemoryDescriptor);",
     )
     edit(mem_dir / "MemoryMapLib.inf", "  MemoryMapLib.c", "  MemoryMapLib.c\n  ErhaiMemoryFdt.c")
-    shutil.copyfile(diag.parent / "erhai/DiagnosticMemory.c.inc", mem_dir / "DiagnosticMemory.c.inc")
+    shutil.copyfile(REPO / "devices/oneplus13/firmware/uefi/DiagnosticMemory.c.inc", mem_dir / "DiagnosticMemory.c.inc")
     for name in ("ErhaiMemoryFdt.h", "ErhaiMemoryFdt.c"):
         shutil.copyfile(REPO / "boot/darwin" / name, mem_dir / name)
 
