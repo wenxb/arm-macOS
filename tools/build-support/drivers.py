@@ -361,7 +361,8 @@ def touch_driver():
         touch / 'DodgeGeniTransfer.cpp',
         touch / 'DodgeTouchClock.cpp',
         generated,
-    ], [INCLUDE, touch], common, touch / 'ErhaiTouch.json')
+    ], [INCLUDE, touch, DRIVERS / 'common/tlmm', DRIVERS / 'common/irq', DRIVERS / 'common/rpmh'],
+                   common, touch / 'ErhaiTouch.json')
 
 
 def extra_driver(name):

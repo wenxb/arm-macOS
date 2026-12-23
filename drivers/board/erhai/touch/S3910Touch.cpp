@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // OnePlus 13 (PJZ110/dodge) Synaptics S3910 HBP touch over QUP1 SE4 GENI SPI,
 // publishing the native macOS 27 Touch Screen HID service.
-// Hardware transport and PMIC/clock/SEFW sequences follow the dodge/OnePlus 13
-// captures and Pagani S3910 HBP implementation; HID publication follows
-// ErhaiTouch/TouchScreenHid.
+// Uses shared kernel RPMh, shared Sm8750Spmi lock, shared GCC vote lock,
+// shared Sm8750Smmu stream planner, and TLMM GPIO162 summary IRQ (Sm8750TlmmIrq).
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLocks.h>
@@ -14,37 +13,63 @@
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
+#include <kern/clock.h>
+#include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
-#include <sys/errno.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/errno.h>
 
 #include "S3910Board.h"
 #include "PeripheralIO.h"
-#include "Rpmh.h"
 #include "GeniSpi.h"
-#include <Sm8750SmmuLock.h>
-#include <Sm8750SmmuStream.h>
 #include "DodgeTouchClock.h"
 #include "DodgeGeniFirmware.h"
 #include "DodgeGeniTransfer.h"
-#include "DodgeTouchPower.h"
-#include "DodgePmicGpio.h"
 #include "S3910.h"
 #include "TouchBoard.h"
 #include "TouchScreenHid.h"
 #include "TouchNative.h"
 #include "TouchDisplaySync.h"
-#include "Sm8750DisplayFollow.h"
+#include <CmdDb.h>
+#include <Sm8750DisplayFollow.h>
+#include <Sm8750SmmuLock.h>
+#include <Sm8750SmmuStream.h>
+#include <Sm8750Spmi.h>
+#include <Sm8750SpmiObserver.h>
+#include <Sm8750TlmmIrq.h>
 
-extern "C" task_t kernel_task;
-extern "C" const uint8_t oneplus13_geni_spi_firmware[];
-extern "C" const uint32_t oneplus13_geni_spi_firmware_size;
+extern "C" {
+struct sm8750_rpmh_cmd {
+    uint32_t addr, data, wait;
+};
+extern task_t kernel_task;
+extern volatile uint32_t sm8750_gcc_vote_owner;
+int sm8750_rpmh_write_batch(uint32_t state, const struct sm8750_rpmh_cmd *cmds, uint32_t count);
+void sm8750_cpu_input_boost(void);
+void sm8750_gpu_input_boost(void);
+extern const uint8_t oneplus13_geni_spi_firmware[];
+extern const uint32_t oneplus13_geni_spi_firmware_size;
+}
 
 namespace {
+
+constexpr uint32_t kGccLockTag = 0x4f505443u;   // 'OPTC'
+constexpr uint32_t kSmmuLockTag = 0x4f503133u;  // 'OP13'
+constexpr uint64_t kSpmiChnls = 0x0c500000;
+constexpr uint32_t kSpmiChnlStride = 0x1000;
+constexpr uint32_t kSpmiChnlBytes = 0x20;
+constexpr unsigned kMaxBurstFrames = 16;
+constexpr unsigned kMaxRecoveries = 5;
+
+uint64_t nowMs() {
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000000ULL;
+}
 
 void dmaCache(void *bytes, size_t size, unsigned operation) {
     uint64_t ctr;
@@ -67,6 +92,7 @@ public:
     volatile uint32_t *regs = nullptr;
 
     bool open(uint64_t base, size_t size, IOOptionBits flags = 0) {
+        close();
         auto *mem = IODeviceMemory::withRange(static_cast<IOPhysicalAddress>(base), size);
         map = mem ? mem->map(kIOMapAnywhere | kIOMapInhibitCache | flags) : nullptr;
         OSSafeReleaseNULL(mem);
@@ -91,6 +117,152 @@ public:
     static void delay(void *, unsigned us) { IODelay(us); }
     peripheral_io io() const { return {const_cast<Window *>(this), rd, wr, delay}; }
 };
+
+struct GccVoteGuard {
+    bool held = false;
+    explicit GccVoteGuard(uint32_t tag) {
+        const uint64_t end = nowMs() + 50;
+        for (;;) {
+            uint32_t expected = 0;
+            if (__atomic_compare_exchange_n(&sm8750_gcc_vote_owner, &expected, tag, false,
+                                            __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+                held = true;
+                return;
+            }
+            if (nowMs() >= end) return;
+            IODelay(10);
+        }
+    }
+    ~GccVoteGuard() {
+        if (held) __atomic_store_n(&sm8750_gcc_vote_owner, 0u, __ATOMIC_RELEASE);
+    }
+};
+
+bool enableVddViaRpmh() {
+    Window cmdDb;
+    if (!cmdDb.open(s3910board::cmdDb, s3910board::cmdDbSize, kIOMapReadOnly)) {
+        IOLog("OnePlus13Touch: cmd-db map failed\n");
+        return false;
+    }
+    auto *copy = static_cast<uint8_t *>(IOMallocData(s3910board::cmdDbSize));
+    if (!copy) {
+        cmdDb.close();
+        return false;
+    }
+    for (uint32_t i = 0; i < s3910board::cmdDbSize; i += 4) {
+        const uint32_t w = cmdDb.read(i);
+        memcpy(copy + i, &w, 4);
+    }
+    cmdDb.close();
+    uint32_t addr = 0;
+    const int findRc = sm8750_rpmh::cmdDbFind(copy, s3910board::cmdDbSize, s3910board::vddName, &addr);
+    IOFreeData(copy, s3910board::cmdDbSize);
+    if (findRc || addr != s3910board::vddVrm) {
+        IOLog("OnePlus13Touch: VDD lookup %s failed rc=%d addr=%#x\n", s3910board::vddName, findRc, addr);
+        return false;
+    }
+    // Voltage (mV), high-power mode (NPM=7), enable (1) through the kernel's serialized RPMh batch path.
+    const sm8750_rpmh_cmd cmds[3] = {
+        {addr, s3910board::vddMillivolts, 1u},
+        {addr + 8u, 7u, 1u},
+        {addr + 4u, 1u, 1u},
+    };
+    const int kr = sm8750_rpmh_write_batch(0u, cmds, 3u);
+    if (kr != 0) {
+        IOLog("OnePlus13Touch: VDD %s (%#x) RPMh write failed kr=%d\n", s3910board::vddName, addr, kr);
+        return false;
+    }
+    return true;
+}
+
+bool enableAvddViaSpmi() {
+    using namespace sm8750spmi;
+    Window core, cnfg, obs, chnl;
+    struct Cleanup {
+        Window &a, &b, &c, &d;
+        ~Cleanup() { d.close(); c.close(); b.close(); a.close(); }
+    } cleanup{core, cnfg, obs, chnl};
+
+    if (!core.open(kSpmiCore, kSpmiCoreBytes) ||
+        !cnfg.open(kSpmiCnfg, kSpmiCnfgBytes) ||
+        !obs.open(kSpmiObsv, kSpmiObsvBytes)) {
+        IOLog("OnePlus13Touch: SPMI arbiter windows did not map\n");
+        return false;
+    }
+    struct SpmiCtx { Window *core, *cnfg, *obs; } ctx{&core, &cnfg, &obs};
+    auto rd = [](void *c, sm8750spmi::Window w, uint32_t off) -> uint32_t {
+        auto *s = static_cast<SpmiCtx *>(c);
+        return (w == sm8750spmi::Window::core ? s->core : w == sm8750spmi::Window::cnfg ? s->cnfg : s->obs)->read(off);
+    };
+    auto wr = [](void *c, sm8750spmi::Window w, uint32_t off, uint32_t val) {
+        auto *s = static_cast<SpmiCtx *>(c);
+        (w == sm8750spmi::Window::core ? s->core : w == sm8750spmi::Window::cnfg ? s->cnfg : s->obs)->write(off, val);
+    };
+    const Io io = {&ctx, rd, wr, [](void *, unsigned us) { IODelay(us); }};
+    const Arbiter arb = spmiArbiter(io);
+    if (!arb.v7) {
+        IOLog("OnePlus13Touch: SPMI arbiter v7 not found\n");
+        return false;
+    }
+    const Apid id = spmiFindApid(io, arb, s3910board::avddPpid);
+    if (id.apid < 0 || id.owner != s3910board::spmiEe) {
+        IOLog("OnePlus13Touch: AVDD PPID %#x APID %d owner %u not ours\n",
+              s3910board::avddPpid, id.apid, id.owner);
+        return false;
+    }
+    static constexpr uint8_t kOffsets[8] = {0x04, 0x05, 0x40, 0x44, 0x41, 0x45, 0x46, 0x43};
+    uint8_t regs[8] = {};
+    for (unsigned i = 0; i < 8; ++i) {
+        if (spmiReadStable(io, id.apid, kOffsets[i], &regs[i], 1) != ReadResult::ok) {
+            IOLog("OnePlus13Touch: AVDD reg %#x read failed\n", kOffsets[i]);
+            return false;
+        }
+    }
+    const uint8_t type = regs[0], subtype = regs[1], mode = regs[2], source = regs[3];
+    const uint8_t vin = regs[4], output = regs[5], enable = regs[6], digIn = regs[7];
+    if (type != 0x10 || subtype < 0x10 || subtype > 0x13) {
+        IOLog("OnePlus13Touch: AVDD unexpected PGPIO type=%#x subtype=%#x\n", type, subtype);
+        return false;
+    }
+    static constexpr unsigned kSources[4] = {1, 2, 2, 3};
+    if ((vin & 7u) >= kSources[subtype - 0x10] || (source & 0x0fu) || (output & 0x30u) ||
+        !(output & 3u) || (digIn & 0x80u) || (mode & 3u) == 3u) {
+        IOLog("OnePlus13Touch: AVDD PGPIO electrical validation failed\n");
+        return false;
+    }
+    const uint8_t wantMode = uint8_t((mode & ~3u) | ((mode & 3u) == 0 ? 2u : (mode & 3u)));
+    const uint8_t wantSource = uint8_t((source & ~0x80u) | (s3910board::avddOn << 7));
+    const uint8_t wantEnable = uint8_t(enable | 0x80u);
+    if (mode == wantMode && source == wantSource && enable == wantEnable) return true;
+
+    if (!chnl.open(kSpmiChnls + uint64_t(kSpmiChnlStride) * uint32_t(id.apid), kSpmiChnlBytes)) {
+        IOLog("OnePlus13Touch: AVDD owner channel map failed\n");
+        return false;
+    }
+    const uint8_t writeRegs[3] = {0x44, 0x40, 0x46};
+    const uint8_t before[3] = {source, mode, enable};
+    const uint8_t after[3] = {wantSource, wantMode, wantEnable};
+    for (unsigned i = 0; i < 3; ++i) {
+        if (before[i] != after[i]) {
+            uint8_t val = after[i];
+            uint32_t st = 0;
+            const Result r = sm8750spmi::write(
+                [&](uint32_t off) { return chnl.read(off); },
+                [&](uint32_t off, uint32_t v) { chnl.write(off, v); },
+                [](unsigned us) { IODelay(us); }, writeRegs[i], &val, 1, &st);
+            if (r != Result::ok) {
+                IOLog("OnePlus13Touch: AVDD write reg %#x failed st=%#x\n", writeRegs[i], st);
+                return false;
+            }
+        }
+        uint8_t actual = 0;
+        if (spmiReadStable(io, id.apid, writeRegs[i], &actual, 1) != ReadResult::ok || actual != after[i]) {
+            IOLog("OnePlus13Touch: AVDD verify reg %#x mismatch (%#x != %#x)\n", writeRegs[i], actual, after[i]);
+            return false;
+        }
+    }
+    return true;
+}
 
 }  // namespace
 
@@ -119,14 +291,19 @@ OSDefineMetaClassAndStructors(ErhaiTouchScreenHID, IOHIDDevice)
 class ErhaiTouchHID : public IOService {
     OSDeclareDefaultStructors(ErhaiTouchHID)
 public:
-    Window gcc, se, wrapper, smmu, rsc, cmdDb, core, cnfg, obs, channels, pins[6];
+    Window se, wrapper, pins[6];
     IOBufferMemoryDescriptor *dmaMemory = nullptr;
     bool dmaExposed = false;
     geni_spi spi{};
     s3910 controller{};
     int touchError = 0;
     unsigned pinsConfigured = 0;
-    uint32_t savedPins[6]{}, savedReset = 0;
+    unsigned recoveries = 0;
+    uint32_t savedPins[6]{}, savedReset = 0, savedAttnIntr = 0;
+
+    sm8750tlmm::Pin irqPin{};
+    volatile uint32_t fallbackWake = 0;
+    volatile uint32_t *wakeWord = &fallbackWake;
 
     IOLock *screenLock = nullptr;
     IOBufferMemoryDescriptor *screenReportBuf = nullptr;
@@ -148,6 +325,11 @@ public:
     bool shouldSleep() const {
         return __atomic_load_n(&displayDark, __ATOMIC_ACQUIRE) != 0 ||
                __atomic_load_n(&systemAsleep, __ATOMIC_ACQUIRE) != 0;
+    }
+
+    void kickWorker() {
+        volatile uint32_t *w = __atomic_load_n(&wakeWord, __ATOMIC_ACQUIRE);
+        if (w) sm8750irq::kick(w);
     }
 
     int transfer(const uint8_t *tx, uint8_t *rx, size_t size) {
@@ -192,31 +374,38 @@ public:
         }
         memset(virt, 0, 2 * bytes);
         dmaCache(virt, 2 * bytes, 1);
+
+        Window smmu;
         if (!smmu.open(s3910board::smmu, s3910board::smmuSize)) {
-            IOLog("OnePlus13Touch: SMMU map failed\n"); return false;
+            IOLog("OnePlus13Touch: SMMU map failed\n");
+            return false;
         }
         const auto stream = static_cast<uint16_t>(s3910board::smmuSid);
-        auto read = [this](unsigned at) { return smmu.read(at); };
-        auto write = [this](unsigned at, uint32_t value) { smmu.write(at, value); };
-        Sm8750AppsSmmuGuard guard(0x4f503133u);
-        if (!guard.held) { IOLog("OnePlus13Touch: apps SMMU lock timeout\n"); return false; }
+        auto read = [&smmu](unsigned at) { return smmu.read(at); };
+        auto write = [&smmu](unsigned at, uint32_t value) { smmu.write(at, value); };
+        Sm8750AppsSmmuGuard guard(kSmmuLockTag);
+        if (!guard.held) {
+            smmu.close();
+            IOLog("OnePlus13Touch: apps SMMU lock timeout\n");
+            return false;
+        }
         auto plan = sm8750smmu::planSmmuStream(stream, s3910board::smmuSize, read);
-        IOLog("OnePlus13Touch: SMMU sid=%#x groups=%u banks=%u pages=%u slot=%u bank=%u "
-              "smr=%#x s2cr=%#x sctlr=%#x cbar=%#x cba2r=%#x keep=%u reuse=%u error=%s\n",
-              stream, plan.groups, plan.banks, plan.pages, plan.slot, plan.bank,
-              plan.smr, plan.s2cr, plan.sctlr, plan.cbar, plan.cba2r,
-              plan.keep ? 1u : 0u, plan.reuse ? 1u : 0u, plan.error ? plan.error : "none");
-        if (plan.error) return false;
-        uint32_t planOnly = 0;
-        PE_parse_boot_argn("op13-touch-plan-only", &planOnly, sizeof(planOnly));
-        if (planOnly) { IOLog("OnePlus13Touch: SMMU plan-only requested\n"); return false; }
+        if (plan.error) {
+            smmu.close();
+            IOLog("OnePlus13Touch: SMMU plan sid=%#x failed: %s\n", stream, plan.error);
+            return false;
+        }
         if (!plan.keep) {
             unsigned polls = 0;
             auto expired = [&]() { IODelay(10); return ++polls >= 10000; };
             const char *error = sm8750smmu::applySmmuStream(plan, stream, read, write, expired);
-            IOLog("OnePlus13Touch: SMMU apply %s\n", error ? error : "ok");
-            if (error) return false;
+            if (error) {
+                smmu.close();
+                IOLog("OnePlus13Touch: SMMU apply sid=%#x failed: %s\n", stream, error);
+                return false;
+            }
         }
+        smmu.close();
         spi.use_dma = 1;
         spi.dma = {nullptr, dmaClean, dmaCleanInval, dmaInval, virt, virt + bytes, physical, physical + bytes, bytes};
         dmaExposed = true;
@@ -224,92 +413,54 @@ public:
     }
 
     bool setupPower() {
-        if (!rsc.open(s3910board::rsc, s3910board::rscSize) ||
-            !cmdDb.open(s3910board::cmdDb, s3910board::cmdDbSize, kIOMapReadOnly) ||
-            !core.open(s3910board::spmiCore, s3910board::spmiCoreSize) ||
-            !cnfg.open(s3910board::spmiCnfg, s3910board::spmiCnfgSize) ||
-            !obs.open(s3910board::spmiObs, s3910board::spmiObsSize) ||
-            !channels.open(s3910board::spmiChannels, s3910board::spmiChannelBytes)) {
-            IOLog("OnePlus13Touch: power/SPMI maps failed\n"); return false;
-        }
-        auto powerIo = rsc.io(), dbIo = cmdDb.io();
-        auto coreIo = core.io(), cnfgIo = cnfg.io(), obsIo = obs.io(), channelsIo = channels.io();
-        return dodge_touch_power_sequence([&] {
-            uint32_t address = 0;
-            int rc = rpmh_vrm_address(&dbIo, s3910board::cmdDbSize, s3910board::vddName, &address);
-            IOLog("OnePlus13Touch: VDD lookup %s rc=%d address=%#x\n", s3910board::vddName, rc, address);
-            if (rc) return rc;
-            if (address != s3910board::vddVrm) return -71;
-            rpmh_result result{};
-            rc = sm8750_rpmh_vrm_enable(&powerIo, address, s3910board::vddMillivolts, &result);
-            IOLog("OnePlus13Touch: VDD enable rc=%d hw=%#x tcs=%u status=%#x cmd=%#x/%#x/%#x\n",
-                  rc, result.hardware, result.tcs, result.status,
-                  result.command[0], result.command[1], result.command[2]);
-            return rc;
-        }, [&] {
-            DodgeGpioInitResult result{};
-            int rc = dodge_avdd_initialize(&coreIo, &cnfgIo, &obsIo, &channelsIo,
-                s3910board::spmiChannelBytes, s3910board::avddPpid, s3910board::spmiEe,
-                s3910board::avddOn, &result);
-            IOLog("OnePlus13Touch: AVDD gpio ppid=%#x apid=%d type=%#x subtype=%#x mode=%#x "
-                  "source=%#x enable=%#x writes=%u rc=%d\n",
-                  s3910board::avddPpid, result.before.apid, result.before.type, result.before.subtype,
-                  result.before.mode, result.source, result.enable, result.writes, rc);
-            return rc;
-        }, [](unsigned ms) { IOSleep(ms); }, s3910board::powerDelayMs) == 0;
+        if (!enableVddViaRpmh()) return false;
+        if (!enableAvddViaSpmi()) return false;
+        IOSleep(s3910board::powerDelayMs);
+        return true;
+    }
+
+    void pulseReset() {
+        if (!pins[4].regs) return;
+        pins[4].write(4, 0);
+        IOSleep(s3910board::resetMs);
+        pins[4].write(4, 2);
+        IOSleep(s3910board::startupMs);
     }
 
     bool configurePins() {
         for (unsigned i = 0; i < 6; ++i) {
             const unsigned n = s3910board::pins[i];
             if (!pins[i].open(s3910board::tlmm + 0x1000ULL * n, 0x1000)) {
-                IOLog("OnePlus13Touch: TLMM GPIO%u map failed\n", n); return false;
+                IOLog("OnePlus13Touch: TLMM GPIO%u map failed\n", n);
+                return false;
             }
             savedPins[i] = pins[i].read(0);
             uint32_t cfg = (savedPins[i] & ~0x3ffu) | (s3910board::drives[i] << 6) | (i < 4 ? 4u : 0u);
             if (i == 4) {
-                savedReset = pins[i].read(4) & 2;
+                savedReset = pins[i].read(4) & 2u;
                 pins[i].write(4, 2);
                 cfg |= 1u << 9;
+            } else if (i == 5) {
+                // ATTN is active-low open-drain; keep pull-up matching live DTS bias-pull-up.
+                savedAttnIntr = pins[i].read(8);
+                cfg |= 3u;
             }
             pins[i].write(0, cfg);
             ++pinsConfigured;
         }
-        pins[4].write(4, 0);
-        IOSleep(s3910board::resetMs);
-        pins[4].write(4, 2);
-        IOSleep(s3910board::startupMs);
+        pulseReset();
         return true;
     }
 
     void restorePins() {
-        if (pinsConfigured && pins[4].regs) pins[4].write(4, savedReset);
+        if (pinsConfigured >= 6 && pins[5].regs) pins[5].write(8, savedAttnIntr);
+        if (pinsConfigured >= 5 && pins[4].regs) pins[4].write(4, savedReset);
         for (unsigned i = 0; i < pinsConfigured; ++i)
             if (pins[i].regs) pins[i].write(0, savedPins[i]);
         pinsConfigured = 0;
     }
 
     int quiesceGeni() {
-        // The boot chain may leave SE4 idle with SPI firmware loaded but its
-        // previous DMA/GSI ownership bits set. Only clear those registers when
-        // no command is active and both FIFOs are empty.
-        auto dump = [&](const char *tag) {
-            IOLog("OnePlus13Touch: GENI %s status=%#x fw=%#x ifd=%#x dma=%#x gsi=%#x "
-                  "txp=%#x/%#x txl=%#x txi=%#x rxp=%#x/%#x rxl=%#x rxi=%#x "
-                  "txfs=%#x rxfs=%#x hw0=%#x hw1=%#x qup=%#x\n",
-                  tag,
-                  spi.se.rd(spi.se.ctx, SE_GENI_STATUS), spi.se.rd(spi.se.ctx, GENI_FW_REVISION_RO),
-                  spi.se.rd(spi.se.ctx, GENI_IF_DISABLE_RO), spi.se.rd(spi.se.ctx, SE_GENI_DMA_MODE_EN),
-                  spi.se.rd(spi.se.ctx, SE_GSI_EVENT_EN),
-                  spi.se.rd(spi.se.ctx, SE_DMA_TX_PTR_L), spi.se.rd(spi.se.ctx, SE_DMA_TX_PTR_H),
-                  spi.se.rd(spi.se.ctx, SE_DMA_TX_LEN), spi.se.rd(spi.se.ctx, SE_DMA_TX_IRQ_STAT),
-                  spi.se.rd(spi.se.ctx, SE_DMA_RX_PTR_L), spi.se.rd(spi.se.ctx, SE_DMA_RX_PTR_H),
-                  spi.se.rd(spi.se.ctx, SE_DMA_RX_LEN), spi.se.rd(spi.se.ctx, SE_DMA_RX_IRQ_STAT),
-                  spi.se.rd(spi.se.ctx, SE_GENI_TX_FIFO_STATUS), spi.se.rd(spi.se.ctx, SE_GENI_RX_FIFO_STATUS),
-                  spi.se.rd(spi.se.ctx, SE_HW_PARAM_0), spi.se.rd(spi.se.ctx, 0xe28),
-                  spi.wrapper.rd(spi.wrapper.ctx, QUPV3_HW_VER_REG));
-        };
-        dump("before-quiesce");
         const uint32_t status = spi.se.rd(spi.se.ctx, SE_GENI_STATUS);
         if (status & (GENI_STATUS_M_ACTIVE | (1u << 12))) return -16;
         if ((spi.se.rd(spi.se.ctx, SE_GENI_TX_FIFO_STATUS) & 0x0fffffffu) ||
@@ -324,40 +475,46 @@ public:
                                       SE_DMA_TX_IRQ_CLR, SE_DMA_RX_IRQ_CLR};
         for (uint32_t reg : clearRegs) spi.se.wr(spi.se.ctx, reg, 0xffffffffu);
         for (uint32_t reg : clearRegs) spi.se.wr(spi.se.ctx, reg, 0xffffffffu);
-        dump("after-quiesce");
         return 0;
     }
 
     bool bringUp() {
+        Window gcc;
         if (!gcc.open(s3910board::gcc, 0x60000) ||
             !se.open(s3910board::se, 0x4000) ||
             !wrapper.open(s3910board::wrapper, 0x1000)) {
-            IOLog("OnePlus13Touch: GCC/SE/wrapper map failed\n"); return false;
+            gcc.close();
+            IOLog("OnePlus13Touch: GCC/SE/wrapper map failed\n");
+            return false;
         }
         auto gccIo = gcc.io(), seIo = se.io();
         DodgeTouchClockResult clock{};
-        int rc = dodge_touch_clock_prepare(&gccIo, &seIo, &clock);
-        IOLog("OnePlus13Touch: SE clock rc=%d phase=%u hz=%u sel=%u programmed=%u writes=%u "
-              "vote=%#x cmd=%#x cfg=%#x dfs=%#x "
-              "se_status=%#x fw=%#x if_disable=%#x dma=%#x gsi=%#x txfs=%#x rxfs=%#x\n",
-              rc, clock.phase, clock.hz, clock.select, clock.programmed ? 1u : 0u, clock.writes,
-              clock.voteBefore, clock.commandBefore, clock.configurationBefore, clock.dfsBefore,
-              se.read(0x40), se.read(0x68), se.read(0x64), se.read(0x258), se.read(0xe18),
-              se.read(0x800), se.read(0x804));
-        if (rc) return false;
+        int rc = 0;
+        {
+            GccVoteGuard voteLock(kGccLockTag);
+            if (!voteLock.held)
+                IOLog("OnePlus13Touch: GCC vote lock timeout (owner %#x), proceeding\n",
+                      __atomic_load_n(&sm8750_gcc_vote_owner, __ATOMIC_ACQUIRE));
+            rc = dodge_touch_clock_prepare(&gccIo, &seIo, &clock);
+        }
+        gcc.close();
+        if (rc) {
+            IOLog("OnePlus13Touch: SE clock failed rc=%d phase=%u vote=%#x cmd=%#x cfg=%#x dfs=%#x\n",
+                  rc, clock.phase, clock.voteBefore, clock.commandBefore, clock.configurationBefore, clock.dfsBefore);
+            return false;
+        }
         spi.se = {&se, Window::rd, Window::wr, Window::delay};
         spi.wrapper = {&wrapper, Window::rd, Window::wr, Window::delay};
         rc = quiesceGeni();
-        IOLog("OnePlus13Touch: GENI quiesce rc=%d\n", rc);
-        if (rc) return false;
+        if (rc) { IOLog("OnePlus13Touch: GENI quiesce rc=%d\n", rc); return false; }
         DodgeGeniResult fw{};
         rc = dodge_geni_prepare(&spi, oneplus13_geni_spi_firmware,
                                 oneplus13_geni_spi_firmware_size, &fw);
-        IOLog("OnePlus13Touch: GENI firmware rc=%d phase=%u loaded=%u writes=%u before=%#x after=%#x\n",
-              rc, fw.phase, fw.loaded ? 1u : 0u, fw.writes, fw.firmwareBefore, fw.firmwareAfter);
-        if (rc) return false;
-        IOLog("OnePlus13Touch: GENI prepare ok protocol=%u fifo_disabled=%u fw=%#x\n",
-              spi.info.protocol, spi.info.fifo_disabled, spi.info.fw_revision);
+        if (rc) {
+            IOLog("OnePlus13Touch: GENI firmware failed rc=%d phase=%u before=%#x after=%#x\n",
+                  rc, fw.phase, fw.firmwareBefore, fw.firmwareAfter);
+            return false;
+        }
         spi.poll_only = 1;
         spi.poll_limit = 20000;
         if (spi.info.fifo_disabled) {
@@ -365,36 +522,63 @@ public:
             spi.poll_only = 2;
         }
         rc = geni_spi_init(&spi);
-        IOLog("OnePlus13Touch: GENI init rc=%d proto=%u prog=%#x if_disable=%#x dma=%d\n",
-              rc, spi.info.protocol, spi.info.fw_revision, spi.info.if_disable, spi.use_dma);
-        if (rc) return false;
+        if (rc) { IOLog("OnePlus13Touch: GENI init rc=%d\n", rc); return false; }
         rc = geni_spi_setup(&spi, 0, 0);
         if (rc) { IOLog("OnePlus13Touch: GENI setup rc=%d\n", rc); return false; }
         rc = geni_spi_set_clock(&spi, s3910board::spiHz, clock.hz, clock.select);
-        IOLog("OnePlus13Touch: GENI clock rc=%d rate=%u source=%u sel=%u\n",
-              rc, s3910board::spiHz, clock.hz, clock.select);
-        if (rc) return false;
+        if (rc) { IOLog("OnePlus13Touch: GENI clock rc=%d\n", rc); return false; }
         auto serialIo = se.io();
         uint32_t timing = 0;
         rc = sm8750_spi_timing(&serialIo, s3910board::csDelay, s3910board::wordDelay, &timing);
-        IOLog("OnePlus13Touch: SPI timing rc=%d readback=%#x\n", rc, timing);
-        if (rc) return false;
+        if (rc) { IOLog("OnePlus13Touch: SPI timing rc=%d\n", rc); return false; }
         if (!setupPower()) return false;
         if (!configurePins()) return false;
+
         controller = {};
         controller.bus = {this, readTouch, writeTouch, sleepTouch};
         rc = s3910_start(&controller);
-        IOLog("OnePlus13Touch: S3910 start rc=%d version=%u max=%ux%u config=%u maxwrite=%u maxread=%u "
-              "stage=%s detail=%#x\n",
-              rc, controller.version, controller.max_x, controller.max_y, controller.config_size,
-              controller.max_write, controller.max_read, controller.stage ? controller.stage : "?",
-              controller.detail);
-        if (rc) return false;
+        if (rc) {
+            IOLog("OnePlus13Touch: S3910 start failed rc=%d stage=%s detail=%#x\n",
+                  rc, controller.stage ? controller.stage : "?", controller.detail);
+            return false;
+        }
+        char why[160] = {};
+        const bool irqOk = irqPin.open("ErhaiTouch", s3910board::attentionGpio,
+                                       reinterpret_cast<uintptr_t>(pins[5].regs),
+                                       sm8750tlmm::Trigger::falling, why, sizeof why, false);
+        if (irqOk) __atomic_store_n(&wakeWord, &irqPin.s->gen[irqPin.slot], __ATOMIC_RELEASE);
+
         setProperty("TouchReady", true);
         setProperty("TouchVersion", uint64_t(controller.version), 32);
         setProperty("TouchMaxX", uint64_t(controller.max_x), 32);
         setProperty("TouchMaxY", uint64_t(controller.max_y), 32);
+        setProperty("TouchIrqLive", irqPin.live());
+        IOLog("OnePlus13Touch: S3910 v%u ready (%ux%u, fw=%#x, dma=%d, irq=%s%s%s)\n",
+              controller.version, controller.max_x, controller.max_y, spi.info.fw_revision, spi.use_dma,
+              irqPin.live() ? "GPIO162" : "poll", irqOk ? "" : ": ", irqOk ? "" : why);
         return true;
+    }
+
+    bool recoverController() {
+        if (recoveries >= kMaxRecoveries) return false;
+        ++recoveries;
+        if (irqPin.live()) irqPin.mask();
+        cancelAllTouches();
+        touchError = 0;
+        if (quiesceGeni() != 0) return false;
+        if (geni_spi_init(&spi) != 0 || geni_spi_setup(&spi, 0, 0) != 0) return false;
+        pulseReset();
+        controller = {};
+        controller.bus = {this, readTouch, writeTouch, sleepTouch};
+        const int rc = s3910_start(&controller);
+        setProperty("TouchRecoveries", uint64_t(recoveries), 32);
+        setProperty("TouchError", uint64_t(rc), 32);
+        if (rc == 0) {
+            IOLog("OnePlus13Touch: recovered S3910 (attempt %u)\n", recoveries);
+            return true;
+        }
+        IOLog("OnePlus13Touch: recovery attempt %u failed rc=%d\n", recoveries, rc);
+        return false;
     }
 
     void publishNativeProps() {
@@ -462,6 +646,7 @@ public:
         auto *self = static_cast<ErhaiTouchHID *>(context);
         if (!self || __atomic_load_n(&self->stopping, __ATOMIC_ACQUIRE)) return;
         self->nativeUuidLatch.record(display, self->screenLock, &self->screen);
+        self->kickWorker();
     }
 
     void syncNativeScreen() {
@@ -540,6 +725,10 @@ public:
             nc[count++] = NativeContact{uint8_t(i + 1), false, x, y};
         }
         contactsDown = count != 0;
+        if (count) {
+            sm8750_cpu_input_boost();
+            sm8750_gpu_input_boost();
+        }
         NativeOut no;
         nativeUpdate(nativeRouter, nc, count, panelW, panelH, no);
         deliverNative(no);
@@ -549,6 +738,7 @@ public:
         auto *self = static_cast<ErhaiTouchHID *>(context);
         if (!self || __atomic_load_n(&self->stopping, __ATOMIC_ACQUIRE)) return;
         __atomic_store_n(&self->displayDark, state == sm8750display::kOff ? 1u : 0u, __ATOMIC_RELEASE);
+        self->kickWorker();
     }
 
     static IOReturn sleepWakeEntry(void *target, void *, UInt32 type, IOService *, void *, vm_size_t) {
@@ -557,10 +747,12 @@ public:
         switch (type) {
         case kIOMessageSystemWillSleep:
             __atomic_store_n(&self->systemAsleep, 1u, __ATOMIC_RELEASE);
+            self->kickWorker();
             break;
         case kIOMessageSystemWillNotSleep:
         case kIOMessageSystemHasPoweredOn:
             __atomic_store_n(&self->systemAsleep, 0u, __ATOMIC_RELEASE);
+            self->kickWorker();
             break;
         default:
             break;
@@ -568,24 +760,83 @@ public:
         return kIOReturnSuccess;
     }
 
+    bool attnLow() const {
+        return pins[5].regs && (pins[5].read(4) & 1u) == 0;
+    }
+
+    void waitWorker(volatile uint32_t *event, uint32_t seen, uint32_t waitMs) {
+        if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) ||
+            sm8750irq::generation(event) != seen ||
+            nativeUuidLatch.hasPending() ||
+            (!shouldSleep() && controller.ready && attnLow()))
+            return;
+        const uint32_t clampedMs = waitMs ? waitMs : 1u;
+        const uint32_t leewayMs = clampedMs >= 20 ? clampedMs / 8u : 0u;
+        uint64_t waitAbs = 0, leewayAbs = 0;
+        nanoseconds_to_absolutetime(uint64_t(clampedMs) * 1000000ULL, &waitAbs);
+        nanoseconds_to_absolutetime(uint64_t(leewayMs) * 1000000ULL, &leewayAbs);
+        assert_wait_deadline_with_leeway(reinterpret_cast<event_t>(const_cast<uint32_t *>(event)), THREAD_UNINT,
+                                         leewayMs ? (TIMEOUT_URGENCY_SYS_NORMAL | TIMEOUT_URGENCY_LEEWAY)
+                                                  : TIMEOUT_URGENCY_SYS_NORMAL,
+                                         mach_absolute_time() + waitAbs, leewayAbs);
+        if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) ||
+            sm8750irq::generation(event) != seen ||
+            nativeUuidLatch.hasPending() ||
+            (!shouldSleep() && controller.ready && attnLow())) {
+            clear_wait(current_thread(), THREAD_AWAKENED);
+            return;
+        }
+        thread_block(THREAD_CONTINUE_NULL);
+    }
+
     static void workerEntry(void *context, wait_result_t) {
         auto *self = static_cast<ErhaiTouchHID *>(context);
+        thread_set_thread_name(current_thread(), "OnePlus13Touch");
+        if (!self->bringUp()) {
+            IOLog("OnePlus13Touch: hardware bring-up failed\n");
+            __atomic_store_n(&self->running, 0u, __ATOMIC_RELEASE);
+            thread_terminate(current_thread());
+            return;
+        }
+        auto backoff = sm8750irq::backoff(4, 8, 20, 500, 3000);
+        bool irqMasked = true;
+        uint32_t recoverDelayMs = 200;
+
         while (!__atomic_load_n(&self->stopping, __ATOMIC_ACQUIRE)) {
+            volatile uint32_t *event = __atomic_load_n(&self->wakeWord, __ATOMIC_ACQUIRE);
+            const uint32_t seen = sm8750irq::generation(event);
             self->syncNativeScreen();
             if (self->shouldSleep()) {
+                if (!irqMasked && self->irqPin.live()) {
+                    self->irqPin.mask();
+                    irqMasked = true;
+                }
                 if (self->contactsDown) self->cancelAllTouches();
-                IOSleep(8);
+                self->waitWorker(event, seen, 500);
                 continue;
             }
             if (!self->controller.ready) {
-                IOSleep(16);
+                if (self->recoverController()) {
+                    recoverDelayMs = 200;
+                    irqMasked = true;
+                    continue;
+                }
+                self->waitWorker(event, seen, recoverDelayMs);
+                if (recoverDelayMs < 5000) recoverDelayMs *= 2;
                 continue;
             }
-            const uint32_t attn = self->pins[5].regs ? (self->pins[5].read(4) & 1u) : 0u;
-            if (!attn) {
+            if (self->irqPin.live() && (irqMasked || self->irqPin.latched())) {
+                self->irqPin.clear();
+                self->irqPin.arm();
+                irqMasked = false;
+            }
+            unsigned drained = 0;
+            while (drained < kMaxBurstFrames && self->controller.ready && self->attnLow() &&
+                   !__atomic_load_n(&self->stopping, __ATOMIC_ACQUIRE) && !self->shouldSleep()) {
                 s3910_frame frame{};
                 const int rc = s3910_poll(&self->controller, &frame);
                 if (rc == 1) {
+                    backoff.activity(nowMs());
                     self->deliverFrame(frame);
                 } else if (rc < 0) {
                     self->touchError = rc;
@@ -594,10 +845,24 @@ public:
                     self->setProperty("TouchError", uint64_t(rc), 32);
                     IOLog("OnePlus13Touch: S3910 poll rc=%d stage=%s detail=%#x\n",
                           rc, self->controller.stage ? self->controller.stage : "?", self->controller.detail);
+                    break;
+                } else {
+                    break;
                 }
+                ++drained;
             }
-            IOSleep(8);
+            if (self->irqPin.live() && self->controller.ready && !self->shouldSleep()) {
+                // Re-arm after drain so any falling edge during SPI transfer wakes us immediately.
+                self->irqPin.clear();
+                self->irqPin.arm();
+                if (self->attnLow()) continue;
+                self->waitWorker(event, seen, 1000);
+            } else {
+                const uint32_t waitMs = self->controller.ready ? backoff.periodMs(nowMs()) : 200;
+                self->waitWorker(event, seen, waitMs);
+            }
         }
+        if (self->irqPin.live()) self->irqPin.mask();
         __atomic_store_n(&self->running, 0u, __ATOMIC_RELEASE);
         thread_terminate(current_thread());
     }
@@ -607,8 +872,14 @@ public:
         if (displayFollow.found() || displayFollow.evented()) displayFollow.stop();
         if (sleepNotifier) { sleepNotifier->remove(); sleepNotifier = nullptr; }
         if (eventPublished) { eventPublished->remove(); eventPublished = nullptr; }
+        kickWorker();
         if (__atomic_load_n(&running, __ATOMIC_ACQUIRE)) {
             while (__atomic_load_n(&running, __ATOMIC_ACQUIRE)) IOSleep(1);
+        }
+        if (irqPin.ok) {
+            irqPin.mask();
+            __atomic_store_n(&irqPin.s->gpio1[irqPin.slot], 0u, __ATOMIC_RELEASE);
+            irqPin.ok = false;
         }
         if (eventService && screenLock) {
             IOLockLock(screenLock);
@@ -629,18 +900,13 @@ public:
         if (screenLock) { IOLockFree(screenLock); screenLock = nullptr; }
         restorePins();
         for (auto &pin : pins) pin.close();
-        se.close(); wrapper.close(); gcc.close(); smmu.close();
-        rsc.close(); cmdDb.close(); core.close(); cnfg.close(); obs.close(); channels.close();
+        se.close();
+        wrapper.close();
         // An exposed DMA page remains pinned until reboot, matching the qualified transport.
         if (!dmaExposed) OSSafeReleaseNULL(dmaMemory);
     }
 
     bool start(IOService *provider) override {
-        if (!bringUp()) {
-            releaseResources();
-            IOLog("OnePlus13Touch: hardware bring-up failed\n");
-            return false;
-        }
         screenLock = IOLockAlloc();
         screenReportBuf = IOBufferMemoryDescriptor::withCapacity(erhaitouch::kScreenReportBytes, kIODirectionNone);
         if (!screenLock || !screenReportBuf) {
@@ -659,14 +925,8 @@ public:
         }
         const bool watchingDisplay = displayFollow.start(&displayPowerChanged, this, &displayPublished);
         __atomic_store_n(&displayDark, displayFollow.dark() ? 1u : 0u, __ATOMIC_RELEASE);
-        syncNativeScreen();
-        if (!screen) {
-            publishNativeProps();
-            IOLog("OnePlus13Touch: waiting for NativeGopDisplay IOMFBUUID "
-                  "(watching=%d found=%d state=%d pending=%u)\n",
-                  int(watchingDisplay), int(displayFollow.found()), displayFollow.state(),
-                  unsigned(nativeUuidLatch.hasPending()));
-        }
+        publishNativeProps();
+        if (!watchingDisplay) IOLog("OnePlus13Touch: failed to watch NativeGopDisplay\n");
         sleepNotifier = registerSleepWakeInterest(&sleepWakeEntry, this);
         thread_t worker = nullptr;
         __atomic_store_n(&running, 1u, __ATOMIC_RELEASE);
