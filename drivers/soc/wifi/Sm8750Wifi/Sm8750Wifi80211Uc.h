@@ -208,7 +208,10 @@ IOReturn Sm8750Wifi80211Uc::externalMethod(uint32_t selector, IOExternalMethodAr
   }
   const bool first = selector < kUcSelMax && !(fSeen & (1u << selector));
   if (selector < kUcSelMax) fSeen |= 1u << selector;
-  if (first || result != kIOReturnSuccess)
+  // Apple80211 user-client requests routinely answer ENOENT (2, disassociated SSID/BSSID) and EIO (5, scan list end).
+  const bool expectedErrno = (selector == kUcSelRequest || selector == kUcSelRequestBig) &&
+                             (result == kIOReturnSuccess || result == 2 || result == 5);
+  if (first || !expectedErrno)
     fOwner->noteSelector(selector, inBytes, inDescriptorBytes, outBytes, outDescriptorBytes, args->scalarInputCount,
                          args->scalarOutputCount, requestType, answered, result, fCalls);
   return result;

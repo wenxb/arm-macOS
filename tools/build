@@ -1190,7 +1190,7 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         # for each desktop texture and render buffer.
         config = firmware_lock['erhai']
         console = config['ramoops_base'] + config['console_offset']
-        args = (f'-v sheng-smp=1 pstore-console={console:#x} pstore-console-size={config["console_size"]:#x} '
+        args = (f'sheng-smp=1 pstore-console={console:#x} pstore-console-size={config["console_size"]:#x} '
                 'vm_compressor=4 '
                 'sm8750-usb=2 sm8750-usb-net=1 sm8750-usb-net-txflow=1 droidvm-timebase-hz=24000000 native-ufs-root=1 offline-apfs-load=1 '
                 'rootauth=0 sm8750-gpu=2 sm8750-gpu-user-vm=1 '
@@ -1227,11 +1227,11 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         # (sm8750-llcc-early=0 skips that).
         args += (f' sm8750-policy=2 sm8750-sleep=1 sm8750-sleep-state={int(sleep_cfg.get("state", 3))} sm8750-sleep-poll=250'
                  f' sm8750-llcc-island=0 sm8750-llcc-island-live=1 sm8750-sleep-wake=0x3'
-                 f' sm8750-policy-lid={int(sleep_cfg["lid_enabled"])} sm8750-policy-lid-sleep-ac=1'
+                 f' sm8750-policy-lid={int(sleep_cfg["lid_enabled"])} sm8750-policy-lid-sleep-ac={int(sleep_cfg["lid_enabled"])}'
                  f' sm8750-sleep-hall-gpio={sleep_cfg["hall_gpio"]} sm8750-sleep-kbd-gpio={sleep_cfg["kbd_gpio"]}'
                  f' sm8750-gpu-suspend=1 sm8750-gpu-cohtest=1 native-ufs-suspend=1 sm8750-wifi-sleepoff=2 sm8750-bt=1'
                  f' bt_pcie_srs=2 bt-transport-override=3')
-        args += ' sm8750-dpu=2 sm8750-dpu-flip=4 native-gop-display-flip=1 sm8750-dpu-pcc=1 sm8750-dpu-ahb-vote=1 native-gop-display-night-shift=1 native-gop-display-shot=1 erhai-port-events=1 sm8750-torch=2'
+        args += ' sm8750-dpu=2 sm8750-dpu-flip=4 native-gop-display-flip=1 native-gop-display-flip-lossless=1 sm8750-dpu-pcc=1 sm8750-dpu-ahb-vote=1 native-gop-display-night-shift=1 native-gop-display-shot=1 erhai-port-events=1 sm8750-torch=2'
         # Publish the SM8750 Iris VPU 3.5 decoder to VideoToolbox at boot (allocates ~6 MiB core UC/SMMU
         # tables and registers kern.sm8750_video_vt at stage 2; per-session DMA arenas are allocated
         # dynamically and freed on clean close). Set sm8750-video-vt=0 to stay on software decode.
@@ -1247,7 +1247,7 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
     if reset_after:
         args += f' erhai-reset-after={reset_after}'
     else:
-        args += f' erhai-boot-guard=900 erhai-boot-guard-exec=WindowServer erhai-boot-guard-cpus={int(sleep_cfg.get("guard_cpus", 1))} erhai-reset-to=normal'
+        args += f' erhai-boot-guard=180 erhai-boot-guard-exec=WindowServer erhai-boot-guard-cpus={int(sleep_cfg.get("guard_cpus", 1))} erhai-reset-to=normal'
     if boot_args:
         args = merge_boot_args(args, boot_args)
     return args

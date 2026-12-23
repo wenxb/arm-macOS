@@ -1933,6 +1933,13 @@ void portManager(IOService *self)
   if (gArgs.uor) note("ucsi: SET_UOR disabled: Sm8750Power owns the mailbox");
   stage(41, "port manager: running (event-driven)");
   bool first = true;   // the properties from the start ("waiting for Sm8750Power's DSP channel")
+  bool ucsiEverFresh = false;
+  bool ucsiLoggedStale = false;
+  uint64_t ucsiStaleSince = 0;
+  uint32_t ucsiLoggedGen = 0;
+  uint8_t ucsiLoggedConn = 0xff, ucsiLoggedProv = 0xff, ucsiLoggedPartner = 0xff;
+  PortView lastLoggedView = v;
+  bool hasLoggedView = false;
   for (;;) {
     const uint32_t seen = gPortWake.now();
     const uint64_t now = nowMs();
@@ -1956,28 +1963,65 @@ void portManager(IOService *self)
         lastPan[2] = uint8_t(p.svid);
       }
     }
+    bool suppressTransientLog = false;
     if (ucsiOn) {
       Sm8750UsbcObservation observed = {};
       sm8750_usbc_observation(&observed);
       const bool fresh = observePort(w, observed, now);
-      if (fresh != ready || observed.generation != previous.generation || observed.seq != previous.seq) {
-        if (observed.generation != previous.generation) w.panSeen = false;
-        ready = fresh;
-        viewDirty = true;
-        note("usb-a2c UCSI shared fresh %u owned %u ready %u gen %u seq %u connector %u connected %u provider %u partner %u [Sm8750UsbUcsiSharedA2c]",
-             fresh, observed.owned, observed.ready, observed.generation, observed.seq, observed.connector,
-             w.ucsi.connected, w.ucsi.provider, w.ucsi.partnerType);
+      const bool genChanged = observed.generation != previous.generation;
+      if (genChanged) w.panSeen = false;
+      if (fresh) {
+        const bool stateChanged = !ucsiEverFresh || observed.generation != ucsiLoggedGen ||
+                                  w.ucsi.connected != ucsiLoggedConn || w.ucsi.provider != ucsiLoggedProv ||
+                                  w.ucsi.partnerType != ucsiLoggedPartner || ucsiLoggedStale;
+        ucsiEverFresh = true;
+        ucsiLoggedStale = false;
+        ucsiStaleSince = 0;
+        if (fresh != ready || genChanged || observed.seq != previous.seq) {
+          ready = true;
+          viewDirty = true;
+          if (stateChanged) {
+            ucsiLoggedGen = observed.generation;
+            ucsiLoggedConn = w.ucsi.connected;
+            ucsiLoggedProv = w.ucsi.provider;
+            ucsiLoggedPartner = w.ucsi.partnerType;
+            note("usb-a2c UCSI shared fresh 1 owned %u ready %u gen %u seq %u connector %u connected %u provider %u partner %u [Sm8750UsbUcsiSharedA2c]",
+                 observed.owned, observed.ready, observed.generation, observed.seq, observed.connector,
+                 w.ucsi.connected, w.ucsi.provider, w.ucsi.partnerType);
+          }
+        }
+      } else {
+        if (!ucsiStaleSince) ucsiStaleSince = now;
+        const bool prolonged = (now - ucsiStaleSince) >= 2000;
+        if (fresh != ready || genChanged || (prolonged && !ucsiLoggedStale)) {
+          ready = false;
+          viewDirty = true;
+          if (!ucsiEverFresh || genChanged || prolonged) {
+            ucsiLoggedStale = true;
+            note("usb-a2c UCSI shared fresh 0 owned %u ready %u gen %u seq %u connector %u connected %u provider %u partner %u [Sm8750UsbUcsiSharedA2c]",
+                 observed.owned, observed.ready, observed.generation, observed.seq, observed.connector,
+                 w.ucsi.connected, w.ucsi.provider, w.ucsi.partnerType);
+          } else {
+            // Periodic 5 s ErhaiPower UCSI refresh briefly sets notify_pending; PortSession ignores it, avoid console spam.
+            suppressTransientLog = true;
+          }
+        }
       }
       previous = observed;
     }
     if (viewDirty) {
       const PortView nv = portView(w);
-      if (nv.role.role != v.role.role || nv.connected != v.connected || nv.known != v.known)
+      if (!suppressTransientLog &&
+          (!hasLoggedView || nv.role.role != lastLoggedView.role.role ||
+           nv.connected != lastLoggedView.connected || nv.known != lastLoggedView.known)) {
         note("role: %s: %s%s", roleName(nv.role.role), nv.role.why,
              !rs.enabled && nv.role.role == Role::host ? " (would switch to host: sm8750-usbhost-handoff=0)" : "");
+        lastLoggedView = nv;
+        hasLoggedView = true;
+      }
       v = nv;
       publishPort(self, ucsiOn, w, v, rs, line, sizeof line);
-      if (strcmp(line, lastLine)) {
+      if (!suppressTransientLog && strcmp(line, lastLine)) {
         note("port: %s", line);
         strlcpy(lastLine, line, sizeof lastLine);
       }
