@@ -1,13 +1,15 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
 <div align="center">
 
-# 一加平板 2 Pro 运行原生 macOS
+# 一加 13 运行原生 macOS
 
 **你的下一台 Mac，何必是 Mac**
 
-一加平板 2 Pro 直接运行 macOS，支持触控、压感手写笔和磁吸键盘，骁龙 8 至尊版的 CPU 性能介于 Apple M2 与 M3 之间。
+一加 13（PJZ110 / dodge，SM8750）直接运行 macOS，支持触控、USB-C 外设与硬件视频编解码，骁龙 8 至尊版的 CPU 性能介于 Apple M2 与 M3 之间。
 
-不是虚拟机、远程桌面或模拟器：macOS 的内核直接运行在平板的硬件上。
+不是虚拟机、远程桌面或模拟器：macOS 的内核直接运行在设备的硬件上。
+
+> **当前分支说明**：本仓库是 `yzddmr6/onepluspad-2pro-macos` 的独立移植分支，已同步上游 v0.15.0（TurnipMetal、DPU UBWC 5.0、Sm8750Gpu 与 RPMh 修复）。当前活跃目标为 OnePlus 13（`devices/oneplus13/`），保持 Linux/Docker 主机 + macOS 26C62 的独立构建路线，**不迁移到 UniXNU format 2**；外接 USB-C DisplayPort/HDMI 输出已明确移出范围。上游平板机型的内容保留作功能与架构参考；真机状态以 `devices/oneplus13/memory.md` 和 `devices/oneplus13/DRIVERS-CHECKLIST.md` 为准。
 
 [![release](https://img.shields.io/github/v/release/yzddmr6/onepluspad-2pro-macos?include_prereleases&label=release&color=orange)](https://github.com/yzddmr6/onepluspad-2pro-macos/releases) ![macOS](https://img.shields.io/badge/macOS-27.3-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
 
@@ -21,7 +23,7 @@
 
 > **预览版**：部分功能仍在开发中。安装会清除平板上的全部数据，请提前备份，并阅读文末的[免责声明](#免责声明)。
 
-目前支持一加平板 2 Pro（OPD2413）256 GB 与 512 GB 版本（内存 12 GB 或 16 GB）。另外支持 OPPO Pad 4 Pro（OPD2409）与 OnePlus Pad 3（OPD2415），为社区适配，维护者未实机验证；安装器自动识别型号，详见[安装文档](docs/INSTALL.md#平板)。
+当前活跃目标为一加 13（PJZ110 / dodge，16 GB + 512 GB）。仓库保留了上游平板机型（OPD2413 / OPD2409 / OPD2415）的文档与通用部件参考，但本分支的验证与修复只针对 OnePlus 13；外部 USB-C DisplayPort/HDMI 输出不在范围内。安装与真机状态见 `devices/oneplus13/DRIVERS-CHECKLIST.md` 与 `devices/oneplus13/memory.md`。
 
 ## 亮点
 
@@ -77,7 +79,7 @@
 | ✅ | 手写笔 | 支持书写、压感与倾斜，每次开机后先在终端[打开](docs/FAQ.md#手写笔写不出来怎么办)；吸附在平板上时为手写笔充电 |
 | ✅ | 键盘盖 | 空格两侧是 Command，外侧是 Option（[左 Alt+C 复制、左 Alt+V 粘贴](docs/FAQ.md#原装键盘盖怎么复制粘贴)），放大镜键短按是 🌐 键，按住是 fn；支持媒体键、Caps Lock 指示灯与触控板 |
 | ✅ | 触控板 | 键盘盖触控板以原生触控板工作：轻点、拖移、辅助点按、惯性滚动、缩放；三指或四指切换桌面、打开调度中心；可在系统设置的“触控板”里调整 |
-| ❌ | 外接显示器 | 暂不支持画面输出 |
+| ❌ | 外接显示器 | 已移出当前范围（不实现 USB-C DisplayPort/HDMI 输出） |
 
 ### 网络与外设
 

@@ -468,3 +468,16 @@ ssh -o BindInterface="$ncm" erhai@fe80::XXXX%${ncm}
 - **遗留未解决与重构后排查起点（勿重复试错）**：
   1. **已知代码缺陷（未修）**：`NativeGopDisplay.cpp:4350-4364` 对 `fPhysical` 外接屏仍把 `MaxSrcRectWidthForPipe[0]` / `MaxSrcRectTotal` 写成内屏竖屏上限 `kRenderMaxWidth=1920`（任何 >1920 宽模式或 2x HiDPI 会被拒/异常）。
   2. **重构后二分定位顺序**：先用 `sm8750-dp-stream=1`（DPU 彩条测试、关闭 `NativeGopDisplay` 桌面提交）验证 `INTF_0` + `DMA4/5` + SMMU `0x24000000` 硬件扫描是否稳定出彩条且不卡死；再开 `=2` 配合串口/持久日志排查 `NativeGopDisplay` 外屏 hotplug/swap/锁与 WindowServer 交互卡死根因。
+
+## 2026-12-24 上游 v0.15.0 同步与 Phase 2 修复
+- **分支与提交**：`sync/v0.15.0`；合并上游 `c5dee36f`（v0.15.0，TurnipMetal、DPU UBWC 5.0、Sm8750Gpu、RPMh/电源/音频/USB 更新）为 `86b33124`；Phase 2 修复为 `7a608d0c`。本地 `devices/oneplus13/drivers/touch/board-header.py` 的既有未提交改动保持不动。
+- **保留并修复的本地差异**：Sm8750Dpu 为 OnePlus 13 AA569 几何与 `scanoutKbps=2654208`；DPU command-mode 路径；Camera 4 sensor / 4 中文设备名；Sm8750Rpmh ACTIVE TCS readback 与 DP MMCX 槽位修复；设备隔离目录 `devices/oneplus13/`。
+- **Phase 2 变更**：
+  - `firmware/boot-manager/BootHandoff.h` 恢复 `BOOT_GUARD_PAUSE_ATTEMPTS = BOOT_GUARD_MAX_ATTEMPTS`；`scripts/deploy-esp.sh` 部署前保留旧 `BOOT.BIN` 为 `/EFI/DARWIN/BOOT.PREV.BIN`，并核对 `erhai-sensors.pack` 哈希。
+  - 新增 XNU 补丁 `local/arm64-reset-boot-guard-CPU-quiet-state-across-s2idle.patch`：`erhai_boot_guard_s2idle()` 标记 s2idle 进入/退出，`sm8750_guard_check_cpus()` 在 s2idle 活跃或 epoch 变化时重置 `sm8750_guard_quiet[]`/`sm8750_guard_poked[]` 并重建 IRQ 基线；`devices/oneplus13/board.toml` 恢复 `[sleep] guard_cpus=1`。
+  - `tools/installer/main.py` 恢复严格实时 FDT 内存校验；对 embedded-DTB 合法树仅接受 `/ddr-regions` 缺失并校验 `/memory` 与 `/reserved-memory`，无效 DTB 仍拒绝。
+  - `devices/oneplus13/status-profile.json5` 改为 `iphone` 图标与 `oneplus13-macos` 目录；`boot/installer/ui/ui.c` 清掉 tablet 文案；`sm8750-rotated.m` 对 `kIOReturnUnsupported` 只记一次并停止重试。
+  - 新增 `tools/device_config.py`（`ARM_MACOS_DEVICE`，默认 `oneplus13`），统一 `tools/build`、`tools/build-support/*`、`image/{build_volumes,root_inputs,seed_settings}.py`、`tools/installer/*` 等设备路径；清除残留 `boards/` 引用。
+  - 修复 host tests：`camera_host` 使用 page-chunked DMA 与行缓存（原约 333 s 超时 -> 约 80 s 通过）；补齐 dp/backlight build-key 头文件；更新 `device/status` 相关断言；重新生成 `PickerAssets.h`。
+- **验证结果**：`tools/build-support/preflight.py` 0 问题；Mesa commit `410402205e4a54f6b596f30afbfa48903b2a574b` 与 LLVM 21.1.8 源 URL 可达（未在本轮实际编译 TurnipMetal）；改动匹配的 71 个 host tests 中 70 PASS / 1 SKIP（`usb-host-isochronous-completion` 缺 `KERNEL_COLLECTION`），0 FAIL；`xnu-tree`、`build-cache`、`build-keys`、`installer`、`boot-manager`、`kernel-guard-s2idle`、`camera`、`display`、`dp-*`、`image-root-inputs` 均通过。
+- **Phase 3 待真机**：在默认 state 1 + 修复后的 boot guard 下复测多轮睡眠/唤醒（RTC/电源键），继续定位 state 3 崩溃；Wi‑Fi/充电/音频/相机剩余项按清单推进。外接 USB-C DP/HDMI 明确不在范围，`drivers/soc/dp/` 与 `NativeGopDisplay` 外屏路径不修改。

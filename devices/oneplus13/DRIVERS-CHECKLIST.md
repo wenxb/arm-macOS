@@ -13,8 +13,9 @@
 - 启动：`boot_a` 为 A 版 Stage 0/UEFI；`boot_b` 只作 RAM 安装器/回退
 - 账户：`youngwen` / 密码 `1123`；主目录 `/Users/youngwen`
 - 远程：USB NCM + SSH，macOS 侧主机名 `youngwen`
-- 仓库：`/home/youngwen/Desktop/op13-macos27/oneplus13-macos`，分支 `dodge-macos27`
-- 构建输出：`/mnt/hdd/op13-macos27/opd-build-src`
+- 仓库：`/home/youngwen/Desktop/arm-macOS`，分支 `sync/v0.15.0`（基于上游 v0.15.0，独立移植分支）
+- 构建输出：`artifacts/devices/oneplus13/build` -> `/mnt/hdd/arm-macOS/devices/oneplus13/build`
+- 文档基准：本文件为历史功能清单，实时状态以 `devices/oneplus13/memory.md` 为准
 
 ## 已完成并验证
 
@@ -23,7 +24,7 @@
 - [x] S3910 触控（`ErhaiTouch`）：TLMM GPIO162 硬件中断（`TouchIrqLive=Yes`）、共享 RPMh/SPMI/GCC 锁、CPU/GPU input boost、异步初始化与 SPI 自动恢复
 - [x] USB DWC3 NCM + `/dev/ttyACM0` 调试控制台
 - [x] `sm8750-rotated` 手动安装；支持 0/90/270 旋转，raw-touch BOOT 后在 0° 下普通 UI / 虚拟键盘正常（用户已确认）
-- [x] 启动 `Not Found` 根因定位：boot guard 计数 + 缺 `BOOT.PREV.BIN`；已通过清零 `macos_nvram` 解决
+- [x] 启动 `Not Found` 根因定位：boot guard 计数 + 缺 `BOOT.PREV.BIN`；已恢复 `BOOT_GUARD_PAUSE_ATTEMPTS = BOOT_GUARD_MAX_ATTEMPTS`，`scripts/deploy-esp.sh` 部署时保留 `BOOT.PREV.BIN` 并校验 `erhai-sensors.pack`
 - [x] S3910 raw direct-touch（当前桌面 `BOOT.BIN` `a2dde893…` 已写入并启动）；显示 0° 时普通 UI / 虚拟键盘均正常（用户已确认全部正常）
 - [x] 蓝牙修复并验证（2026-12-23）：增加 PMK8550 GPIO3 32 kHz sleep clock（PPID 0x0ba, source 2）与 RPMH RF_CLK1（`rfclka1` 0x45000 +4）投票；ROM 返回 product 0x21 / SoC 0x40210200 / patch 0x6d58；HCI 运行 3.2 Mbaud；`ioreg` 为 `up step 412`，`system_profiler` Bluetooth State On，H4 RX 749 bytes
 - [x] AW88461 双功放（I2C 0x34/0x35，reset TLMM 2/164）移植并验证（2026-12-23）：加载 OnePlus OEM Music 寄存器表，`PlaybackAmplifiers = ready`；`afplay` 触发播放图 2 功放 running（固定硬件衰减 320，约 30.1 dB），178 periods，graph closed error 0
@@ -62,7 +63,7 @@
 |---|---|---|---|
 | OLED 显示与环境光 | AA569 1440×3168 120 Hz 10-bit 面板；HiDPI 多档、自动亮度、原彩显示 | 显示/GOP framebuffer/DCS 0x51 背光可用；自动亮度/原彩/10-bit 校验未完成（真实 ALS 是 `qti.sensor.wise_rgb` type 33171028 自定义传感器，标准 `android.sensor.light` 已被 OnePlus 关闭） | 接 ALS 与调光曲线，验证自动亮度、原彩显示、HiDPI 各档与系统信息面板参数/10-bit 模式 |
 | DPU / 扫描与翻转 | `drivers/soc/display/`；4-LM DPU、PCC、硬件光标、command-mode 扫描/翻转 | 已修复并验证（2026-12-23）：command-mode path 默认启用（`sm8750-dpu-command=1`），不写 `CTL_START`，沿用 bootloader 的 command-mode frame loop + `CTL_FLUSH` 等待；开发 BOOT 日志 `flip 1..8` 全部 ~11 ms latched、0 refused；clean BOOT `dabf7b43…` SSH `sm8750-dpu-b1b="step 4 serving"`，`latch-timeouts=0/late-latches=0/underruns=0/refused-stores=0`；提交 `988d1c82`；display host tests `2910 checks, 0 failures` | 验证连续高帧率桌面/视频翻转、PCC 与硬件光标/多平面；当前 flips 已由 DPU 承担 |
-| 外接显示器 | USB-C DP Alt Mode / 转 HDMI 扩展坞输出（扩展/镜像/热插拔，INTF_0 独立管线） | **未完成（已暂停，待项目重构后继续）**（2026-12-24，BOOT `9b2a0229…`，提交 `699ac0dc9f`）：DP 链路训练（HBR2 2-lane）、HDMI branch/EDID（12 modes）、RPMh/MMCX 与 SMMU `TCR2` 归属校验均已打通，实机插 HDMI 显示器可唤醒收信号，但随后黑屏并触发系统卡死（无 panic 记录）；另见 `NativeGopDisplay.cpp:4350-4364` 外屏 `MaxSrcRectWidthForPipe[0]` 仍沿用内屏 `1920` 上限 | 重构后先用 `sm8750-dp-stream=1`（纯 DPU 彩条）二分隔离硬件扫描与 `NativeGopDisplay`/WindowServer 交互，修完外屏尺寸上限与卡死根因后再验收热插拔/扩展/镜像 |
+| 外接显示器 | USB-C DP Alt Mode / 转 HDMI 扩展坞输出（扩展/镜像/热插拔，INTF_0 独立管线） | **已移出当前范围（不实现）**：用户明确暂停外接 DisplayPort/HDMI；不修改 `drivers/soc/dp/` 或 `NativeGopDisplay` 外屏 `MaxSrcRectWidthForPipe` 路径 | 仅保留现状，不做开发或验收 |
 | 一线通触控显示器 | 单根 USB-C 同时传 DP + USB 数据 + 触控 | 未验证 | 接 USB-C 触控屏验证画面/触控/USB 同线、触控只作用外屏、最多 10 点 |
 | 内置触屏 / OSK | `devices/oneplus13/drivers/touch/`, `userland/osk/`, `userland/vkeyboard/`；Synaptics S3910 HBP，1440×3168，最多 10 点 | S3910 raw direct-touch 可用；登录窗由 PR #511 强制 0°（日志已确认）；Aqua 已装 `ErhaiVKeyboard` 原生旋转键盘（PR #373 `0b9a0fcd`），当前用户 stock OSK 已关闭 | 登录 Aqua 后确认 `ErhaiVKeyboard` 进程/弹窗与 270° 点按；实测双指缩放/多指手势与笔/手套模式 |
 | 主动笔 | `devices/oneplus13/drivers/touch/`, `userland/stylus/`；S3910 笔协议 | 未移植；需确认 OnePlus 13 是否支持主动笔 | 确认硬件/协议后补笔事件、压感、侧键与悬浮；无硬件则标 N/A |
@@ -75,7 +76,7 @@
 | 项目 | 参考实现 / OnePlus 13 要点 | 当前状态 | 下一步 / 验收 |
 |---|---|---|---|
 | 内置扬声器与麦克风 | `drivers/soc/adsp/`, `audio/`, `audio-output/`, `audio-input/`；OnePlus 13 为 `i2c@990000` 上 2× AW88461（PID 0x2308）@0x34/@0x35（sound-channel 0/1，reset TLMM 2/164）+ WCD9390 | 已移植 AW88461 驱动：OEM Music 表加载成功，`PlaybackAmplifiers = ready`；`afplay` 返回 0，播放图 2 功放 running（固定衰减 320 ≈30.1 dB），178 periods、graph closed error 0；`system_profiler SPAudioDataType` 实测默认输入=OnePlus `Internal Microphone` 2ch/48kHz，默认输出=OnePlus `Internal Speakers` 2ch/48kHz，均 `Transport: Built-in`。未做人耳听感/实际麦克风录音 | 验证实际外放听感/音量与静音键、麦克风录音、耳机切换；接入扬声器保护/校准（当前无 DSP 保护，仅固定衰减） |
-| 内置摄像头 | `drivers/soc/camera/`, `userland/camera/`；OnePlus 13 live DT 有 `cam-sensor0..3`（前后多摄）、EEPROM/actuator/PHY 与 flash；实际：主摄 LYT-808、超广角 S5KJN5、潜望 OV64B40、前摄 IMX615 | **前摄 IMX615 + 主摄 LYT-808 已打通并实测：** 前摄 `SmartSensImx615.h`、0x10/19.2MHz/PM8010M ldom5/1/3，`erhai-camera --front` 返回 0、PNG 1640x1232；主摄 `SmartSensLyt808.h`、0x1A/24MHz/PM8550VE GPIO5 reset+GPIO7 VANA、3-lane C-PHY（stock SM8750 CSIPHY 2.3.0 表），`erhai-camera --rear` 返回 0、PNG 2048x1536；提交 `e83adc9f`/`90e932b7`，clean BOOT `9d72729a…`。超广角/潜望未移植；`camera_host` 旧测试 20 项需更新 | 继续主摄 LYT-808（dodgemain 模块无 0x136 EXCK，需确认 LYT808 init/mode 方案）与 S5KJN5/OV64B40；先 probe/chip ID，再单帧 RAW/ISP/CMIO 验证；清理 camera_host 前摄几何断言 |
+| 内置摄像头 | `drivers/soc/camera/`, `userland/camera/`；OnePlus 13 live DT 有 `cam-sensor0..3`（前后多摄）、EEPROM/actuator/PHY 与 flash；实际：主摄 LYT-808、超广角 S5KJN5、潜望 OV64B40、前摄 IMX615 | **前摄 IMX615 + 主摄 LYT-808 已打通并实测：** 前摄 `SmartSensImx615.h`、0x10/19.2MHz/PM8010M ldom5/1/3，`erhai-camera --front` 返回 0、PNG 1640x1232；主摄 `SmartSensLyt808.h`、0x1A/24MHz/PM8550VE GPIO5 reset+GPIO7 VANA、3-lane C-PHY（stock SM8750 CSIPHY 2.3.0 表），`erhai-camera --rear` 返回 0、PNG 2048x1536；提交 `e83adc9f`/`90e932b7`。`camera_host` 帧生成已优化并通过（page-chunked DMA + 行缓存），host test 通过 | 继续超广角 S5KJN5、潜望 OV64B40；先 probe/chip ID，再单帧 RAW/ISP/CMIO 验证 |
 | 手电筒 | `drivers/soc/camera/`, `userland/torch/`；flash LED 驱动 | 已验证（2026-12-23）：OnePlus live DT flash 为 PM8550 SID1 `0xee00` `qcom,qti-pm8350c-flash-led`，与 `Sm8750Torch` 板参完全一致；`sm8750-torch=2` 已加载，`ioreg` survey `4ch rev 01 off; APID 617 owner EE 0; writable`；`sudo erhai-torch on 100 3` 成功 22 writes/22 read back、enables `80 0f`、status 0，3 s 定时自动 off（6 writes/read back）；实际 LED 发光可由用户目视复核 | 验证默认亮度/温控降档；相机传感器本体与 ISP/CSI 仍待移植（见上） |
 | 照片与 Color LCD | Photos 缩略图修复与 Color LCD/Display P3 色彩描述文件 | 未验证；AA569 使用 Display P3 校准数据 | 保留 Color LCD/Display P3 描述文件，验证照片 App「所有照片/月/年」缩略图与色彩显示 |
 | 传感器 pack | `drivers/soc/sensors/`, `userland/`；ALS/距离/加速度/陀螺/磁力（含自动亮度、旋转） | pack 已装 ESP（`4b94cb6e…`，stock OnePlus ODM/vendor 配置 + persist registry + `chre_qsh_shim.so`）；`ioreg`：accel/gyro=`bmi26x found 1`、mag=`ak0991x found 1`、proximity=`tcs3720 found 1`、`ambient_light=tcs3720 found 1`，accel 10 Hz streaming，`sm8750-rotated` 已消费 accel；registry readiness gate 已提交 `89d2fa8a`；wise_rgb SUID 查询已提交 `f52184ea`（clean BOOT `a4d18944…`） | 解析/验证 wise_rgb lux 曲线与 CoreBrightness 自动亮度开关；旋转已由 accel 验证；清理并提交传感器源码改动 |
@@ -101,7 +102,7 @@
 | 内置存储（UFS/APFS） | `drivers/soc/ufs/`；UFS 存储 + APFS，只允许写入指定 APFS/iSC 分区 | UFS/APFS `macos` 系统盘启动与读写已验证；写范围限制/TRIM/健康度未验收 | 验证分区写保护范围、性能、挂载/休眠恢复与错误恢复 |
 | 电池信息 | `drivers/soc/power/`；电量、循环次数、健康度、最大容量、PowerLog | 已验证基础读值（2026-12-23）：`pmset -g batt` 为 AC Power；`ErhaiPower` `USBSink=Yes`、`ChargerServiceReady=Yes`、`ChargeType=1`、`PackCapacityHundredthPercent=4200`（约 42%）、`PackVoltageUV=3832000`、`PackTemperatureCentiC=2890`（28.9℃）、`BatteryHealth=1`、`BatteryErrors=0`、`RefreshCycles=154`；`[power]` 仍是 erhai，满充/循环/健康度完整验收待做 | 按 OnePlus 13 电量计/充电芯片替换；验证电量、循环次数、健康度、最大容量与 PowerLog 记录 |
 | 充电 / 充电上限 | `drivers/soc/power/`；充电泵/电量计、80% 上限、75% 恢复、冷启动自动恢复 | USB 充电通路已见 `USBSink=Yes`/`ChargerServiceReady=Yes`/`USBInputLimitRaw=1500000`（1.5A USB 适配器，`USBRealType=1`）；`[power.pump]` 仍是 erhai（SC8547A 在 OnePlus 13 不存在），PD 快充/80% 上限未移植 | 补 OnePlus 充电泵/电量计与充电限制服务；实测 80% 停充、75% 恢复充电与冷启动恢复上限 |
-| 睡眠与唤醒 | `kernel/`, `devices/oneplus13/drivers/input/`, `drivers/soc/power/`；s2idle、电源键、合盖/霍尔、唤醒源 | 2026-12-23 实测：state 3（ss3）首次 suspend 后无法 timer 唤醒并进入 QUSB_BULK `05c6:900e` crash dump；对照 state 1 + `erhai-boot-guard-cpus=0` 已完成 2 轮定时 suspend/wake（`suspends 2, last 12000 ms by timer, wakes timer 2`，期间 NCM 短暂断开后恢复、无 crash）；state 1 但 CPU check 开启时出现 `sm8750-stuck: cpu3 in-idle ret` 复位；已恢复 clean BOOT `dfff46a2...`（`state 3, max 0 s; suspends 0`） | 先解决 boot-guard CPU check 与 s2idle 冲突并定位 state 3（ss3/LLCC）崩溃；再用 state 1 测 power-key/霍尔/USB 唤醒与默认桌面睡眠；2026-12-23 追加：默认已改 state1+guard-cpus=0 并写入 BOOT `e1fc8a0d…`；但无人值守 `pmset sleepnow` 后 USB 未在 90s/数分钟内重新枚举，**RTC 自动唤醒未证明，禁止无人值守睡眠测试**，需物理电源键/盖子唤醒后再验收 |
+| 睡眠与唤醒 | `kernel/`, `devices/oneplus13/drivers/input/`, `drivers/soc/power/`；s2idle、电源键、合盖/霍尔、唤醒源 | 2026-12-24 源码修复：boot guard 通过 `erhai_boot_guard_s2idle()` / `sm8750_guard_cpu_s2idle_reset()` 在 s2idle 期间及唤醒后重置 CPU quiet 基线，并恢复 `[sleep] guard_cpus=1`；state 1 路径与 `kernel-guard-s2idle` host test 通过。实机 2026-12-23 记录：state 3 首次 suspend 后崩溃；state 1 + `erhai-boot-guard-cpus=0` 完成两轮定时 suspend/wake；state 1 保留 CPU check 时曾出现 `sm8750-stuck` 复位 | Phase 3 真机验证：在默认 state 1 + 修复后的 guard 下复测多轮 RTC/电源键唤醒；state 3 仍待单独诊断。禁止无人值守 `pmset sleepnow` |
 
 ## 当前 `board.toml` 中仍是 erhai 的参数
 
