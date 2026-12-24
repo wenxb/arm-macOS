@@ -735,7 +735,7 @@ bool Sm8750Dpu::start(IOService *provider)
   }
   thread_deallocate(t);
   dpuSlicesStart(this);
-  if (gArgs.level >= 2 && dp::startDpScanout())
+  if (gArgs.level >= 2 && dp::startDpScanout(this))
     note("dp scanout: external INTF_0 arena armed (SMMU %#x + %u x %u MiB)", dp::kSlotBase, dp::kSlotCount, dp::kSlotSize >> 20);
   if (gArgs.level >= 2) registerService();   // publish after the slice callouts can accept requests
   return true;

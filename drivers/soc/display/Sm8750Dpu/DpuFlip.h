@@ -361,6 +361,7 @@ class Flipper {
   bool sharedContext = false;
   smmu::BankPlan plan;
   smmu::BankRegs found;
+  smmu::BankRegs installed;
   smmu::Tables tables;
   smmu::Slots slots;
   smmu::CursorSlots cursorSlots;
@@ -761,6 +762,7 @@ class Flipper {
       return false;
     }
     smmuOn = true;
+    installed = now;
     hw.note("smmu: translation on in place: sctlr %08x tcr %08x tcr2 %08x ttbr0 %08x%08x mair0 %08x; fsr 0 for %u us of the display's "
             "own fetches", now.sctlr, now.tcr, now.tcr2, now.ttbr0hi, now.ttbr0lo, now.mair0, r.watchedUs);
     return true;
@@ -773,7 +775,10 @@ class Flipper {
     const smmu::BankRegs now = smmu::readBank(io, plan.cb);
     hw.note("smmu: translation back as found (%s): %s (sctlr %08x ttbr0 %08x%08x tcr %08x)", why, ok ? "done" : "readback DIFFERS",
             now.sctlr, now.ttbr0hi, now.ttbr0lo, now.tcr);
-    if (ok) smmuOn = false;
+    if (ok) {
+      smmuOn = false;
+      installed = {};
+    }
     return ok;
   }
 

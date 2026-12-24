@@ -533,25 +533,53 @@ bool sharedMdssRoute(const SmmuSurvey &survey)
   return true;
 }
 
+char gDpBankDetail[160] = "uninit";
+
 bool dpBankOwned(DpSmmuIo &io)
 {
-  if (!gFlipper.sharedContext || !gFlipper.smmuOn) return false;
-  for (const auto &route : gDpRoutes)
-    if (io.rd(smmu::smrOffset(route.group)) != route.smr || io.rd(smmu::s2crOffset(route.group)) != route.s2cr)
+  if (!gFlipper.sharedContext || !gFlipper.smmuOn) {
+    snprintf(gDpBankDetail, sizeof gDpBankDetail, "shared=%u smmuOn=%u", gFlipper.sharedContext ? 1u : 0u, gFlipper.smmuOn ? 1u : 0u);
+    return false;
+  }
+  for (const auto &route : gDpRoutes) {
+    const uint32_t smr = io.rd(smmu::smrOffset(route.group));
+    const uint32_t s2cr = io.rd(smmu::s2crOffset(route.group));
+    if (smr != route.smr || s2cr != route.s2cr) {
+      snprintf(gDpBankDetail, sizeof gDpBankDetail, "route grp=%u smr=%#x!=%#x s2cr=%#x!=%#x", route.group, smr, route.smr, s2cr, route.s2cr);
       return false;
+    }
+  }
   const auto &plan = gFlipper.plan;
-  if (!dpBankFormatMatches(plan, io)) return false;
-  const auto expected = smmu::wantRegs(plan, gFlipper.found, gFlipper.tables.pa);
+  if (!dpBankFormatMatches(plan, io)) {
+    snprintf(gDpBankDetail, sizeof gDpBankDetail, "fmt cbar=%#x!=%#x cba2r=%#x!=%#x",
+             io.rd(smmu::cbarOffset(plan.bank)), plan.cbar, io.rd(smmu::cba2rOffset(plan.bank)), plan.cba2r);
+    return false;
+  }
   const auto live = smmu::readBank(io, plan.cb);
-  return live.ttbr0lo == expected.ttbr0lo && live.ttbr0hi == expected.ttbr0hi && live.sctlr == expected.sctlr &&
-         live.tcr == expected.tcr && live.tcr2 == expected.tcr2 && live.mair0 == expected.mair0 &&
-         live.mair1 == expected.mair1;
+  if (!smmu::bankOwned(plan, gFlipper.found, gFlipper.installed, live, gFlipper.tables.pa)) {
+    const auto expected = smmu::wantRegs(plan, gFlipper.found, gFlipper.tables.pa);
+    snprintf(gDpBankDetail, sizeof gDpBankDetail, "regs sctlr=%#x/%#x tcr=%#x/%#x tcr2=%#x/%#x/%#x mair0=%#x/%#x",
+             live.sctlr, expected.sctlr, live.tcr, expected.tcr, live.tcr2, gFlipper.installed.tcr2, expected.tcr2,
+             live.mair0, expected.mair0);
+    return false;
+  }
+  return true;
 }
 
 bool dpBankHealthy(DpSmmuIo &io)
 {
-  return gFlipper.state == flip::State::ready && dpBankOwned(io) &&
-         !(io.rd(gFlipper.plan.cb + smmu::kFsr) & smmu::kFsrFaults);
+  if (gFlipper.state != flip::State::ready) {
+    snprintf(gDpBankDetail, sizeof gDpBankDetail, "state=%u", unsigned(gFlipper.state));
+    return false;
+  }
+  if (!dpBankOwned(io)) return false;
+  const uint32_t fsr = io.rd(gFlipper.plan.cb + smmu::kFsr);
+  if (fsr & smmu::kFsrFaults) {
+    snprintf(gDpBankDetail, sizeof gDpBankDetail, "fsr=%#x", fsr);
+    return false;
+  }
+  snprintf(gDpBankDetail, sizeof gDpBankDetail, "ok");
+  return true;
 }
 
 bool completeDpFrame(unsigned slot)
@@ -707,6 +735,8 @@ IOReturn dpDmaHealth(bool wait)
   IOLockUnlock(lock);
   return healthy ? kIOReturnSuccess : kIOReturnOffline;
 }
+
+const char *dpDmaHealthDetail() { return gDpBankDetail; }
 
 bool mapDpDma(unsigned slot, uint32_t bytes, void *&pixels)
 {

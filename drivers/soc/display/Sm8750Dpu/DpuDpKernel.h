@@ -5,6 +5,7 @@
 #include <IOKit/IOTypes.h>
 #include "DpuDpScanout.h"
 
+class IOService;
 class OSObject;
 
 namespace sm8750dpu {
@@ -21,12 +22,13 @@ struct Source {
   bool (*unconfigure)(void *);
 };
 
-bool startDpScanout();
+bool startDpScanout(IOService *service = nullptr);
 bool dpScanoutEnabled();
 void dpPanelReady();
 // True while the DP scanout routes that kPipes index (a staged or online lease).
 bool dpScanoutHoldsPipe(unsigned pipe);
 IOReturn dpDmaHealth(bool wait);
+const char *dpDmaHealthDetail();
 bool mapDpDma(unsigned slot, uint32_t bytes, void *&pixels);
 bool retireDpDma(bool fetchRetired);
 void cleanDpDma(const void *, size_t);

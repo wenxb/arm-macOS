@@ -474,26 +474,35 @@ Result Scanout::unwind(Result error)
 
 Result Scanout::connect(uint64_t generation, const Connection &c, const Backend &backend)
 {
+  phase = "busy";
   if (ownsLease()) return Result::busy;
+  phase = "gen";
   if (!generation || generation <= epoch) return Result::stale;
+  phase = "backend";
   if (!backend.valid()) return Result::backend;
   io = backend;
   Occupancy busy;
   Budget budget;
+  phase = "current0";
   if (!io.current(io.context, generation)) {
     io = {};
     return Result::stale;
   }
-  const Result observed = io.inspect(io.context, busy, budget) ? inspect(busy) : Result::backend;
+  phase = "inspect-io";
+  const bool ioInspected = io.inspect(io.context, busy, budget);
+  if (ioInspected) phase = "inspect-dpu";
+  const Result observed = ioInspected ? inspect(busy) : Result::backend;
   if (observed != Result::ok) {
     io = {};
     return observed;
   }
+  phase = "plan";
   const Result admit = plan(c, busy, budget, active);
   if (admit != Result::ok) {
     io = {};
     return admit;
   }
+  phase = "current1";
   if (!io.current(io.context, generation)) {
     io = {};
     return Result::stale;
@@ -501,20 +510,27 @@ Result Scanout::connect(uint64_t generation, const Connection &c, const Backend 
   epoch = generation;
   state = State::acquired;
   Frame first;
+  phase = "acquire";
   if (!io.acquire(io.context, epoch, active)) return unwind(current() ? Result::backend : Result::stale);
+  phase = "current2";
   if (!current()) return unwind(Result::stale);
+  phase = "prepare";
   const bool prepared = io.prepareFrame(io.context, epoch, 0, first);
   if (!current()) return unwind(Result::stale);
   if (!prepared || !validFrame(first, active)) return unwind(Result::backend);
 
   Occupancy verified = busy;
+  phase = "recheck";
   const Result rechecked = inspect(verified);
   if (rechecked != Result::ok) return unwind(rechecked);
   const auto &p = active.path;
   if ((verified.ctl & bit(p.ctl)) || (verified.intf & kDpInterfaces) ||
       ((verified.lm | verified.pp) & (3u << p.firstLm)) || (verified.merge & bit(p.merge)) ||
-      (verified.fetch & fetchMask(p)))
+      (verified.fetch & fetchMask(p))) {
+    phase = "recheck-busy";
     return unwind(Result::resources);
+  }
+  phase = "mux";
   const uint32_t mux = read(kIntfDp + kIntfMux);
   if (mux == UINT32_MAX) return unwind(Result::backend);
   if (!current()) return unwind(Result::stale);
@@ -522,20 +538,27 @@ Result Scanout::connect(uint64_t generation, const Connection &c, const Backend 
   muxFlags = mux & ~0xfu;
   state = State::staged;
   writeFailed = false;
+  phase = "save-mixers";
   saveMixers();
   if (writeFailed) return unwind(Result::backend);
   stage();
   stageFrame(0, first);
+  phase = "flush";
   if (!flush(true) || !current()) return unwind(current() ? Result::backend : Result::stale);
+  phase = "intf-en";
   write(kIntfDp + kIntfEn, 1);
   io.barrier(io.context);
   if (!current()) return unwind(Result::stale);
   if (writeFailed) return unwind(Result::backend);
   videoAttempted = true;
   uint32_t frame;
-  if (!io.sendVideo(io.context, epoch) || !latch(0, first, frame))
+  phase = "send-video";
+  const bool videoOk = io.sendVideo(io.context, epoch);
+  if (videoOk) phase = "latch";
+  if (!videoOk || !latch(0, first, frame))
     return unwind(current() ? Result::backend : Result::stale);
 
+  phase = "online";
   info = {epoch, c.sink, c.mode, sm8750dp::kFirstExternalTimingId, frame, 0};
   state = State::online;
   return Result::ok;

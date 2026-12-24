@@ -748,6 +748,20 @@ static void testPlan()
     const sm::BankRegs w = sm::wantRegs(p, found, 0x8c1000000ull);
     CHECK(w.ttbr0lo == 0xc1000000u && w.ttbr0hi == 0x00030008u && w.tcr == 0x00800020u && w.tcr2 == 0x00038005u && w.mair0 == 0x44);
     CHECK(w.sctlr == 0x61);   // 0xe0 without CFCFG, with M, CFRE, CFIE: sheng's 0x61
+    // SM8750 QSMMUv500 keeps TCR2[6:5] (0x60) RAO/WI: installed/live read back 0x00038065 while wantRegs is 0x00038005.
+    sm::BankRegs rao = w;
+    rao.tcr2 |= 0x60u;
+    CHECK(sm::bankOwned(p, found, rao, rao, 0x8c1000000ull));
+    CHECK(sm::bankOwned(p, found, w, w, 0x8c1000000ull));
+    sm::BankRegs drifted = rao;
+    drifted.tcr2 ^= 0x20u;
+    CHECK(!sm::bankOwned(p, found, rao, drifted, 0x8c1000000ull));
+    sm::BankRegs badSep = rao;
+    badSep.tcr2 &= ~(7u << 15);
+    CHECK(!sm::bankOwned(p, found, badSep, badSep, 0x8c1000000ull));
+    sm::BankRegs badPasize = rao;
+    badPasize.tcr2 = (badPasize.tcr2 & ~7u) | 1u;
+    CHECK(!sm::bankOwned(p, found, badPasize, badPasize, 0x8c1000000ull));
   }
   {   // translation on: only with the boot loader's tables verified
     SmmuModel smmu(0x1e5);

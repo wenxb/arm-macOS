@@ -103,6 +103,7 @@ class Scanout {
   sm8750dpd::Result disconnect(uint64_t generation);
   sm8750dpd::Head head();
   void revoke() { if (state == State::online) state = State::staged; }
+  const char *lastPhase() const { return phase; }
 
  private:
   enum class State : uint8_t { free, acquired, staged, online, retired, stopped, unbound };
@@ -111,6 +112,7 @@ class Scanout {
   bool writeFailed = false;
   uint64_t epoch = 0;
   uint32_t muxFlags = 0;
+  const char *phase = "idle";
   Backend io;
   Plan active;
   sm8750dpd::Head info;

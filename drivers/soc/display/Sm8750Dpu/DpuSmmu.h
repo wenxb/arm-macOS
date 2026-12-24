@@ -309,6 +309,22 @@ inline BankRegs wantRegs(const BankPlan &p, const BankRegs &found, uint64_t tabl
 }
 constexpr uint16_t installedAsid(uint32_t ttbr0hi) { return uint16_t(ttbr0hi >> 16); }
 
+// Verify a reprogrammed context bank still owns our table and architectural fields.
+// Hardware-fixed RAO/WI bits (such as SM8750 QSMMUv500 TCR2[6:5] = 0x60) are captured
+// in `installed` immediately after enableBank(); `live` must match `installed` verbatim
+// while architectural fields match wantRegs().
+inline bool bankOwned(const BankPlan &p, const BankRegs &found, const BankRegs &installed, const BankRegs &live, uint64_t tablePa)
+{
+  const BankRegs expected = wantRegs(p, found, tablePa);
+  constexpr uint32_t kTcr2S1ArchMask = 0x00038007u; // SEP[17:15] | PASize[2:0]
+  const uint32_t tcr2Mask = p.stage == Stage::s1 ? kTcr2S1ArchMask : 0u;
+  return (installed.tcr2 & tcr2Mask) == (expected.tcr2 & tcr2Mask) &&
+         live.ttbr0lo == expected.ttbr0lo && live.ttbr0hi == expected.ttbr0hi &&
+         live.sctlr == expected.sctlr && live.tcr == expected.tcr &&
+         live.tcr2 == installed.tcr2 && live.mair0 == expected.mair0 &&
+         live.mair1 == expected.mair1;
+}
+
 // ---------------------------------------------------------------------------------------------------- TLB and the bank
 // TLBIALL then TLBSYNC on the bank's page, TLBSTATUS.SACTIVE polled (bounded); written values are ignored by the SMMU and never 0
 // (the trap path). True when the sync completed.

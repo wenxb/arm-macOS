@@ -3,6 +3,7 @@
 // Kernel glue for Sm8750Dpu external DisplayPort INTF_0 scanout.
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOService.h>
 #include <IOKit/IOLocks.h>
 #include <libkern/c++/OSObject.h>
 #include <Sm8750Irq.h>
@@ -26,6 +27,7 @@ constexpr unsigned kFirstDpXin = 14;  // SM8750 VBIF XIN 14 = DMA4, XIN 15 = DMA
 IOLock *gLock;
 Scanout gScanout;
 OSObject *gOwner;
+IOService *gService;
 bool gPanelReady;
 Stream gStream;
 
@@ -145,6 +147,8 @@ struct Live {
   uint32_t stride = 0, width = 0, height = 0, haltMask = 0;
   bool querying = false, queryBusy = false;
   bool dmaPinned = false, streamAttempted = false, haltRequested = false, haltAcknowledged = false;
+  char failDetail[128] = "none";
+  uint32_t lastMdpHz = 0;
   Bandwidth bandwidth;
 
   uint32_t clocks(uint64_t reg) const
@@ -177,9 +181,21 @@ struct Live {
     if (!disp) disp = map(kDispCc, 0xd000);
     if (!mdp) mdp = map(kMdp, kMdpBytes);
     if (!vbif) vbif = map(kVbif, 4096);
-    if (!mdp || !vbif || !disp || !gcc || dpDmaHealth(true) != kIOReturnSuccess) return false;
-    const auto rate = clkread::capture(gate(), [this](uint64_t reg) { return clocks(reg); }).mdpHz;
-    if (!rate || rate > 575001000) return false;
+    if (!mdp || !vbif || !disp || !gcc) {
+      snprintf(failDetail, sizeof failDetail, "map(m=%d v=%d d=%d g=%d)", mdp != 0, vbif != 0, disp != 0, gcc != 0);
+      return false;
+    }
+    if (dpDmaHealth(true) != kIOReturnSuccess) {
+      snprintf(failDetail, sizeof failDetail, "dma(%s)", dpDmaHealthDetail());
+      return false;
+    }
+    const auto clk = clkread::capture(gate(), [this](uint64_t reg) { return clocks(reg); });
+    const auto rate = clk.mdpHz;
+    lastMdpHz = uint32_t(rate);
+    if (!rate || rate > 575001000) {
+      snprintf(failDetail, sizeof failDetail, "mdp(%s/%s rate=%llu)", clk.status, clk.pllStatus, (unsigned long long)rate);
+      return false;
+    }
     budget = {uint64_t(modes::scanoutAvgKBps(modes::panelMaxMode())) * 1000,
               uint64_t(modes::kSplashPeakKBps) * 1000,
               uint32_t(rate > 575000000 ? 575000000 : rate),
@@ -195,14 +211,31 @@ struct Live {
     haltMask = 0;
     for (unsigned i = 0; i < plan.path.count; ++i)
       haltMask |= 1u << (kFirstDpXin + kPipes[plan.path.pipe[i]].id - 4);
-    if (!vbifReady()) return false;
+    if (!vbifReady()) {
+      snprintf(failDetail, sizeof failDetail, "vbif-not-ready");
+      return false;
+    }
     const auto halt = rd32(vbif + kVbifHaltRequest), status = rd32(vbif + kVbifHaltStatus);
-    if ((halt | status) & haltMask || !bandwidth.raise(plan.vote)) return false;
+    if ((halt | status) & haltMask) {
+      snprintf(failDetail, sizeof failDetail, "vbif-halt(%#x/%#x m=%#x)", halt, status, haltMask);
+      return false;
+    }
+    if (!bandwidth.raise(plan.vote)) {
+      snprintf(failDetail, sizeof failDetail, "mm0-raise(saved=%#x tgt=%#x tf=%u)", bandwidth.saved, bandwidth.target,
+               bandwidth.transportFailed ? 1u : 0u);
+      return false;
+    }
     streamAttempted = true;
-    if (!source.configure(source.context, plan.vote.dpPixelHz, plan.stream)) return false;
+    if (!source.configure(source.context, plan.vote.dpPixelHz, plan.stream)) {
+      snprintf(failDetail, sizeof failDetail, "dp-configure(pclk=%u)", plan.vote.dpPixelHz);
+      return false;
+    }
     dmaPinned = true;
     for (unsigned i = 0; i < kSlotCount; ++i)
-      if (!mapDpDma(i, stride * height, frames[i])) return false;
+      if (!mapDpDma(i, stride * height, frames[i])) {
+        snprintf(failDetail, sizeof failDetail, "map-dma(slot=%u bytes=%u %s)", i, stride * height, dpDmaHealthDetail());
+        return false;
+      }
     if (gStream == Stream::pattern) {
       constexpr uint32_t bars[] = {0xffffff, 0xffff00, 0x00ffff, 0x00ff00, 0xff00ff, 0xff0000, 0x0000ff, 0};
       auto *pixels = static_cast<uint32_t *>(frames[0]);
@@ -294,9 +327,14 @@ const Backend kBackend{
   &gLive,
   [](void *p, uint64_t gen) {
     auto &s = *static_cast<Live *>(p);
-    if (!s.source.current(s.source.context, gen)) return false;
+    if (!s.source.current(s.source.context, gen)) {
+      snprintf(s.failDetail, sizeof s.failDetail, "ticket-lost");
+      return false;
+    }
     const auto health = dpDmaHealth(!s.querying);
     s.queryBusy = health == kIOReturnBusy;
+    if (health != kIOReturnSuccess)
+      snprintf(s.failDetail, sizeof s.failDetail, "dma-health(%#x %s)", unsigned(health), dpDmaHealthDetail());
     return health == kIOReturnSuccess;
   },
   [](void *p, Occupancy &, Budget &budget) { return static_cast<Live *>(p)->inspect(budget); },
@@ -324,9 +362,10 @@ const Backend kBackend{
 
 }  // namespace
 
-bool startDpScanout()
+bool startDpScanout(IOService *service)
 {
   gStream = streamProfile(sm8750irq::bootArg);
+  if (service) gService = service;
   if (gStream != Stream::off && !gLock) gLock = IOLockAlloc();
   return gLock != nullptr;
 }
@@ -349,6 +388,7 @@ IOReturn dpScanoutRequest(void *request, const void *connection, const void *sou
   if (!IOLockTryLock(gLock)) return kIOReturnBusy;
   OSObject *release = nullptr;
   IOReturn status = kIOReturnSuccess;
+  char publishStatus[224] = "";
   r->head = {};
   r->result = Result::offline;
   switch (r->action) {
@@ -375,7 +415,13 @@ IOReturn dpScanoutRequest(void *request, const void *connection, const void *sou
     owner->retain();
     gOwner = owner;
     gLive.source = *source;
-    r->result = gScanout.connect(r->generation, *static_cast<const Connection *>(connection), kBackend);
+    snprintf(gLive.failDetail, sizeof gLive.failDetail, "none");
+    const auto &conn = *static_cast<const Connection *>(connection);
+    r->result = gScanout.connect(r->generation, conn, kBackend);
+    snprintf(publishStatus, sizeof publishStatus, "%s gen=%llu %ux%u@%ukHz phase=%s mdp=%uMHz detail=%s",
+             r->result == Result::ok ? "online" : "refused", (unsigned long long)r->generation,
+             conn.mode.horizontal.active, conn.mode.vertical.active, conn.mode.pixelHz / 1000,
+             gScanout.lastPhase(), gLive.lastMdpHz / 1000000, gLive.failDetail);
     break;
   }
   case Action::present: {
@@ -412,6 +458,7 @@ IOReturn dpScanoutRequest(void *request, const void *connection, const void *sou
   }
   __atomic_store_n(&gHeldPipes, gScanout.heldPipes(), __ATOMIC_RELEASE);
   IOLockUnlock(gLock);
+  if (gService && publishStatus[0]) gService->setProperty("sm8750-dpu-dp-status", publishStatus);
   OSSafeReleaseNULL(release);
   return status;
 }

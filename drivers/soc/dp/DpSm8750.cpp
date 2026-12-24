@@ -312,27 +312,28 @@ bool DpSm8750::startStream(DpLink link, uint32_t pixelHz, const DpMsaTu &msa)
   const auto clock = pixelClock(link, pixelHz);
   const auto tu = tuWords(msa, link, pixelHz * 2);
   const uint64_t rcg = kDisp + kCcDpPixel0Rcg, branch = kDisp + kCcDpPixel0;
-  if (!clock.cfg || !tu.size || pixelUpdate_ || !ready(DpResource::LinkClocks) ||
-      !clockOff(read(branch)) || !wait(rcg, 1, 0))
-    return false;
+  if (!clock.cfg || !tu.size) return fail("startStream:clock-tu");
+  if (pixelUpdate_ || !ready(DpResource::LinkClocks) || !clockOff(read(branch)) || !wait(rcg, 1, 0))
+    return fail("startStream:pixel-gate");
   pixelUpdate_ = true;
   if (!set(pixel_, rcg + kRcgM, 0xffff, clock.m) || !set(pixel_, rcg + kRcgN, 0xffff, clock.n) ||
       !set(pixel_, rcg + kRcgD, 0xffff, clock.d) || !set(pixel_, rcg + kRcgCfg, kRcgMask, clock.cfg) ||
       !updateRcg(rcg) || !set(pixel_, branch, 1, 1) || !wait(branch, kCbcrClkOff, 0))
-    return false;
+    return fail("startStream:pixel-rcg");
 
   // INTF_0 supplies timing. P0 is in wide bus with its own TPG and
   // standalone timing engine idle. MSA still describes the full raster.
   if (!matches(read(kDpP0 + kP0BistEnable), 1, 0) ||
       !matches(read(kDpP0 + kP0TimingEngineEn), 1, 0) ||
       !set(stream_, kDpP0 + kP0IntfConfig, 1u << 4, 1u << 4))
-    return false;
+    return fail("startStream:p0");
   const uint32_t version = read(kDpAhb + kAhbHwVersion);
-  if (!version || version == UINT32_MAX) return false;
+  if (!version || version == UINT32_MAX) return fail("startStream:ver");
   const auto pair = [](uint32_t h, uint32_t v) { return v << 16 | h; };
   const uint32_t sync = pair(msa.hSyncWidth | (uint32_t(!msa.hSyncPositive) << 15),
                              msa.vSyncWidth | (uint32_t(!msa.vSyncPositive) << 15));
-  return set(stream_, kDpLink + kLinkMainlinkCtrl, 3u << 23, (version >= 0x10020000 ? 3u : 1u) << 23) &&
+  const bool ok =
+         set(stream_, kDpLink + kLinkMainlinkCtrl, 3u << 23, (version >= 0x10020000 ? 3u : 1u) << 23) &&
          set(stream_, kDpLink + kLinkConfigCtrl, 1, 0) && // asynchronous, software MVID
          set(stream_, kDpLink + 0x10, UINT32_MAX, msa.mvid) &&
          set(stream_, kDpLink + 0x18, UINT32_MAX, msa.nvid) &&
@@ -344,6 +345,7 @@ bool DpSm8750::startStream(DpLink link, uint32_t pixelHz, const DpMsaTu &msa)
          set(stream_, kDpLink + 0x30, UINT32_MAX, tu.boundary) &&
          set(stream_, kDpLink + 0x34, UINT32_MAX, tu.moderation) &&
          set(stream_, kDpLink + kLinkTu, UINT32_MAX, tu.size);
+  return ok ? true : fail("startStream:msa");
 }
 
 bool DpSm8750::stopStream()

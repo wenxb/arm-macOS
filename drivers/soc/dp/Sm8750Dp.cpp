@@ -526,9 +526,9 @@ void Sm8750Dp::connectStream()
     --fConnectRetries;
     fNextConnect = nowMs() + 100;
   } else {
-    char st[160];
-    snprintf(st, sizeof st, "refused: %s (%u modes, %u tries)", scanoutResultName(reason),
-             unsigned(fModes.count), fConnectTries);
+    char st[200];
+    snprintf(st, sizeof st, "refused: %s (%u modes, %u tries, board=%s)", scanoutResultName(reason),
+             unsigned(fModes.count), fConnectTries, dpBoard().lastFailure());
     setProperty("sm8750-dp-stream-status", st);
     note("DP stream refused: %s (%u mode(s) admitted, %u connect attempt(s))", scanoutResultName(reason),
          unsigned(fModes.count), fConnectTries);
