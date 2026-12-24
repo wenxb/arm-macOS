@@ -31,6 +31,10 @@ discover_peer() {
 
 if [[ -z "$HOST" ]]; then
     if ip link show "$USB_IFACE" >/dev/null 2>&1; then
+        if ! ip -6 addr show dev "$USB_IFACE" scope link 2>/dev/null | grep -q 'inet6 fe80::'; then
+            printf '%s\n' "$PASS" | sudo -S ip link set "$USB_IFACE" up >/dev/null 2>&1 || true
+            printf '%s\n' "$PASS" | sudo -S ip -6 addr replace fe80::1/64 dev "$USB_IFACE" nodad >/dev/null 2>&1 || true
+        fi
         peer="$(discover_peer "$USB_IFACE" || true)"
         [[ -n "$peer" ]] && HOST="${peer}%${USB_IFACE}"
     elif ip link show "$WIFI_IFACE" >/dev/null 2>&1; then

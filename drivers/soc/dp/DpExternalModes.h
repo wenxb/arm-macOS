@@ -2,27 +2,18 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // D6 timings for a future IOAV/WindowServer publisher. No allocation or I/O.
 #pragma once
+#include <Sm8750DpTiming.h>
 #include "DpLinkTrain.h"
 
 namespace sm8750dp {
 
 enum class DpPixelFormat : uint8_t { Rgb8, Rgb10, Ycbcr420 };
 
-struct DpExternalAxis {
-  uint16_t total, active, syncWidth, backPorch, frontPorch;
-  bool positiveSync;
-  constexpr bool operator==(const DpExternalAxis &) const = default;
-};
-
-struct DpExternalTiming {
-  DpExternalAxis horizontal, vertical;
-  uint32_t pixelHz, refresh16_16;
-  constexpr bool operator==(const DpExternalTiming &) const = default;
-};
+constexpr uint32_t kDpExternalMaxPixelKhz = 675000;
 
 struct DpExternalModes {
   static constexpr size_t kMaxModes = 16;
-  static constexpr uint32_t kFirstTimingId = 1000;
+  static constexpr uint32_t kFirstTimingId = kFirstExternalTimingId;
   size_t count = 0;
   DpExternalTiming modes[kMaxModes]{};
 
@@ -41,11 +32,12 @@ inline DpExternalModes buildDpExternalModes(const EdidInfo &edid, DpLink link, D
   if (format != DpPixelFormat::Rgb8 || !validDpLink(link) || link.rateKhz > kSm8750DpMaxRateKhz ||
       edid.modeCount > EdidInfo::kMaxModes || edid.tile.multiTile()) return table;
 
-  for (unsigned source = 0; source < 2; ++source) {
+  for (unsigned source = 0; source < 3; ++source) {
     for (size_t i = 0; i < edid.modeCount; ++i) {
       const EdidMode &mode = edid.modes[i];
       const DpTiming &t = mode.timing;
-      if (unsigned(mode.vic != 0) != source || !mode.rgb) continue;
+      const unsigned tier = !mode.vic ? 0u : (mode.vic == 255 ? 2u : 1u);
+      if (tier != source || !mode.rgb) continue;
       DpMsaTu stream;
       if (!computeDpMsaTu(t, link, stream)) continue;
 

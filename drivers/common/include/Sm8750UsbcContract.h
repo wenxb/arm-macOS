@@ -38,7 +38,25 @@ static inline int sm8750_usbc_observation_fresh(const Sm8750UsbcObservation *s, 
 }
 void sm8750_usbc_observation(Sm8750UsbcObservation *out);
 
+/* DP's read-only view. The epoch survives coalesced detach/re-attach and changes
+ * immediately on transport loss. A PAN belongs to the epoch seen during its delivery
+ * and needs a committed connector sample in that epoch. */
+typedef struct {
+    Sm8750UsbcObservation ucsi;
+    uint64_t epoch, pending_epoch;
+    uint64_t status_request, committed_status_request;
+} Sm8750UsbcDpObservation;
+void sm8750_usbc_dp_observation(Sm8750UsbcDpObservation *out);
+
+
 #ifdef __cplusplus
+}
+
+namespace sm8750dp {
+constexpr bool dpLiveProfile(unsigned level, unsigned train, unsigned live, bool fake)
+{
+    return level > 1 && train == 1 && live == 1 && !fake;
+}
 }
 #endif
 #endif

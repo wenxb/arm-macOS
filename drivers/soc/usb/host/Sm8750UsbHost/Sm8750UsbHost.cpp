@@ -78,6 +78,8 @@
 #include "UsbHandoff.h"       // Sm8750Dwc3's side of the hand-off (package/Sm8750Dwc3)
 #include <Sm8750UsbcContract.h>   // Sm8750Power's USB-C relay (UCSI)
 #include <Sm8750AdspContract.h>   // Sm8750Power's USB-C port events (the port notifications, read only)
+#include <Sm8750UsbComboLease.h>
+#include <Sm8750UsbcArbiter.h>
 
 SYSCTL_DECL(_kern);
 
@@ -1689,6 +1691,7 @@ void loanFailure(const char *step)
 // ---- the live host session (the switch's "host")
 struct LiveHost {
   bool active = false;
+  bool usb2Lease = false;
   SwitchResult sw;
   Probe pr;
   Xhci x;
@@ -1709,7 +1712,25 @@ bool liveUp(LiveHost &h)
     if (!sharedDomain(false)) { loanFailure("shared-domain"); return false; }
     if (!controllerClassPresent()) { loanFailure("apple-class"); return false; }
   }
-  note("hand-off: host session %u: %s", h.sessions, gArgs.handoff == 6 ? "the switch, then Apple's xHCI on the nub" : "the switch, then our xHCI probe");
+  if (!h.usb2Lease && !(h.usb2Lease = sm8750_usbc_combo_lease.claimUsb2Host())) {
+    note("hand-off: combo lease refused USB2HOST (word %#x)", sm8750_usbc_combo_lease.word());
+    loanFailure("combo-lease");
+    return false;
+  }
+  struct LeaseGuard {
+    LiveHost &h;
+    bool commit = false;
+    ~LeaseGuard()
+    {
+      if (!commit && h.usb2Lease && gReturnSafe) {
+        sm8750_usbc_combo_lease.releaseUsb2Host();
+        h.usb2Lease = false;
+      }
+    }
+  } leaseGuard{h};
+  note("hand-off: host session %u: %s (combo lease %#x)", h.sessions,
+       gArgs.handoff == 6 ? "the switch, then Apple's xHCI on the nub" : "the switch, then our xHCI probe",
+       sm8750_usbc_combo_lease.word());
   // Bound setup only; a normal connected session has no expiry.
   gHostDeadline = gLoan.deadline ? gLoan.deadline : nowMs() + 25000;
   traceStep(trace::kSwitch);
@@ -1796,6 +1817,7 @@ bool liveUp(LiveHost &h)
     const unsigned count = h.x.maxPorts < 16 ? h.x.maxPorts : 16;
     for (unsigned i = 1; i <= count; ++i) h.last[i - 1] = gHal.rd(portscAt(h.x, i)) & ~kPortChangeBits;
   }
+  leaseGuard.commit = true;
   h.active = true;
   gLoan.started();
   note("usb-a2b loan HOST deadline-ms %llu root-port-up", (unsigned long long)gLoan.deadline);
@@ -1852,6 +1874,10 @@ bool liveDown(LiveHost &h)
     gReturnSafe = appleDown(h.x) && hostEnd(nullptr, h.sw, true);
   } else {
     gReturnSafe = hostEnd(&h.pr, h.sw, true);
+  }
+  if (gReturnSafe && h.usb2Lease) {
+    sm8750_usbc_combo_lease.releaseUsb2Host();
+    h.usb2Lease = false;
   }
   return gReturnSafe;
 }
@@ -2036,6 +2062,12 @@ void portManager(IOService *self)
       note("USB-C detach %u (UCSI)%s", session.detaches, gLive.active ? ": the host session ends" : "");
     }
     const bool connected = session.connected && !detached;
+    Sm8750UsbcPlan plan = {};
+    Sm8750UsbcPolicy pol = {};
+    sm8750_usbc_plan(&plan);
+    sm8750_usbc_policy(&pol);
+    const int32_t hostSwitch = sm8750usbc::policyGet(pol, SM8750_USBC_SW_HOST, gArgs.handoff ? 2 : 0);
+    rs.enabled = gArgs.handoff != 0 && hostSwitch != 0;
     // A diagnostic request is allowed once only after CDC + ssh baseline;
     // it does not claim to have negotiated VBUS or a Type-C host partner.
     bool diagnostic = __atomic_load_n(&gLoanRequest, __ATOMIC_ACQUIRE) == 1;
@@ -2046,7 +2078,7 @@ void portManager(IOService *self)
     LoanEnd ended = LoanEnd::none;
     if (gLive.active) {
       for (unsigned i = 1; i <= gLive.x.maxPorts; ++i) present |= (gHal.rd(portscAt(gLive.x, i)) & kPortCcs) != 0;
-      ended = gLoan.end(nowMs(), connected, session.host, present);
+      ended = gLoan.end(nowMs(), connected, session.host && hostSwitch != 0, present);
       if (ended != LoanEnd::none) {
         gLoanEndReason = loanEndName(ended);
         note("usb-a2b loan END reason %s present %u", gLoanEndReason, present);
@@ -2096,6 +2128,14 @@ void portManager(IOService *self)
       publishLoan(self, reclaimed ? "device" : "held for the boot guard");
     }
     if (!connected && !diagnostic) gLoan.disconnected();   // after a return: a detach's own pass frees the next connection
+    {
+      const uint32_t hState = !gArgs.handoff ? SM8750_USBC_HOLDER_STRUCTURAL
+                            : hostSwitch == 0 ? SM8750_USBC_HOLDER_OFF
+                            : gLive.active ? SM8750_USBC_HOLDER_RUNNING
+                            : gLoan.phase == LoanPhase::held ? SM8750_USBC_HOLDER_HELD
+                            : SM8750_USBC_HOLDER_WAITING;
+      sm8750_usbc_plan_report(SM8750_USBC_FN_USB2HOST, plan.epoch, hState, uint32_t(hostSwitch > 0 ? hostSwitch : 0));
+    }
     if (gLive.active && nowMs() >= gLive.nextPoll) {
       livePoll(gLive);
       gLive.nextPoll = nowMs() + gArgs.period;

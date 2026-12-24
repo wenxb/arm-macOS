@@ -6,7 +6,7 @@
 
 namespace sm8750dp {
 
-enum class DpAuxStatus : uint8_t { Ack, Nack, Timeout, Defer, ShortTransfer, IoError };
+enum class DpAuxStatus : uint8_t { Ack, Nack, Timeout, Defer, ShortTransfer, IoError, HpdLost };
 enum class DpTrainingPattern : uint8_t { Disabled, Tps1, Tps2, Tps3, Tps4 };
 enum class DpDownstreamPort : uint8_t { None, DisplayPort, Analog, Tmds, Other };
 

@@ -14,6 +14,7 @@
 #include "PumpLink.h"
 #include "PenLink.h"
 #include "UsbcWake.h"
+#include "ErhaiUsbcArbiter.h"
 #include "WirelessHw.h"
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSNumber.h>
@@ -288,6 +289,7 @@ static void reset(uint32_t epoch, uint32_t pd, bool ready) {
     flag("FirstQueryQueued", false); flag("FirstScalarReply", false);
     runtime.service->removeProperty("LastValidSampleUptimeMS");
     invalidate();
+    erhai_usbc_arbiter_revoke();
     IOLockLock(runtime.lock);
     const bool penChanged = penLink.bridge.onReset(pd, ready);
     IOLockUnlock(runtime.lock);
@@ -444,6 +446,7 @@ static void dispatch(const Frame &f, uint64_t now) {
     Sm8750ChargeContract &c = session.contract;
     if (pbat_le32(f.bytes) == USBC_PAN_OWNER) {
         if (usbc_pan_receive(&session.port, f.bytes, f.size) == UsbcPanNotified) {
+            erhai_usbc_arbiter_pan(f.bytes, f.size);
             sm8750_contract_refresh(&c);
             sm8750_port_publish(f.bytes, f.size);
         }
@@ -852,12 +855,24 @@ static void worker(void *, wait_result_t) {
         pumpPen(ready, now);
         feedPump(now);
         publishPresence();
+        Sm8750UsbcObservation obsCopy = {};
+        bool haveObs = false;
+        uint64_t obsCommitted = 0, obsRequest = 0;
         IOLockLock(runtime.lock);
         bool notifyUsbc = false;
         if (portEvents && runtime.epoch == session.epoch) {
             observation = sm8750_usbc_observe(&session.contract, true, ready, now);
             observation.generation = observationGeneration;
             observationPD = session.pd;
+            obsCopy = observation;
+            haveObs = true;
+            obsCommitted = session.contract.seq;
+            const bool inFlight = session.contract.stage == Sm8750ContractStatus ||
+                                  session.contract.stage == Sm8750ContractVerify ||
+                                  session.contract.stage == Sm8750ContractNotifyRead ||
+                                  session.contract.wanted || session.contract.notify_pending ||
+                                  session.contract.connector_event;
+            obsRequest = inFlight ? obsCommitted + 1 : obsCommitted;
             erhaipower::UsbcWakeKey key = {
                 observation.ready != 0,
                 observation.valid != 0,
@@ -871,9 +886,10 @@ static void worker(void *, wait_result_t) {
             for (unsigned i = 0; i < 16; ++i) key.status[i] = observation.status[i];
             notifyUsbc = usbcWakeTracker.observe(key);
         }
-        if (notifyUsbc) {
+        if (haveObs || notifyUsbc) {
             IOLockUnlock(runtime.lock);
-            usbcWake.notify();
+            if (haveObs) erhai_usbc_arbiter_observe(&obsCopy, obsRequest, obsCommitted);
+            if (notifyUsbc) usbcWake.notify();
             IOLockLock(runtime.lock);
         }
         if (!runtime.count && !runtime.wake) {
@@ -963,6 +979,7 @@ static bool start(IOService *service) {
     wakePump();   // a pump that attached before this start hands its report over now
     wakePen();    // a pen charger that attached before this start reads readiness now
     usbcWake.notify();
+    erhai_usbc_arbiter_start();
     service->registerService();
     if (!erhai_smc_start(service))
         IOLog("ErhaiPower: AppleSMC endpoint not published; the Settings charge limit stays inactive\n");

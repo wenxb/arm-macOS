@@ -1225,7 +1225,7 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         # (read-only in Sm8750Gpu, which starts after ADSP auth_and_reset where writing LLCC_TRP_ATTR0 raises an SError) with
         # sm8750-llcc-island-live=1 re-reading SCID 12 at suspend entry; the kernel reserves it before ADSP starts
         # (sm8750-llcc-early=0 skips that).
-        args += (f' sm8750-policy=2 sm8750-sleep=1 sm8750-sleep-state={int(sleep_cfg.get("state", 3))} sm8750-sleep-poll=250'
+        args += (f' sm8750-policy=2 sm8750-sleep=1 sm8750-sleep-cancel=1 sm8750-sleep-state={int(sleep_cfg.get("state", 3))} sm8750-sleep-poll=250'
                  f' sm8750-llcc-island=0 sm8750-llcc-island-live=1 sm8750-sleep-wake=0x3'
                  f' sm8750-policy-lid={int(sleep_cfg["lid_enabled"])} sm8750-policy-lid-sleep-ac={int(sleep_cfg["lid_enabled"])}'
                  f' sm8750-sleep-hall-gpio={sleep_cfg["hall_gpio"]} sm8750-sleep-kbd-gpio={sleep_cfg["kbd_gpio"]}'
@@ -1236,7 +1236,7 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         # tables and registers kern.sm8750_video_vt at stage 2; per-session DMA arenas are allocated
         # dynamically and freed on clean close). Set sm8750-video-vt=0 to stay on software decode.
         args += ' sm8750-video=6 sm8750-video-vt=1 sm8750-sensors=4'
-        args += ' sm8750-usb-handoff=1 sm8750-usb-smmu=2 sm8750-usbhost=4 sm8750-usbhost-handoff=6 sm8750-usbhost-a2=1'
+        args += ' sm8750-usb-handoff=1 sm8750-usb-smmu=2 sm8750-usbhost=4 sm8750-usbhost-handoff=6 sm8750-usbhost-a2=1 sm8750-dpu-dp=1 sm8750-dp=2 sm8750-dp-train=1 sm8750-dp-live=1 sm8750-dp-stream=2 sm8750-dp-display=1'
     else:
         config = firmware_lock['erhai']
         console = config['ramoops_base'] + config['console_offset']

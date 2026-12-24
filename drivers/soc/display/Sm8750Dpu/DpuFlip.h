@@ -234,6 +234,8 @@ struct Config {
   uint32_t summaryS = 60;     // the rate-limited summary line
   uint32_t detailFlips = 8;   // flips logged one by one
   uint32_t cadenceS = 0;      // sm8750-dpu-cadence=S (default 0 off): a "cadence N:" line every S s of flips (DpuCadence.h)
+  bool (*reserveDp)(const smmu::Tables &) = nullptr;
+  bool (*dpHoldsPipe)(unsigned) = nullptr;
 };
 
 enum class State : uint8_t { off, ready, failed };
@@ -356,6 +358,7 @@ class Flipper {
   FlipPath path;
   State state = State::off;
   bool smmuOn = false;
+  bool sharedContext = false;
   smmu::BankPlan plan;
   smmu::BankRegs found;
   smmu::Tables tables;
@@ -733,6 +736,7 @@ class Flipper {
       return false;
     }
     smmu::buildTables(tables, [&](const void *p, size_t n) { hw.clean(p, n); });
+    sharedContext = cfg.reserveDp && cfg.reserveDp(tables);
     const Walk splash = smmu::lookup(tables, uint32_t(kSplash)), end = smmu::lookup(tables, uint32_t(kSplash + kSplashBytes - 4));
     const Walk window = smmu::lookup(tables, smmu::kWindowBase), low = smmu::lookup(tables, 0x1000);
     if (!splash.ok || splash.pa != kSplash || !end.ok || end.pa != kSplash + kSplashBytes - 4 || window.ok || low.ok) {
@@ -968,6 +972,8 @@ class Flipper {
     }
     if (c.op != kSm8750DpuCursorShow) return kSm8750DpuFlipFormat;
     if (!cursorReady) return kSm8750DpuFlipOff;
+    if (cfg.dpHoldsPipe && (cfg.dpHoldsPipe(cursor::kPipeIndex[0]) || cfg.dpHoldsPipe(cursor::kPipeIndex[1])))
+      return kSm8750DpuFlipOff;
     const Need need = checkCursor(c);
     if (need.result != kSm8750DpuFlipShown) return need.result;
     if (!c.glyphW || !c.glyphH) {

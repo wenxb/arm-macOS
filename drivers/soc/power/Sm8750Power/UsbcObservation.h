@@ -23,3 +23,76 @@ static inline Sm8750UsbcObservation sm8750_usbc_observe(const Sm8750ChargeContra
     }
     return s;
 }
+
+#ifdef __cplusplus
+// Serialized by the arbiter lock. Keeps connector identity through temporary invalid
+// samples so a committed detach or partner change can never resurrect a stale PAN.
+class UsbcDpObservation {
+ public:
+    const Sm8750UsbcDpObservation &get() const { return sample_; }
+
+    void revoke()
+    {
+        ++sample_.epoch;
+        ++sample_.pending_epoch;
+        sample_.ucsi.ready = sample_.ucsi.valid = 0;
+        identity_ = 0;
+    }
+
+    void publish(Sm8750UsbcObservation s, uint64_t request, uint64_t committed)
+    {
+        const uint32_t identity = s.valid && s.status_bytes >= 9
+            ? ((uint32_t(s.status[3]) << 8 | s.status[2]) & 0xe018u) : 0;
+        const bool changed = identity_ && s.valid && identity != identity_;
+        if (changed) ++sample_.pending_epoch;
+        if (s.generation != sample_.ucsi.generation || (sample_.ucsi.ready && !s.ready) || changed)
+            ++sample_.epoch;
+        if (s.valid) identity_ = (identity & 8u) ? identity : 0;
+        sample_.ucsi = s;
+        sample_.status_request = request;
+        sample_.committed_status_request = committed;
+    }
+
+ private:
+    Sm8750UsbcDpObservation sample_{};
+    uint32_t identity_ = 0;
+};
+
+// Route edge detector for PMIC GLINK USBC_PAN notifications (owner 0x800c, op 0x16).
+// Accepts both PMIC GLINK msg_type 1 and 2 (OPLUS/OnePlus notification framing).
+class UsbcDpPanGate {
+ public:
+    uint64_t receive(const uint8_t *data, uint32_t size, bool &changed)
+    {
+        changed = false;
+        if (!data || size < 13 || sm8750_contract_u32(data) != 0x800cu || data[8] != 0x16u || data[12] != 0)
+            return 0;
+        uint32_t route = 0;
+        const uint32_t msgType = sm8750_contract_u32(data + 4);
+        if (size == 32 && (msgType == 1u || msgType == 2u) &&
+            sm8750_contract_u32(data + 8) == 0xff010016u && (data[20] & 0x40u))
+            route = uint32_t(data[13]) << 16 | uint32_t(data[14]) << 8 | (data[20] & 0x7fu);
+        if (route != route_) {
+            route_ = route;
+            ++sequence_;
+            changed = pending_ = true;
+        }
+        return sequence_;
+    }
+
+    void delivered(uint64_t sequence) { if (sequence && sequence == sequence_) pending_ = false; }
+    bool pending() const { return pending_; }
+
+    void reset()
+    {
+        ++sequence_;
+        route_ = 0;
+        pending_ = false;
+    }
+
+ private:
+    uint64_t sequence_ = 0;
+    uint32_t route_ = 0;
+    bool pending_ = false;
+};
+#endif

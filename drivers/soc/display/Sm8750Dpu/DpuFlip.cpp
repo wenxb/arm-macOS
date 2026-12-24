@@ -31,6 +31,7 @@
 #include <vm/memory_types.h>
 #include "DpuFlip.h"
 #include "DpuFlipKernel.h"
+#include "DpuDpKernel.h"
 #include "Sm8750Irq.h"
 #include <Sm8750SmmuLock.h>
 
@@ -206,7 +207,7 @@ class KernelHw {
   uint32_t smmuRd(uint32_t off)
   {
     if (off & 3u) return 0xffffffffu;
-    if (smmu0 && off < 0x1000) return rd32(smmu0 + off);
+    if (smmu0 && off < 0x2000) return rd32(smmu0 + off);
     if (bank && off >= bankOff && off - bankOff < 0x1000) return rd32(bank + (off - bankOff));
     return 0xffffffffu;
   }
@@ -219,6 +220,18 @@ class KernelHw {
     Sm8750AppsSmmuGuard guard(0x44505531u);
     if (!guard.held) { ++refusedStores; return; }
     wr32(bank + (off - bankOff), v);
+    dsb();
+    ++smmuStores;
+  }
+  void smmuWr64(uint32_t off, uint64_t v)
+  {
+    if (!bank || (off & 7u) || off < bankOff || off - bankOff > 0x1000 - 8) {
+      ++refusedStores;
+      return;
+    }
+    Sm8750AppsSmmuGuard guard(0x44505531u);
+    if (!guard.held) { ++refusedStores; return; }
+    __asm__ volatile("str %x0, [%1]" : : "r"(v), "r"(bank + (off - bankOff)) : "memory");
     dsb();
     ++smmuStores;
   }
@@ -467,6 +480,89 @@ volatile bool gServing;            // step 4 ready: requests go to the engine (e
 volatile bool gPanelPaused;        // under gLock: no flips or watch while timing is stopped
 sm8750irq::Waiter gWatch;           // the watch thread's wake-up: a surface came on the panel
 IOService *gOwner;
+constinit dp::DmaArena gDpArena;
+IOBufferMemoryDescriptor *gDpTables;
+IOBufferMemoryDescriptor *gDpFrames[dp::kSlotCount];
+struct DpRoute {
+  unsigned group;
+  uint32_t smr, s2cr;
+};
+DpRoute gDpRoutes[2];
+
+struct DpSmmuIo {
+  uint32_t rd(uint32_t off) { return gHw.smmuRd(off); }
+  void wr(uint32_t off, uint32_t v) { gHw.smmuWr(off, v); }
+  void wr64(uint32_t off, uint64_t v) { gHw.smmuWr64(off, v); }
+  void delayUs(unsigned us) { gHw.delayUs(us); }
+  void barrier() { gHw.barrier(); }
+  void clean(const void *p, size_t n) { gHw.clean(p, n); }
+};
+
+bool dpBankFormatMatches(const smmu::BankPlan &plan, DpSmmuIo &io)
+{
+  return io.rd(smmu::cbarOffset(plan.bank)) == plan.cbar && io.rd(smmu::cba2rOffset(plan.bank)) == plan.cba2r;
+}
+
+bool reserveDpDma(const smmu::Tables &primary)
+{
+  DpSmmuIo io;
+  uint64_t pa = 0;
+  if (!dpBankFormatMatches(gFlipper.plan, io) || !gHw.contiguous(gDpTables, dp::kDmaTableBytes, &pa)) return false;
+  return gDpArena.reserve(primary, static_cast<uint64_t *>(gDpTables->getBytesNoCopy()), pa, cleanRange);
+}
+
+bool sharedMdssRoute(const SmmuSurvey &survey)
+{
+  if (survey.error || survey.more) return false;
+  int bank = -1;
+  const uint16_t streams[] = {kStreamDpu, uint16_t(kStreamDpu | 2u)};
+  for (unsigned i = 0; i < 2; ++i) {
+    const SmmuEntry *entry = nullptr;
+    for (unsigned j = 0; j < survey.count; ++j) {
+      const auto &candidate = survey.found[j];
+      if (!smrCovers(candidate.smr, streams[i])) continue;
+      if (entry) return false;
+      entry = &candidate;
+    }
+    if (!entry || !entry->bank.read || ((entry->s2cr >> 16) & 3u)) return false;
+    const int index = entry->s2cr & 0xffu;
+    if (bank >= 0 && bank != index) return false;
+    bank = index;
+    gDpRoutes[i] = {entry->group, entry->smr, entry->s2cr};
+  }
+  return true;
+}
+
+bool dpBankOwned(DpSmmuIo &io)
+{
+  if (!gFlipper.sharedContext || !gFlipper.smmuOn) return false;
+  for (const auto &route : gDpRoutes)
+    if (io.rd(smmu::smrOffset(route.group)) != route.smr || io.rd(smmu::s2crOffset(route.group)) != route.s2cr)
+      return false;
+  const auto &plan = gFlipper.plan;
+  if (!dpBankFormatMatches(plan, io)) return false;
+  const auto expected = smmu::wantRegs(plan, gFlipper.found, gFlipper.tables.pa);
+  const auto live = smmu::readBank(io, plan.cb);
+  return live.ttbr0lo == expected.ttbr0lo && live.ttbr0hi == expected.ttbr0hi && live.sctlr == expected.sctlr &&
+         live.tcr == expected.tcr && live.tcr2 == expected.tcr2 && live.mair0 == expected.mair0 &&
+         live.mair1 == expected.mair1;
+}
+
+bool dpBankHealthy(DpSmmuIo &io)
+{
+  return gFlipper.state == flip::State::ready && dpBankOwned(io) &&
+         !(io.rd(gFlipper.plan.cb + smmu::kFsr) & smmu::kFsrFaults);
+}
+
+bool completeDpFrame(unsigned slot)
+{
+  auto *&memory = gDpFrames[slot];
+  if (!memory) return true;
+  if (memory->complete(kIODirectionOut) != kIOReturnSuccess) return false;
+  memory->release();
+  memory = nullptr;
+  return true;
+}
 
 void KernelHw::handler(void *context)
 {
@@ -598,6 +694,81 @@ IOLock *flipTransactionLock()
   IOLockFree(fresh);
   return lock;
 }
+namespace dp {
+
+IOReturn dpDmaHealth(bool wait)
+{
+  IOLock *lock = __atomic_load_n(&gLock, __ATOMIC_ACQUIRE);
+  if (!lock) return kIOReturnNotReady;
+  if (wait) IOLockLock(lock);
+  else if (!IOLockTryLock(lock)) return kIOReturnBusy;
+  DpSmmuIo io;
+  const bool healthy = dpBankHealthy(io);
+  IOLockUnlock(lock);
+  return healthy ? kIOReturnSuccess : kIOReturnOffline;
+}
+
+bool mapDpDma(unsigned slot, uint32_t bytes, void *&pixels)
+{
+  pixels = nullptr;
+  if (slot >= kSlotCount || !bytes || bytes > kMaxPages * kDmaPage) return false;
+  auto *lock = flipTransactionLock();
+  if (!lock) return false;
+  const unsigned pages = (bytes + kDmaPage - 1) / kDmaPage;
+  const size_t listBytes = pages * sizeof(uint64_t);
+  auto *list = static_cast<uint64_t *>(IOMallocData(listBytes));
+  const IOOptionBits options = IOOptionBits(kIODirectionOut) | IOOptionBits(kIOMemoryMapperNone);
+  auto *memory = list ? IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, options,
+                                                                    pages * kDmaPage, kDmaPage) : nullptr;
+  void *cpu = memory ? memory->getBytesNoCopy() : nullptr;
+  const bool pinned = cpu && memory->prepare(kIODirectionOut) == kIOReturnSuccess;
+  bool mapped = false;
+  if (pinned) {
+    unsigned count = 0;
+    const char *why = nullptr;
+    const bool listed = listPages(memory, list, pages, &count, &why);
+    bzero(cpu, pages * kDmaPage);
+    IOLockLock(lock);
+    DpSmmuIo io;
+    if (!gDpFrames[slot]) {
+      gDpFrames[slot] = memory;
+      memory = nullptr;
+      const auto asid = smmu::installedAsid(gFlipper.found.ttbr0hi);
+      mapped = listed && count == pages && dpBankHealthy(io) && gDpArena.map(slot, list, count, gFlipper.plan, asid, io);
+      if (!mapped && !gDpArena.owns(slot)) completeDpFrame(slot);
+    }
+    IOLockUnlock(lock);
+  }
+  if (memory) {
+    if (pinned) memory->complete(kIODirectionOut);
+    memory->release();
+  }
+  if (list) IOFreeData(list, listBytes);
+  if (mapped) pixels = cpu;
+  return mapped;
+}
+
+bool retireDpDma(bool fetchRetired)
+{
+  IOLock *lock = flipTransactionLock();
+  if (!lock || !fetchRetired) return false;
+  IOLockLock(lock);
+  DpSmmuIo io;
+  bool mapped = false;
+  for (unsigned slot = 0; slot < kSlotCount; ++slot) mapped |= gDpArena.owns(slot);
+  const auto asid = smmu::installedAsid(gFlipper.found.ttbr0hi);
+  bool ok = !mapped || (dpBankOwned(io) && gDpArena.retire(fetchRetired, gFlipper.plan, asid, io));
+  if (ok)
+    for (unsigned slot = 0; slot < kSlotCount; ++slot)
+      ok &= completeDpFrame(slot);
+  IOLockUnlock(lock);
+  return ok;
+}
+
+void cleanDpDma(const void *p, size_t bytes) { cleanRange(p, bytes); }
+
+}  // namespace dp
+
 
 void flipInvalidateCleanEpochs()
 {
@@ -886,7 +1057,7 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   for (unsigned i = 0; i < m.count && !e; ++i)
     if (smrCovers(m.found[i].smr, kStreamDpu)) e = &m.found[i];
   if (cfg.level >= 3 && e && !m.error && ((e->s2cr >> 16) & 3u) == 0 && (e->s2cr & 0xffu) < m.banks) {
-    IOMemoryMap *p0 = mapIo(kSmmu, 0x1000);
+    IOMemoryMap *p0 = mapIo(kSmmu, 0x2000);
     gHw.bankOff = (m.pages + (e->s2cr & 0xffu)) * 4096;
     IOMemoryMap *pb = gHw.bankOff + 0x1000 <= kSmmuBytes ? mapIo(kSmmu + gHw.bankOff, 0x1000) : nullptr;
     if (!p0 || !pb) {
@@ -919,6 +1090,8 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   __atomic_store_n(&gSymbol, symbol, __ATOMIC_RELEASE);
   __atomic_store_n(&gVsyncSymbol, vsyncSym, __ATOMIC_RELEASE);
   if (cfg.level == 4) registerCleanSkipSysctl();   // machdep.sm8750_dpu_clean_skip=0: every flip cleans whole
+  cfg.dpHoldsPipe = dp::dpScanoutHoldsPipe;
+  cfg.reserveDp = (cfg.level == 4 && dp::dpScanoutEnabled() && sharedMdssRoute(m)) ? reserveDpDma : nullptr;
   gFlipper.pages = static_cast<uint64_t *>(IOMalloc(smmu::kSlotPages * sizeof(uint64_t)));   // kept for the boot
   stage(7, cfg.level == 1 ? "B1b step 1: the boot framebuffer's addresses flushed again"
            : cfg.level == 2 ? "B1b step 2: the boot framebuffer shifted by 64 rows and back"
@@ -941,7 +1114,7 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   stage(8, ready ? "B1b: serving" : "B1b: done");
   if (!ready) return;
   __atomic_store_n(&gServing, true, __ATOMIC_RELEASE);
-  // The watch: every sm8750-dpu-watch s while a surface is on the panel, else asleep until one is (an idle desktop on the boot
+  dp::dpPanelReady();
   // framebuffer wakes nothing here).
   for (;;) {
     const uint32_t seen = gWatch.now();   // before the look: a surface shown after it wakes the wait below

@@ -38,9 +38,10 @@
 #include "DpuAhbVote.h"
 #include "DpuColdLink.h"
 #include "DpuFlipKernel.h"
+#include "DpuDpKernel.h"
 #include "DpuPanel.h"
 #include "Sm8750DpuFlipClient.h"
-
+#include <Sm8750DpDisplay.h>
 using namespace sm8750dpu;
 
 // The writing slices (DpuSlices.cpp).
@@ -734,6 +735,8 @@ bool Sm8750Dpu::start(IOService *provider)
   }
   thread_deallocate(t);
   dpuSlicesStart(this);
+  if (gArgs.level >= 2 && dp::startDpScanout())
+    note("dp scanout: external INTF_0 arena armed (SMMU %#x + %u x %u MiB)", dp::kSlotBase, dp::kSlotCount, dp::kSlotSize >> 20);
   if (gArgs.level >= 2) registerService();   // publish after the slice callouts can accept requests
   return true;
 }
@@ -743,6 +746,8 @@ IOReturn Sm8750Dpu::callPlatformFunction(const OSSymbol *name, bool wait, void *
   IOReturn result = kIOReturnUnsupported;
   if (flipFunction(name, p1, p2, &result)) return result;
   if (vsyncFunction(name, p1, &result)) return result;
+  if (name && name->isEqualTo(sm8750dpd::kScanoutFunction))
+    return dp::dpScanoutRequest(p1, p2, p3, static_cast<OSObject *>(p4));
   if (name && name->isEqualTo(kSm8750DpuScanoutFunction))
     return scanoutRead(static_cast<Sm8750DpuScanoutRequest *>(p1), static_cast<Sm8750DpuScanoutDiagnostics *>(p2));
   if (name && name->isEqualTo("IOPlatformSleepAction")) {

@@ -464,6 +464,7 @@ struct Job {
   uint64_t serial = 0;    // the order of the jobs: they run in increasing serials
   uint64_t content = 0;   // unchanged by refresh/retry; one presentation per new swap state
   uint64_t holdWatermark = 0;   // active GPU display-hold watermark at swap admission (0: none)
+  uint64_t displayGeneration = 0;   // physical DP head generation (0: built-in panel)
 };
 // Per-swap GPU sync state captured at swap_submit() admission time, before IOMobileFramebufferLegacy queues the swap behind an
 // earlier frame's VSync/flip. program_hardware_gated() consumes it by swapID so a delayed program step never captures a later
@@ -630,6 +631,14 @@ struct InFlight {
   bool popDone(uint64_t done, Entry *out)
   {
     if (!count || entry[first].serial > done) return false;
+    *out = entry[first];
+    first = (first + 1) % N;
+    --count;
+    return true;
+  }
+  bool pop(Entry *out)
+  {
+    if (!count) return false;
     *out = entry[first];
     first = (first + 1) % N;
     --count;

@@ -23,6 +23,14 @@
       "IOProviderClass": "AppleParavirtGPU",
       "IOProbeScore": 5000
     },
+    "NativeGopDisplayPhysicalDp": {
+      "CFBundleIdentifier": "org.erhai.driver.NativeGopDisplay",
+      "IOClass": "NativeGopDisplay",
+      "IOProviderClass": "AppleParavirtGPU",
+      "IOProbeScore": 5000,
+      "IOMatchCategory": "NativeGopDisplayPhysicalDp",
+      "NativeGopDisplayRole": "sm8750-dp-physical"
+    },
     "AppleParavirtGPU": {
       "CFBundleIdentifier": "org.erhai.driver.NativeGopDisplay",
       "IOClass": "AppleParavirtGPU",

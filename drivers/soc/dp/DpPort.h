@@ -27,8 +27,8 @@ inline PortEvent decodePortEvent(const uint8_t *d, uint32_t length)
     e.why = "shorter than the GLINK header";
     return e;
   }
-  const uint32_t owner = le32At(d), opcode = le32At(d + 8);
-  if (le32At(d + 4) != 2 || owner != kPanOwner || (opcode & 0xffu) != kPanNotify) {
+  const uint32_t owner = le32At(d), msgType = le32At(d + 4), opcode = le32At(d + 8);
+  if ((msgType != 1 && msgType != 2) || owner != kPanOwner || (opcode & 0xffu) != kPanNotify) {
     e.why = "not a port notification (owner 0x800c, opcode 0x16)";
     return e;
   }
@@ -68,6 +68,8 @@ inline const char *muxName(uint8_t m)
     default: return "unknown";
   }
 }
+constexpr uint16_t kSvidTbt = 0x8087;
+inline const char *svidName(uint16_t s) { return s == kSvidDp ? "DisplayPort" : s == kSvidTbt ? "Thunderbolt" : s == 0 ? "none" : "other"; }
 
 // ------------------------------------------------------------------------------------------------- the pin assignments
 // Lanes and USB per pin (VESA DP Alt Mode; what msm and fsa4480 do with each): C and E carry DP on all four lanes (no USB 3: USB 2
@@ -96,6 +98,92 @@ inline uint8_t switchSelect(const PinInfo &p, bool reverse) { return uint8_t((p.
 // The USB-only state (fsa4480_set's USB mode): ENABLE DEVICE|USB, SELECT USB.
 constexpr uint8_t kWcdUsbEnable = 0x80 | 0x18, kWcdUsbSelect = 0x14;
 
+
+// A route requires DP HPD, an explicit orientation and a matching pin/mux.
+inline unsigned activeDpRoute(const PortEvent &event)
+{
+  const PinInfo pin = pinInfo(event.pin);
+  if (!event.dp || !event.hpd || !pin.supported || event.orientation > 1 ||
+      event.mux != (pin.usb3 ? kMuxUsb3Dp : kMuxDp4)) return 0;
+  return (unsigned(event.pin) << 1) | event.orientation;
+}
+
+class DpTrainingHpd {
+ public:
+  uint32_t observe(const PortEvent &event)
+  {
+    if (event.valid && event.port == 0) {
+      const unsigned route = activeDpRoute(event);
+      if (route != route_) {
+        route_ = route;
+        return __atomic_add_fetch(&generation_, 1, __ATOMIC_RELEASE);
+      }
+    }
+    return __atomic_load_n(&generation_, __ATOMIC_RELAXED);
+  }
+  bool current(uint32_t generation) const { return generation == __atomic_load_n(&generation_, __ATOMIC_ACQUIRE); }
+
+ private:
+  unsigned route_ = 0;
+  uint32_t generation_ = 0;
+};
+
+struct DpTrainingTicket {
+  using Witness = bool (*)(uint64_t epoch, uint8_t orientation);
+  const DpTrainingHpd *hpd = nullptr;
+  uint32_t generation = 0;
+  Witness witness = nullptr;
+  uint64_t epoch = 0;
+  uint8_t orientation = 0;
+
+  DpTrainingTicket() = default;
+  DpTrainingTicket(const DpTrainingHpd &source, uint32_t gen) : hpd(&source), generation(gen) {}
+  bool current() const
+  {
+    if (!revoked_)
+      revoked_ = (hpd && !hpd->current(generation)) || (witness && !witness(epoch, orientation)) ||
+                 (hpd && !hpd->current(generation));
+    return !revoked_;
+  }
+
+ private:
+  mutable bool revoked_ = false; // Only the serialized DP worker uses this ticket.
+};
+
+// The producer and worker hold the port lock for submission and drain.
+// Diagnostic ring overflow cannot discard the hardware handoff. A newer
+// route supersedes older work and an IRQ survives repeats on the same route.
+class DpTrainingEvents {
+ public:
+  void submit(const PortEvent &event)
+  {
+    if (!event.valid || event.port != 0) return;
+    const uint32_t generation = hpd_.observe(event);
+    const bool irq = pending_ && generation == generation_ && latest_.irq;
+    latest_ = event;
+    latest_.irq = activeDpRoute(event) && (event.irq || irq);
+    generation_ = generation;
+    pending_ = true;
+  }
+
+  bool take(PortEvent &event, uint32_t &generation)
+  {
+    if (!pending_) return false;
+    event = latest_;
+    generation = generation_;
+    pending_ = false;
+    return true;
+  }
+
+  bool pending() const { return pending_; }
+  DpTrainingTicket ticket(uint32_t generation) const { return {hpd_, generation}; }
+
+ private:
+  DpTrainingHpd hpd_;
+  PortEvent latest_{};
+  uint32_t generation_ = 0;
+  bool pending_ = false;
+};
 // --------------------------------------------------------------------------------------------------------- the link budget
 // 8b/10b: payload = lanes x rate x 8 / 10. A mode fits when pixel clock x bits per pixel stays within it (the blanking is in the pixel
 // clock; MSA/TU overhead aside, which the stream level computes).

@@ -40,7 +40,7 @@ if wls_enabled and len(wls_pins) != 2:
     f'#define ERHAI_WLS_EPP_PLUS_ICL_UA {wls.get("epp_plus_icl_ua", 1500000)}u\n')
 drivers = runpy.run_path(str(repo/'tools/build-support/drivers.py'))
 drivers['compile_driver']('ErhaiPower',
-    [here/'ErhaiPower.cpp', here/'AppleSMCBridge.cpp', here/'PowerSource.cpp', here/'WirelessHw.cpp',
-     here/'protocol/BatteryBattmgr.c', here/'Sm8750Power/PortEvents.c'],
+    [here/'ErhaiPower.cpp', here/'ErhaiUsbcArbiter.cpp', here/'AppleSMCBridge.cpp', here/'PowerSource.cpp',
+     here/'WirelessHw.cpp', here/'protocol/BatteryBattmgr.c', here/'Sm8750Power/PortEvents.c'],
     [here, here/'protocol', work, here/'Sm8750Power', repo/'drivers/common/tlmm'],
     descriptor=here/'ErhaiPower.json')

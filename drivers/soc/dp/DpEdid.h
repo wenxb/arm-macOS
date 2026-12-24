@@ -4,8 +4,8 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <Sm8750DpDisplay.h>
 #include "DpPort.h"
-
 namespace sm8750dp {
 
 constexpr size_t kEdidBlockBytes = 128, kEdidMaxBlocks = 4;
@@ -82,19 +82,26 @@ struct EdidTile {
 };
 
 struct EdidInfo {
-  // Four base DTDs, up to six per extension, and one entry per supported VIC.
-  static constexpr size_t kMaxModes = 4 + (kEdidMaxBlocks - 1) * 6 + 8;
+  // Four base DTDs, up to six per extension, supported CTA VICs, and base Standard/Established fallbacks.
+  static constexpr size_t kMaxModes = 4 + (kEdidMaxBlocks - 1) * 6 + 16;
   char manufacturer[4]{};
-  uint16_t productCode = 0;
+  uint16_t vendorCode = 0, productCode = 0, year = 0;
+  uint32_t serial = 0;
+  uint8_t week = 0;
+  sm8750dpd::Sink::Name name{};
   uint16_t widthMm = 0, heightMm = 0;  // both zero when the base block gives only an aspect ratio or no size
   uint8_t extensionCount = 0;
+  bool digitalInput = false;
+  bool basicAudio = false, audioDataBlock = false;
+  bool underscan = false, ycbcr444 = false, ycbcr422 = false;
   size_t modeCount = 0;
   EdidMode modes[kMaxModes]{};  // modes[0] is the required base preferred timing
   uint32_t vicBits[8]{};        // includes advertised SVDs outside the model's timing table
   uint64_t nativeVicBits = 0;   // only VICs 1–64 can carry the SVD native flag
-  uint8_t hdmiVicBits = 0;     // HDMI VICs 1–4 from the HDMI VSDB
+  uint8_t hdmiVicBits = 0;      // HDMI VICs 1–4 from the HDMI VSDB
   EdidTile tile{};
 
+  constexpr bool hasAudio() const { return basicAudio || audioDataBlock; }
   constexpr bool hasVic(uint8_t vic) const { return (vicBits[vic / 32] >> (vic % 32)) & 1; }
   constexpr bool nativeVic(uint8_t vic) const
   {
@@ -157,18 +164,59 @@ inline EdidStatus appendDtd(EdidInfo &info, const uint8_t *dtd)
   return EdidStatus::Ok;
 }
 
-// CTA-861 1080p60, UHD and the CTA equivalents of the four HDMI VICs.
+// CTA-861 common HDMI/TV/monitor progressive timings and the CTA equivalents of the four HDMI VICs.
 constexpr DpTiming vicTiming(uint8_t vic)
 {
   switch (vic) {
+    case 1: return {25175, 640, 160, 16, 96, 480, 45, 10, 2, false, false};
+    case 3: return {27000, 720, 138, 16, 62, 480, 45, 9, 6, false, false};
+    case 4: return {74250, 1280, 370, 110, 40, 720, 30, 5, 5, true, true};
     case 16: return {148500, 1920, 280, 88, 44, 1080, 45, 4, 5, true, true};
+    case 19: return {74250, 1280, 700, 440, 40, 720, 30, 5, 5, true, true};
+    case 31: return {148500, 1920, 720, 528, 44, 1080, 45, 4, 5, true, true};
+    case 32: return {74250, 1920, 830, 638, 44, 1080, 45, 4, 5, true, true};
+    case 34: return {74250, 1920, 280, 88, 44, 1080, 45, 4, 5, true, true};
+    case 63: return {297000, 1920, 280, 88, 44, 1080, 45, 4, 5, true, true};
     case 93: return {297000, 3840, 1660, 1276, 88, 2160, 90, 8, 10, true, true};
     case 94: return {297000, 3840, 1440, 1056, 88, 2160, 90, 8, 10, true, true};
     case 95: case 105: return {297000, 3840, 560, 176, 88, 2160, 90, 8, 10, true, true};
+    case 96: case 106: return {594000, 3840, 1440, 1056, 88, 2160, 90, 8, 10, true, true};
     case 97: case 107: return {594000, 3840, 560, 176, 88, 2160, 90, 8, 10, true, true};
     case 98: return {297000, 4096, 1404, 1020, 88, 2160, 90, 8, 10, true, true};
     default: return {};
   }
+}
+
+inline void appendFallbackTiming(EdidInfo &info, const DpTiming &timing, uint8_t tagVic)
+{
+  if (!validDpTiming(timing) || info.modeCount >= EdidInfo::kMaxModes) return;
+  info.modes[info.modeCount++] = {timing, tagVic};
+}
+
+inline void appendBaseStandardAndEstablished(EdidInfo &info, const uint8_t *base)
+{
+  // Standard Timings (8 entries at bytes 38..53): only decode common 60 Hz progressive modes
+  // so Pin D 2-lane docks have valid RGB fallback modes even on base-only EDID monitors.
+  for (size_t i = 0; i < 8; ++i) {
+    const uint8_t b0 = base[38 + 2 * i], b1 = base[39 + 2 * i];
+    if ((b0 == 0x01 && b1 == 0x01) || !b0) continue;
+    const unsigned hActive = (unsigned(b0) + 31u) * 8u;
+    const unsigned refresh = (b1 & 0x3fu) + 60u;
+    const unsigned aspect = b1 >> 6;
+    if (refresh != 60) continue;
+    if (hActive == 1920 && aspect == 3) appendFallbackTiming(info, vicTiming(16), 255);
+    else if (hActive == 1280 && aspect == 3) appendFallbackTiming(info, vicTiming(4), 255);
+    else if (hActive == 1680 && aspect == 0)
+      appendFallbackTiming(info, {119000, 1680, 160, 48, 32, 1050, 30, 3, 6, true, false}, 255);
+    else if (hActive == 1600 && aspect == 3)
+      appendFallbackTiming(info, {108000, 1600, 200, 24, 80, 900, 100, 1, 3, true, true}, 255);
+    else if (hActive == 1280 && aspect == 1)
+      appendFallbackTiming(info, {108000, 1280, 408, 48, 112, 1024, 42, 1, 3, true, true}, 255);
+  }
+  // Established Timings I & II (bytes 35..36): 1024x768@60, 800x600@60, 640x480@60.
+  if (base[36] & 0x08) appendFallbackTiming(info, {65000, 1024, 320, 24, 136, 768, 38, 3, 6, false, false}, 255);
+  if (base[35] & 0x01) appendFallbackTiming(info, {40000, 800, 256, 40, 128, 600, 28, 1, 4, true, true}, 255);
+  if (base[35] & 0x20) appendFallbackTiming(info, vicTiming(1), 255);
 }
 
 inline EdidStatus appendSvd(EdidInfo &info, uint8_t svd)
@@ -180,10 +228,8 @@ inline EdidStatus appendSvd(EdidInfo &info, uint8_t svd)
   if (info.hasVic(vic)) return EdidStatus::Ok;
   info.vicBits[vic / 32] |= uint32_t{1} << (vic % 32);
   const DpTiming timing = vicTiming(vic);
-  if (timing.pixelKhz) {
-    if (info.modeCount == EdidInfo::kMaxModes) return EdidStatus::BadExtension;
+  if (timing.pixelKhz && info.modeCount < EdidInfo::kMaxModes)
     info.modes[info.modeCount++] = {timing, vic};
-  }
   return EdidStatus::Ok;
 }
 
@@ -219,6 +265,12 @@ inline EdidStatus parseCta(EdidInfo &info, const uint8_t *block)
   const unsigned revision = block[1];
   const size_t start = block[2];
   if (!revision || revision > 3 || (revision == 1 && block[3])) return EdidStatus::BadExtension;
+  if (revision >= 2) {
+    info.underscan |= (block[3] & 0x80) != 0;
+    info.basicAudio |= (block[3] & 0x40) != 0;
+    info.ycbcr444 |= (block[3] & 0x20) != 0;
+    info.ycbcr422 |= (block[3] & 0x10) != 0;
+  }
   if (!start) return allZero(block + 4, end - 4) ? EdidStatus::Ok : EdidStatus::BadExtension;
   if (start < 4 || start > end) return EdidStatus::BadExtension;
 
@@ -241,7 +293,9 @@ inline EdidStatus parseCta(EdidInfo &info, const uint8_t *block)
     const size_t length = header & 31;
     const unsigned tag = header >> 5;
     if (!length || length > start - offset || !tag) return EdidStatus::BadExtension;
-    if (tag == 2) {
+    if (tag == 1) {
+      info.audioDataBlock = true;
+    } else if (tag == 2) {
       for (size_t i = 0; i < length; ++i) {
         const EdidStatus status = appendSvd(info, block[offset + i]);
         if (status != EdidStatus::Ok) return status;
@@ -335,7 +389,7 @@ inline EdidStatus parseEdid(const uint8_t *bytes, size_t length, EdidInfo &info)
   if (!edidHeaderOk(bytes)) return EdidStatus::BadHeader;
   for (size_t offset = 0; offset < length; offset += kEdidBlockBytes)
     if (!edidChecksumOk(bytes + offset)) return EdidStatus::BadChecksum;
-  if (bytes[18] != 1 || bytes[19] != 4) return EdidStatus::UnsupportedVersion;
+  if (bytes[18] != 1 || (bytes[19] != 3 && bytes[19] != 4)) return EdidStatus::UnsupportedVersion;
 
   EdidInfo parsed;
   const unsigned pnp = (unsigned(bytes[8]) << 8) | bytes[9];
@@ -345,7 +399,13 @@ inline EdidStatus parseEdid(const uint8_t *bytes, size_t length, EdidInfo &info)
     if (!letter || letter > 26) return EdidStatus::BadManufacturer;
     parsed.manufacturer[i] = char('A' + letter - 1);
   }
+  parsed.vendorCode = uint16_t(pnp);
+  parsed.serial = uint32_t(bytes[12]) | uint32_t(bytes[13]) << 8 |
+                  uint32_t(bytes[14]) << 16 | uint32_t(bytes[15]) << 24;
+  parsed.week = bytes[16];
+  parsed.year = uint16_t(1990 + bytes[17]);
   parsed.productCode = le16(bytes + 10);
+  parsed.digitalInput = (bytes[20] & 0x80) != 0;
   if (bytes[21] && bytes[22]) {
     parsed.widthMm = uint16_t(bytes[21] * 10);
     parsed.heightMm = uint16_t(bytes[22] * 10);
@@ -353,7 +413,16 @@ inline EdidStatus parseEdid(const uint8_t *bytes, size_t length, EdidInfo &info)
   parsed.extensionCount = bytes[126];
   for (size_t i = 0; i < 4; ++i) {
     const uint8_t *descriptor = bytes + 54 + i * kDescriptorBytes;
-    if (i && isDisplayDescriptor(descriptor)) continue;
+    if (i && isDisplayDescriptor(descriptor)) {
+      if (descriptor[3] == 0xfc) {
+        unsigned n = 0;
+        for (; n < 13 && descriptor[5 + n] >= 0x20 && descriptor[5 + n] <= 0x7e; ++n)
+          parsed.name.text[n] = char(descriptor[5 + n]);
+        while (n && parsed.name.text[n - 1] == ' ') --n;
+        parsed.name.text[n] = 0;
+      }
+      continue;
+    }
     const EdidStatus status = appendDtd(parsed, descriptor);
     if (status != EdidStatus::Ok) return status;
   }
@@ -377,19 +446,21 @@ inline EdidStatus parseEdid(const uint8_t *bytes, size_t length, EdidInfo &info)
     }
     if (status != EdidStatus::Ok) return status;
   }
+  appendBaseStandardAndEstablished(parsed, bytes);
   if (displayIdSectionsLeft) return EdidStatus::BadExtension;
   info = parsed;
   return EdidStatus::Ok;
 }
 
-// Prefer detailed timings in EDID order, then VICs in advertisement order.
+// Prefer detailed timings in EDID order, then CTA VICs, then Standard/Established fallbacks.
 inline const EdidMode *preferredFittingMode(const EdidInfo &info, DpLink link)
 {
   if (info.modeCount > EdidInfo::kMaxModes || info.tile.multiTile()) return nullptr;
-  for (unsigned source = 0; source < 2; ++source) {
+  for (unsigned source = 0; source < 3; ++source) {
     for (size_t i = 0; i < info.modeCount; ++i) {
       const auto &mode = info.modes[i];
-      if (unsigned(mode.vic != 0) == source && mode.rgb && dpStreamFits(mode.timing, link)) return &mode;
+      const unsigned tier = !mode.vic ? 0u : (mode.vic == 255 ? 2u : 1u);
+      if (tier == source && mode.rgb && dpStreamFits(mode.timing, link)) return &mode;
     }
   }
   return nullptr;

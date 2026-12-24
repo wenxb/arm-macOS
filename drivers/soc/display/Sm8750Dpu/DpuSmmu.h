@@ -41,8 +41,8 @@ constexpr uint32_t cbarOffset(unsigned n) { return 0x1000 + 4 * n; }
 constexpr uint32_t cba2rOffset(unsigned n) { return 0x1800 + 4 * n; }
 // Context bank registers (offsets in the bank's page).
 constexpr uint32_t kSctlr = 0x000, kResume = 0x008, kTcr2 = 0x010, kTtbr0Lo = 0x020, kTtbr0Hi = 0x024, kTcr = 0x030, kMair0 = 0x038,
-                   kMair1 = 0x03c, kFsr = 0x058, kFarLo = 0x060, kFarHi = 0x064, kFsynr0 = 0x068, kTlbiAll = 0x618,
-                   kTlbSync = 0x7f0, kTlbStatus = 0x7f4;
+                   kMair1 = 0x03c, kFsr = 0x058, kFarLo = 0x060, kFarHi = 0x064, kFsynr0 = 0x068, kTlbival = 0x608,
+                   kTlbiAll = 0x618, kTlbiipas2l = 0x638, kTlbSync = 0x7f0, kTlbStatus = 0x7f4;
 // SCTLR: M translation, CFRE fault reporting (abort), CFIE fault interrupt, CFCFG 1 stall / 0 terminate.
 constexpr uint32_t kSctlrM = 1u << 0, kSctlrCfre = 1u << 5, kSctlrCfie = 1u << 6, kSctlrCfcfg = 1u << 7;
 // FSR: TF 1, AFF 2, PF 3, EF 4, TLBMCF 5, TLBLKF 6, ASF 7, UUT 8, SS 30 (a stalled transaction), MULTI 31; write one to clear.
@@ -307,20 +307,40 @@ inline BankRegs wantRegs(const BankPlan &p, const BankRegs &found, uint64_t tabl
   w.sctlr = (found.sctlr & ~kSctlrCfcfg) | kSctlrM | kSctlrCfre | kSctlrCfie;
   return w;
 }
+constexpr uint16_t installedAsid(uint32_t ttbr0hi) { return uint16_t(ttbr0hi >> 16); }
 
 // ---------------------------------------------------------------------------------------------------- TLB and the bank
 // TLBIALL then TLBSYNC on the bank's page, TLBSTATUS.SACTIVE polled (bounded); written values are ignored by the SMMU and never 0
 // (the trap path). True when the sync completed.
 template <class Io>
-bool tlbSync(Io &io, uint32_t cb)
+bool waitTlb(Io &io, uint32_t cb, unsigned polls)
 {
-  io.wr(cb + kTlbiAll, 0xffffffffu);
   io.wr(cb + kTlbSync, 0xffffffffu);
-  for (unsigned i = 0; i < 100000; ++i) {
+  for (unsigned i = 0; i < polls; ++i) {
     if (!(io.rd(cb + kTlbStatus) & 1u)) return true;
     io.delayUs(1);
   }
   return false;
+}
+
+template <class Io>
+bool tlbSync(Io &io, uint32_t cb)
+{
+  io.wr(cb + kTlbiAll, 0xffffffffu);
+  return waitTlb(io, cb, 100000);
+}
+
+// IHI 0062D.c: last-level invalidation of a 4 KiB VA or IPA. Upper
+// descriptors must remain linked. AArch64 commands are single 64-bit stores.
+template <class Io>
+bool invalidateLeaves(Io &io, const BankPlan &p, uint16_t asid, uint32_t iova, unsigned pages)
+{
+  const bool s1 = p.stage == Stage::s1;
+  const uint64_t tag = s1 ? uint64_t(asid) << 48 : 0;
+  const uint32_t reg = p.cb + (s1 ? kTlbival : kTlbiipas2l);
+  for (unsigned i = 0; i < pages; ++i) io.wr64(reg, tag | ((iova >> 12) + i));
+  io.barrier();
+  return waitTlb(io, p.cb, 5000);
 }
 
 struct EnableResult {

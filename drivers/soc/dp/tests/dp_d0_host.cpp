@@ -160,7 +160,7 @@ static void testEdidTimings()
   for (size_t offset = 13; offset <= 103; offset += 18) putDtd(fullCta, offset, k4k30);
   seal(fullCta.data());
   const auto full = wireEdid({fullBase, fullCta, fullCta, fullCta});
-  CHECK(parseEdid(full.data(), full.size(), info) == Edid::Ok && info.modeCount == EdidInfo::kMaxModes);
+  CHECK(parseEdid(full.data(), full.size(), info) == Edid::Ok && info.modeCount == 30 && info.modeCount <= EdidInfo::kMaxModes);
 
   for (const uint8_t revision : {1, 2, 3}) {
     Block cta{2, revision, 4};
@@ -206,7 +206,7 @@ static void testMalformedEdid()
     CHECK(!info.modeCount && !info.manufacturer[0] && !info.extensionCount);
   };
   mutate(1, 0x00, Edid::BadHeader);
-  mutate(19, 3, Edid::UnsupportedVersion);
+  mutate(19, 2, Edid::UnsupportedVersion);
   mutate(8, 0xff, Edid::BadManufacturer);
   mutate(126, 255, Edid::InvalidSize);
   mutate(126, 0, Edid::InvalidSize);
