@@ -63,7 +63,7 @@
 |---|---|---|---|
 | OLED 显示与环境光 | AA569 1440×3168 120 Hz 10-bit 面板；HiDPI 多档、自动亮度、原彩显示 | 显示/GOP framebuffer/DCS 0x51 背光可用；自动亮度/原彩/10-bit 校验未完成（真实 ALS 是 `qti.sensor.wise_rgb` type 33171028 自定义传感器，标准 `android.sensor.light` 已被 OnePlus 关闭） | 接 ALS 与调光曲线，验证自动亮度、原彩显示、HiDPI 各档与系统信息面板参数/10-bit 模式 |
 | DPU / 扫描与翻转 | `drivers/soc/display/`；4-LM DPU、PCC、硬件光标、command-mode 扫描/翻转 | 已修复并验证（2026-12-25）：command-mode 真 120 Hz（显式 `CTL_START` + 硬件 RD_PTR TE VSYNC，`119.7 fps`）、UBWC 5.0 压缩直出、`MaxNumLayers=1` 修复主屏 GPU 合成光标、macOS 系统设置原生 `120 Hz / 60 Hz` TE 分频切换已实测通过；`sm8750-dpu-underruns=0`、`smmu-faults=0` | 验证 PCC / 原彩 / 自动亮度长期稳定性 |
-| 外接显示器 | USB-C DP Alt Mode / 转 HDMI 扩展坞输出（扩展/镜像/热插拔，INTF_0 独立管线） | **已打通并实机验证（2026-12-25，BOOT `3c8c1dcd`）**：`LM2/CTL1/DMA4/INTF_0` 1 px/clk 非 widebus 管线 + SMMU Bank 3 共存；实机 `HAN HD240QW` `1920x1080` 清晰桌面、正反插热拔插零卡死零 panic、`copy=0.95..1.45 ms`、`~57–60 FPS`、`underruns=0`、`smmu-faults=0`；macOS 系统设置原生支持 EDID **`75 / 60 / 50 Hz`** 原位切换（实测 `185590/148500 kHz` 约 `114 ms` 完成切换，无需重训链路），与有线网卡 `en2` + 鼠标并行稳定 | 补测外接 DP 音频与 4K/2K 显示器 |
+| 外接显示器 | USB-C DP Alt Mode / 转 HDMI 扩展坞输出（扩展/镜像/热插拔，INTF_0 独立管线） | **已打通并实机验证（2026-12-25，BOOT `0bef702d`）**：`LM2/CTL1/DMA4/INTF_0` 1 px/clk 非 widebus 管线 + SMMU Bank 3 共存；实机 `HAN HD240QW` `1920x1080` 清晰桌面、正反插热拔插零卡死零 panic、`copy=0.95..1.45 ms`、`~57–60 FPS`、`underruns=0`、`smmu-faults=0`；支持 macOS 原生 EDID **`75 / 60 / 50 Hz`** 原位切换、**扩展坞 PD-IN 18.7W 有线边充边用（`PR_SWAP` 不断 HDMI）**、以及菜单栏 **`ErhaiDisplay.app` / `erhai-display` 一键开关内屏（OLED 0-nit 息屏 + 触控防误触 + 拔线自动恢复）或外接屏** | 补测外接 DP 音频与 4K/2K 显示器 |
 | 一线通触控显示器 | 单根 USB-C 同时传 DP + USB 数据 + 触控 | 未验证 | 接 USB-C 触控屏验证画面/触控/USB 同线、触控只作用外屏、最多 10 点 |
 | 内置触屏 / OSK | `devices/oneplus13/drivers/touch/`, `userland/osk/`, `userland/vkeyboard/`；Synaptics S3910 HBP，1440×3168，最多 10 点 | S3910 raw direct-touch 可用；登录窗由 PR #511 强制 0°（日志已确认）；Aqua 已装 `ErhaiVKeyboard` 原生旋转键盘（PR #373 `0b9a0fcd`），当前用户 stock OSK 已关闭 | 登录 Aqua 后确认 `ErhaiVKeyboard` 进程/弹窗与 270° 点按；实测双指缩放/多指手势与笔/手套模式 |
 | 主动笔 | `devices/oneplus13/drivers/touch/`, `userland/stylus/`；S3910 笔协议 | 未移植；需确认 OnePlus 13 是否支持主动笔 | 确认硬件/协议后补笔事件、压感、侧键与悬浮；无硬件则标 N/A |
@@ -92,7 +92,7 @@
 | iPhone 镜像 | macOS 连续互通：在 OnePlus 13 的 macOS 上查看/操作 iPhone | 待验证 | Wi‑Fi/BT 稳定后验证配对、显示与操作 iPhone |
 | iPad 随航 / Sidecar | macOS 连续互通：iPad 作为第二屏幕 | 待验证 | 验证有线/无线 Sidecar 扩展与触控输入 |
 | 接力 / Handoff | macOS 连续互通：文档/网页跨设备继续 | 待验证 | Wi‑Fi/BT/AWDL 就绪后验证 Handoff |
-| USB 2.0 / 3.x 外设 | `drivers/soc/usb/`；DWC3 host/device 角色、NCM、USB Hub、有线网卡（RTL8153/ASIX/CDC-ECM/NCM） | 已验证并并行稳定（2026-12-25）：NCM + 调试 ACM 可用；`Sm8750UsbHost`（`handoff=6`、`a2=1`）+ `ErhaiPower` 仲裁器与外接 HDMI 显示器并行工作，实机扩展坞 Realtek `0bda:8153` 有线网卡（`en2`）+ USB 鼠标 + `1920x1080@60 Hz` HDMI 同线稳定运行（注意需离开无线充垫以保证 OTG VBUS 5V） | 补测千兆有线网持续吞吐与 USB3 U 盘 |
+| USB 2.0 / 3.x 外设 | `drivers/soc/usb/`；DWC3 host/device 角色、NCM、USB Hub、有线网卡（RTL8153/ASIX/CDC-ECM/NCM） | 已验证并并行稳定（2026-12-25，BOOT `0bef702d`）：NCM + 调试 ACM 可用；`Sm8750UsbHost`（`handoff=6`、`a2=1`）+ `ErhaiPower` 仲裁器与外接 HDMI 并行工作；支持无源扩展坞及 **PD-IN 边充边用扩展坞**（实测 PD 9V/18.7W 充电 + Realtek `0bda:8153` `en2` + USB 鼠标 + `1920x1080@75 Hz` HDMI 同线稳定，修复拔线后自主 5V OTG 升压残留）；PMIH0108 硬件限制下无线充不可与无源 OTG 升压并存 | 补测千兆有线网持续吞吐与 USB3 U 盘 |
 | USB4 / 雷电 | USB4/Thunderbolt 控制器、40 Gb/s、热插拔、网络/TCP | 待确认硬件能力；OnePlus 13 / SM8750 未见 USB4/雷电控制器 | 查证 DWC3/QMP 的实际能力；若有则验证链路/热插拔，若无则标硬件不支持 |
 
 ### 存储、电源与睡眠

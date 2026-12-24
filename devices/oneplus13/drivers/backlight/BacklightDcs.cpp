@@ -14,6 +14,7 @@
 #include <libkern/c++/OSNumber.h>
 #include <stdint.h>
 #include <sys/errno.h>
+#include <sys/sysctl.h>
 #include "ErhaiBacklightBoard.h"
 #include "BacklightDcsCalibration.h"
 
@@ -77,7 +78,8 @@ class ErhaiBacklight : public IOService {
     IOLock *stateLock = nullptr;
     IOLock *hwLock = nullptr;
     IOService *dpu = nullptr;
-    bool ready = false, systemAwake = true, displayPower = true;
+    bool ready = false, systemAwake = true, displayPower = true, userBlank = false;
+    bool sysctlRegistered = false;
     bool workerStop = false, workerDone = false, workerRunning = false;
     uint32_t target = kBootLevel, applied = 0, failures = 0;
     uint64_t seq = 0, appliedSeq = 0;
@@ -99,6 +101,8 @@ public:
     IOReturn setPowerState(unsigned long powerStateOrdinal, IOService *whatDevice) override;
     using IOService::callPlatformFunction;
     IOReturn callPlatformFunction(const OSSymbol *name, bool wait, void *p1, void *p2, void *p3, void *p4) override;
+    IOReturn setUserBlank(bool blank);
+    bool getUserBlank();
 };
 OSDefineMetaClassAndStructors(ErhaiBacklight, IOService)
 
@@ -158,7 +162,7 @@ bool ErhaiBacklight::syncNow()
         IOLockUnlock(hwLock);
         return true;
     }
-    const uint32_t level = (systemAwake && displayPower && target) ? target : 0u;
+    const uint32_t level = (systemAwake && displayPower && !userBlank && target) ? target : 0u;
     const uint64_t want = seq;
     IOLockUnlock(stateLock);
 
@@ -284,6 +288,49 @@ IOReturn ErhaiBacklight::callPlatformFunction(const OSSymbol *name, bool wait, v
     return IOService::callPlatformFunction(name, wait, p1, p2, p3, p4);
 }
 
+IOReturn ErhaiBacklight::setUserBlank(bool blank)
+{
+    IOLockLock(stateLock);
+    if (!ready) {
+        IOLockUnlock(stateLock);
+        return kIOReturnNotReady;
+    }
+    if (userBlank != blank) {
+        userBlank = blank;
+        ++seq;
+        IOLockWakeup(stateLock, &seq, true);
+    }
+    const bool pending = !appliedOk || seq != appliedSeq;
+    IOLockUnlock(stateLock);
+    setProperty("erhai-backlight-user-blank", blank);
+    if (!pending) return kIOReturnSuccess;
+    return syncNow() ? kIOReturnSuccess : kIOReturnIOError;
+}
+
+bool ErhaiBacklight::getUserBlank()
+{
+    if (!stateLock) return false;
+    IOLockLock(stateLock);
+    const bool v = userBlank;
+    IOLockUnlock(stateLock);
+    return v;
+}
+
+namespace {
+ErhaiBacklight *gBacklightOwner = nullptr;
+struct sysctl_oid gOidPanelBlank{};
+
+int sysctlPanelBlank(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    ErhaiBacklight *owner = __atomic_load_n(&gBacklightOwner, __ATOMIC_ACQUIRE);
+    int value = owner ? (owner->getUserBlank() ? 1 : 0) : 0;
+    const int err = sysctl_handle_int(nullptr, &value, 0, req);
+    if (err || !req->newptr || !owner) return err;
+    owner->setUserBlank(value != 0);
+    return 0;
+}
+}  // namespace
+
 void ErhaiBacklight::stopWorker()
 {
     if (!stateLock) return;
@@ -342,6 +389,18 @@ bool ErhaiBacklight::start(IOService *provider)
     registerPowerDriver(this, states, 2);
     changePowerStateTo(1);
     registerService();
+    __atomic_store_n(&gBacklightOwner, this, __ATOMIC_RELEASE);
+    gOidPanelBlank = {};
+    gOidPanelBlank.oid_parent = &sysctl__machdep_children;
+    gOidPanelBlank.oid_number = OID_AUTO;
+    gOidPanelBlank.oid_kind = int(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED | CTLFLAG_OID2);
+    gOidPanelBlank.oid_name = "erhai_panel_blank";
+    gOidPanelBlank.oid_handler = sysctlPanelBlank;
+    gOidPanelBlank.oid_fmt = "I";
+    gOidPanelBlank.oid_descr = "Blank internal OLED panel (0 normal, 1 DBV 0)";
+    gOidPanelBlank.oid_version = SYSCTL_OID_VERSION;
+    sysctl_register_oid(&gOidPanelBlank);
+    sysctlRegistered = true;
     IOLog("ErhaiBacklight: OnePlus 13 DCS 0x51 ready, boot code %u, max %u nits\n",
           target, unsigned(kMaxNits));
     return true;
@@ -349,6 +408,11 @@ bool ErhaiBacklight::start(IOService *provider)
 
 void ErhaiBacklight::stop(IOService *provider)
 {
+    if (sysctlRegistered) {
+        sysctl_unregister_oid(&gOidPanelBlank);
+        sysctlRegistered = false;
+    }
+    __atomic_store_n(&gBacklightOwner, nullptr, __ATOMIC_RELEASE);
     stopWorker();
     if (dpu) {
         dpu->release();

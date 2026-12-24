@@ -269,7 +269,10 @@ struct Live {
   bool vbifReady() const
   {
     const uint32_t branch = clocks(kGcc + kGccDispHfAxi);
-    return (branchOn(branch) || branchHwGated(branch)) && gate().readable;
+    const ClockGate g = gate();
+    const bool mdss = gdscOn(g.gdsc) && (branchOn(g.ahb) || branchHwGated(g.ahb)) &&
+                      (branchOn(g.mdp) || branchHwGated(g.mdp));
+    return (branchOn(branch) || branchHwGated(branch)) && mdss;
   }
 
   bool retire()
@@ -320,16 +323,8 @@ struct Live {
     }
     dmaPinned = false;
     for (auto &p : frames) p = nullptr;
-    if (streamAttempted && !source.unconfigure(source.context)) {
-      snprintf(failDetail, sizeof failDetail, "release-unconfig");
-      return false;
-    }
-    streamAttempted = false;
-    if (!bandwidth.restore()) {
-      snprintf(failDetail, sizeof failDetail, "release-mm0(saved=%#x tgt=%#x tf=%u)",
-               bandwidth.saved, bandwidth.target, bandwidth.transportFailed ? 1u : 0u);
-      return false;
-    }
+    // Unhalt VBIF XIN immediately after DMA pages are retired while MDSS clocks & MM0 vote
+    // are still held, before unconfiguring the stream or dropping the bandwidth vote.
     if (haltRequested) {
       if (!vbifReady()) {
         snprintf(failDetail, sizeof failDetail, "release-vbif");
@@ -350,6 +345,16 @@ struct Live {
       }
       haltRequested = false;
       haltAcknowledged = false;
+    }
+    if (streamAttempted && !source.unconfigure(source.context)) {
+      snprintf(failDetail, sizeof failDetail, "release-unconfig");
+      return false;
+    }
+    streamAttempted = false;
+    if (!bandwidth.restore()) {
+      snprintf(failDetail, sizeof failDetail, "release-mm0(saved=%#x tgt=%#x tf=%u)",
+               bandwidth.saved, bandwidth.target, bandwidth.transportFailed ? 1u : 0u);
+      return false;
     }
     return true;
   }

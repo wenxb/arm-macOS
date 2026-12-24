@@ -213,7 +213,10 @@ class Arbiter {
     void ucsi(const Sm8750UsbcObservation &s, uint64_t now)
     {
         const bool fresh = sm8750_usbc_observation_fresh(&s, now);
-        const uint32_t identity = fresh ? ((uint32_t(s.status[3]) << 8 | s.status[2]) & 0xe018u) : 0;
+        // Exclude bit 4 (UCSI power direction / provider): a USB-C PR_SWAP when plugging or
+        // unplugging a PD charger into a dock changes power direction without detaching the
+        // partner or dropping DisplayPort Alt Mode.
+        const uint32_t identity = fresh ? ((uint32_t(s.status[3]) << 8 | s.status[2]) & 0xe008u) : 0;
         bool bump = s.generation != plan_.generation || (ready_ && !s.ready);
         if (identity_ && fresh && identity != identity_) bump = true;
         if (bump) newEpoch();

@@ -804,6 +804,16 @@ int main() {
         // Without a positive board limit (otgBoostMa == 0) nothing of this is written.
         Sim n; n.m.otgRequest = true; n.run(20000);
         assert(n.count(OtgAp) == 0 && n.count(OtgVbus) == 0 && n.count(OtgMa) == 0);
+        // Autonomous firmware OTG 5 V boost left on after PD-dock PR_SWAP + unplug:
+        // port disconnected, USB offline, VBUS >= 4 V -> send OtgVbus=0 once (backoff 4 s), clear when VBUS drops.
+        Sim st; st.m.otgBoostMa = 1250; st.tick();
+        st.f.port.known = true; st.f.port.connected = false;
+        st.f.usb.known = true; st.f.usb.online = false; st.f.usb.vbusUV = 5094000;
+        at = st.mark(); st.tick(1000);
+        assert(st.find(OtgVbus, 0, at) >= 0 && !st.m.otgVbus);
+        at = st.mark(); st.tick(1000); assert(st.count(OtgVbus, at) == 0);   // backed off within 4 s
+        st.f.usb.vbusUV = 100000; st.tick();
+        at = st.mark(); st.run(10000); assert(st.count(OtgVbus, at) == 0);
     }
     { // Runtime input suspend hold (erhai-input-suspend): suspends buck input with Icl=0,
       // keeps suspension even if firmware reports offline or after wake, and releases on 0.

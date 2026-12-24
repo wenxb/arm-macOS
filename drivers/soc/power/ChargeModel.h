@@ -77,6 +77,7 @@ struct ChargeModel {
     bool otgReady = false;            // source detection enabled since the service came up
     bool otgVbus = false;             // the boost as last acknowledged
     bool otgMaTried = false;          // the current limit was written (a refusal is not retried, as in Linux)
+    uint64_t strayOtgAt = 0;          // backoff for clearing an autonomous firmware OTG 5V boost
 
     // Linux drivers/power/supply/qcom_battmgr.c (CHARGE_CTRL_END_THR_MIN..MAX,
     // CHARGE_CTRL_DELTA_SOC, qcom_battmgr_charge_limited): 55..100 % end threshold
@@ -126,7 +127,7 @@ struct ChargeModel {
         supply.ppsDirty = dirty; supply.ppsMa = ppsMa;
         ppsRestart = pump.open && pump.kind == PumpWant::Pps;
         // A restarted firmware starts with the boost off and source detection disabled.
-        otgRequest = otgReady = otgVbus = otgMaTried = false;
+        otgRequest = otgReady = otgVbus = otgMaTried = false; strayOtgAt = 0;
     }
     // After a system sleep the firmware may have changed anything.
     void wake(uint64_t slept) {
@@ -147,7 +148,11 @@ struct ChargeModel {
             if (w.lever == QcDetect) levers.applied[Qc] = {};
             if (w.lever == PpsMa) supply.ppsMa = uint16_t(w.value);
             if (w.lever == OtgSwitch) otgReady = true;
-            if (w.lever == OtgVbus) { otgVbus = w.value != 0; if (!otgVbus) otgMaTried = false; }
+            if (w.lever == OtgVbus) {
+                const bool wasOn = otgVbus;
+                otgVbus = w.value != 0;
+                if (!otgVbus) { otgMaTried = false; if (!wasOn) strayOtgAt = now + Levers::retryMs; }
+            }
         } else {
             levers.applied[w.lever] = {};
             levers.retryAt[w.lever] = now + Levers::retryMs;
@@ -254,10 +259,11 @@ struct ChargeModel {
             levers.same(Icl, Supply::suspendUA) && f.usb.known && f.usb.ibusKnown;
         pumpWant.buckUA = pumpWant.buckSampled ? f.usb.ibusUA : 0;
 
-        Write w = otgWrite(true, now);
+        if (f.usb.known && f.usb.vbusUV < 4000000u) strayOtgAt = 0;
+        Write w = otgWrite(true, f, now);
         bool fromLevers = false;
         if (!w.valid) { w = levers.next(p, now); fromLevers = w.valid; }
-        if (!w.valid) w = otgWrite(false, now);
+        if (!w.valid) w = otgWrite(false, f, now);
         if (w.valid) {
             levers.inFlight = true; levers.pending = w; levers.scripted = fromLevers && levers.script.active();
             pendingOffline = !online;
@@ -284,10 +290,13 @@ private:
     // detection enabled once per service generation; the boost on only after
     // the charging side has nothing left to write and no pump session runs
     // (Linux stops PPS and PD first), its current limit before it.
-    Write otgWrite(bool first, uint64_t now) const {
+    Write otgWrite(bool first, const Facts &f, uint64_t now) const {
         if (!otgBoostMa || levers.script.active()) return {};
         auto ready = [&](Lever l) { return now >= levers.retryAt[l]; };
-        if (first) return !otgRequest && otgVbus && ready(OtgVbus) ? Write{true, OtgVbus, 0} : Write{};
+        const bool strayOtg = !otgRequest && !otgVbus && f.port.known && !f.port.connected &&
+                              f.usb.known && !f.usb.online && f.usb.vbusUV >= 4000000u &&
+                              now >= strayOtgAt;
+        if (first) return !otgRequest && (otgVbus || strayOtg) && ready(OtgVbus) ? Write{true, OtgVbus, 0} : Write{};
         if (!otgReady) {
             if (!levers.same(OtgAp, 1)) return ready(OtgAp) ? Write{true, OtgAp, 1} : Write{};
             return ready(OtgSwitch) ? Write{true, OtgSwitch, 1} : Write{};

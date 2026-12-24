@@ -22,6 +22,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/errno.h>
+#include <sys/sysctl.h>
 
 #include "S3910Board.h"
 #include "PeripheralIO.h"
@@ -314,7 +315,8 @@ public:
     sm8750display::Follow displayFollow{};
     erhaitouch::DisplayUuidLatch nativeUuidLatch{};
     NativeRouter nativeRouter{};
-    volatile uint32_t displayDark = 0, systemAsleep = 0;
+    volatile uint32_t displayDark = 0, systemAsleep = 0, userMuted = 0;
+    bool muteSysctlRegistered = false;
     volatile uint32_t stopping = 0, running = 0;
     volatile uint32_t nativeSent = 0, nativeErrors = 0, nativeDropped = 0;
     const char *volatile nativeDriver = "none";
@@ -324,7 +326,8 @@ public:
 
     bool shouldSleep() const {
         return __atomic_load_n(&displayDark, __ATOMIC_ACQUIRE) != 0 ||
-               __atomic_load_n(&systemAsleep, __ATOMIC_ACQUIRE) != 0;
+               __atomic_load_n(&systemAsleep, __ATOMIC_ACQUIRE) != 0 ||
+               __atomic_load_n(&userMuted, __ATOMIC_ACQUIRE) != 0;
     }
 
     void kickWorker() {
@@ -868,6 +871,11 @@ public:
     }
 
     void releaseResources() {
+        if (muteSysctlRegistered) {
+            extern void s3910UnregisterMuteSysctl();
+            s3910UnregisterMuteSysctl();
+            muteSysctlRegistered = false;
+        }
         __atomic_store_n(&stopping, 1u, __ATOMIC_RELEASE);
         if (displayFollow.found() || displayFollow.evented()) displayFollow.stop();
         if (sleepNotifier) { sleepNotifier->remove(); sleepNotifier = nullptr; }
@@ -937,6 +945,11 @@ public:
             return false;
         }
         thread_deallocate(worker);
+        {
+            extern void s3910RegisterMuteSysctl(ErhaiTouchHID *owner);
+            s3910RegisterMuteSysctl(this);
+            muteSysctlRegistered = true;
+        }
         registerService();
         return true;
     }
@@ -947,6 +960,40 @@ public:
     }
 };
 OSDefineMetaClassAndStructors(ErhaiTouchHID, IOService)
+
+static ErhaiTouchHID *gTouchMuteOwner = nullptr;
+static struct sysctl_oid gOidTouchMute{};
+
+static int sysctlTouchMute(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
+    ErhaiTouchHID *owner = __atomic_load_n(&gTouchMuteOwner, __ATOMIC_ACQUIRE);
+    int value = owner ? int(__atomic_load_n(&owner->userMuted, __ATOMIC_ACQUIRE)) : 0;
+    const int err = sysctl_handle_int(nullptr, &value, 0, req);
+    if (err || !req->newptr || !owner) return err;
+    const uint32_t next = value != 0 ? 1u : 0u;
+    __atomic_store_n(&owner->userMuted, next, __ATOMIC_RELEASE);
+    owner->setProperty("ErhaiTouchUserMuted", next != 0);
+    owner->kickWorker();
+    return 0;
+}
+
+void s3910RegisterMuteSysctl(ErhaiTouchHID *owner) {
+    __atomic_store_n(&gTouchMuteOwner, owner, __ATOMIC_RELEASE);
+    gOidTouchMute = {};
+    gOidTouchMute.oid_parent = &sysctl__machdep_children;
+    gOidTouchMute.oid_number = OID_AUTO;
+    gOidTouchMute.oid_kind = int(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED | CTLFLAG_OID2);
+    gOidTouchMute.oid_name = "erhai_touch_mute";
+    gOidTouchMute.oid_handler = sysctlTouchMute;
+    gOidTouchMute.oid_fmt = "I";
+    gOidTouchMute.oid_descr = "Mute internal touchscreen HID reports (0 normal, 1 muted)";
+    gOidTouchMute.oid_version = SYSCTL_OID_VERSION;
+    sysctl_register_oid(&gOidTouchMute);
+}
+
+void s3910UnregisterMuteSysctl() {
+    sysctl_unregister_oid(&gOidTouchMute);
+    __atomic_store_n(&gTouchMuteOwner, nullptr, __ATOMIC_RELEASE);
+}
 
 bool ErhaiTouchHID::eventServicePublished(void *target, void *, IOService *service, IONotifier *) {
     auto *self = static_cast<ErhaiTouchHID *>(target);

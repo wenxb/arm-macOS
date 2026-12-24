@@ -17,7 +17,9 @@ import zipfile
 PROJECT = Path(__file__).resolve().parents[2]
 BOARD_TOML = runpy.run_path(str(PROJECT / 'tools/device_config.py'))['board_toml'](PROJECT)
 BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/erhai-torch', 'usr/local/bin/erhai-pen',
-            'usr/local/bin/erhai-camera', 'Applications/ErhaiCamera.app/Contents/MacOS/ErhaiCamera',
+            'usr/local/bin/erhai-display', 'usr/local/bin/erhai-camera',
+            'Applications/ErhaiCamera.app/Contents/MacOS/ErhaiCamera',
+            'Applications/ErhaiDisplay.app/Contents/MacOS/ErhaiDisplay',
             'Applications/ErhaiStatus.app/Contents/MacOS/ErhaiStatus',
             'Applications/ErhaiVKeyboard.app/Contents/MacOS/ErhaiVKeyboard',
             'usr/local/bin/erhai-bench', 'usr/local/bin/boot-switch', 'usr/local/libexec/sm8750-usb-shell',
@@ -26,8 +28,10 @@ BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/erhai-torch', 'usr/local/bi
             'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/MacOS/Sm8750VideoService')
 DEV_BINARIES = ('usr/local/bin/erhai-bt-probe', 'usr/local/bin/erhai-abi-probe')
 REQUIRED_RELEASE = (*BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist',
+                    'Applications/ErhaiDisplay.app/Contents/Info.plist',
                     'Applications/ErhaiStatus.app/Contents/Info.plist',
                     'Applications/ErhaiVKeyboard.app/Contents/Info.plist',
+                    'Library/LaunchAgents/org.erhai.display.plist',
                     'Library/LaunchAgents/org.erhai.vkeyboard.plist',
                     'Applications/ErhaiStatus.app/Contents/Resources/AppIcon.icns',
                     'Applications/ErhaiStatus.app/Contents/Resources/en.lproj/Localizable.strings',
@@ -103,7 +107,7 @@ def version():
         PROJECT / 'boot/guard/boot_guard.h',
         PROJECT / 'tools/boot-switch/boot-switch.c',
         PROJECT / 'tools/boot-switch/build.py',
-        *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'camera-extension', 'usb-shell', 'osk', 'thermald', 'bt-probe', 'abi-probe', 'video-service', 'vkeyboard')),
+        *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'camera-extension', 'display-toggle', 'usb-shell', 'osk', 'thermald', 'bt-probe', 'abi-probe', 'video-service', 'vkeyboard')),
         PROJECT / 'drivers/soc/frametrace/FrameTrace.h',
         *pc['sources'](PROJECT / 'drivers/soc/camera', '*.h', recursive=False),
         # The video service's Info.plist is the video driver's decoder list, built from its sources.
@@ -150,6 +154,8 @@ def _container_compile():
     subprocess.run([sys.executable, PROJECT / 'userland/osk/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     subprocess.run([sys.executable, PROJECT / 'userland/vkeyboard/build.py', work], check=True,
+                   env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
+    subprocess.run([sys.executable, PROJECT / 'userland/display-toggle/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     subprocess.run([sys.executable, PROJECT / 'userland/thermald/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))

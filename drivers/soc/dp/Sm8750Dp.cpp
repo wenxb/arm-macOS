@@ -843,7 +843,7 @@ void Sm8750Dp::run()
   }
   note("port events: registered with ErhaiPower (slot %d, %u seen so far)", slot, sm8750_port_seen());
   stage(2, "D2 port events: waiting for DSP notifications");
-  constexpr unsigned kRestoreRetries = 3, kRestoreRetryMs = 100;
+  constexpr unsigned kRestoreRetries = 20, kRestoreRetryMs = 100;
   unsigned restoreRetries = 0;
   uint64_t restoreDue = 0;
   for (;;) {

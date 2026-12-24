@@ -113,6 +113,19 @@ void testArbiterOnePlusPanAndCoexistence()
   CHECK(arb.plan().pin == 4);
   CHECK(arb.plan().admitted == (SM8750_USBC_FN_USB2HOST | SM8750_USBC_FN_DP));
 
+  // USB-C PR_SWAP (provider 0 <-> 1 while partner stays connected UFP): keeps epoch, PAN, and DP admission.
+  const uint64_t preSwapEp = arb.epoch();
+  arb.ucsi(makeObs(1, true, true, true, 2, 1120), 1120);
+  arb.refresh(0, pol.snapshot(1120));
+  CHECK(arb.epoch() == preSwapEp);
+  CHECK(arb.plan().power == 1 && arb.plan().pan == 1 && arb.plan().hpd == 1);
+  CHECK(arb.plan().admitted == (SM8750_USBC_FN_USB2HOST | SM8750_USBC_FN_DP));
+  arb.ucsi(makeObs(1, true, true, false, 2, 1140), 1140);
+  arb.refresh(0, pol.snapshot(1140));
+  CHECK(arb.epoch() == preSwapEp);
+  CHECK(arb.plan().power == 2 && arb.plan().pan == 1 && arb.plan().hpd == 1);
+  CHECK(arb.plan().admitted == (SM8750_USBC_FN_USB2HOST | SM8750_USBC_FN_DP));
+
   // Holding DP failure isolates USB2HOST
   const uint64_t ep = arb.epoch();
   arb.report(SM8750_USBC_FN_DP, ep, SM8750_USBC_HOLDER_HELD, 3);
