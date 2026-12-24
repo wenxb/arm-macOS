@@ -22,7 +22,7 @@ $CXX_BIN -std=c++20 -O1 $FLAGS -I"$OUT" -I"drivers/soc/display/Sm8750Dpu" \
   drivers/soc/display/tests/scaling.cpp -o "$OUT/scaling"
 "$OUT/scaling"
 
-$CXX_BIN -std=c++20 -O1 $FLAGS -I"$OUT" -I"drivers/soc/display/Sm8750Dpu" \
+$CXX_BIN -std=c++20 -O1 $FLAGS -I"$OUT" -I"drivers/common/include" -I"drivers/soc/display/Sm8750Dpu" \
   drivers/soc/display/tests/scanout-state.cpp -o "$OUT/scanout-state"
 "$OUT/scanout-state"
 
@@ -134,7 +134,7 @@ $CXX_BIN -std=c++20 -O1 $FLAGS -I"drivers/soc/display/Sm8750Dpu" \
   "drivers/soc/display/Sm8750Dpu/tests/dpu_clean_host.cpp" -o "$OUT/dpu_clean_host"
 "$OUT/dpu_clean_host"
 
-$CXX_BIN -std=c++20 -O2 $FLAGS -I"$OUT" -I"drivers/soc/display/Sm8750Dpu" \
+$CXX_BIN -std=c++20 -O2 $FLAGS -I"$OUT" -I"drivers/common/include" -I"drivers/soc/display/Sm8750Dpu" \
   "drivers/soc/display/Sm8750Dpu/tests/dpu_flip_host.cpp" -o "$OUT/dpu_flip_host"
 ASAN_OPTIONS=detect_leaks=0 "$OUT/dpu_flip_host"
 

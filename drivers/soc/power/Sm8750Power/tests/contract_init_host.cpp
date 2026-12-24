@@ -185,8 +185,12 @@ static void sharedObservation() {
         CHECK(sm8750_usbc_observe(&p.c,1,1,p.now).status[0]==s.status[0]);
         CHECK(!sm8750_usbc_observe(&p.c,0,1,p.now).valid);
         CHECK(!sm8750_usbc_observe(&p.c,1,0,p.now).valid);
-        p.c.notify_pending=1; CHECK(!sm8750_usbc_observe(&p.c,1,1,p.now).valid);
-        p.c.notify_pending=0; p.c.quarantined=1; CHECK(!sm8750_usbc_observe(&p.c,1,1,p.now).valid);
+        p.c.notify_pending=1; p.c.notify_ms=p.now;
+        CHECK(sm8750_usbc_observe(&p.c,1,1,p.now).valid);
+        CHECK(sm8750_usbc_observe(&p.c,1,1,p.now+SM8750_USBC_NOTIFY_GRACE_MS).valid);
+        CHECK(!sm8750_usbc_observe(&p.c,1,1,p.now+SM8750_USBC_NOTIFY_GRACE_MS+1).valid);
+        p.c.connector_event=1; CHECK(!sm8750_usbc_observe(&p.c,1,1,p.now).valid);
+        p.c.connector_event=0; p.c.notify_pending=0; p.c.quarantined=1; CHECK(!sm8750_usbc_observe(&p.c,1,1,p.now).valid);
         p.c.quarantined=0; sm8750_contract_link(&p.c,0);
         CHECK(!sm8750_usbc_observe(&p.c,1,1,p.now).valid);
         CHECK(sm8750_usbc_observe(&p.c,1,1,p.now).generation!=s.generation);

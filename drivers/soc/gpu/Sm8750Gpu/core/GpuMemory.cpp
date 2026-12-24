@@ -3,6 +3,9 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
 #include <string.h>
+#ifndef ADRENO830_HOST_TEST
+#include <Sm8750SurfaceLock.h>
+#endif
 
 /* The span lists come from the shared data range, where the buffers themselves are: the private one also holds RAM disk chunks and
  * can run out. */
@@ -123,11 +126,23 @@ IOReturn GpuMemory::wire()
 {
     if(!shared_ || wired_)return kIOReturnNotReady;
     /* Direction None is the descriptor's own. Memory another holder prepared for reading only refuses a prepare that may write. */
-    IOReturn status=read_only_?kIOReturnNotWritable:shared_->prepare(kIODirectionNone);
-    if(status && shared_->prepare(kIODirectionOut)==kIOReturnSuccess) {read_only_=true;status=kIOReturnSuccess;}
+    IOReturn status=kIOReturnSuccess;
+    {
+#ifndef ADRENO830_HOST_TEST
+        Sm8750SurfacePrepareGuard surfaceGuard;
+#endif
+        status=read_only_?kIOReturnNotWritable:shared_->prepare(kIODirectionNone);
+        if(status && shared_->prepare(kIODirectionOut)==kIOReturnSuccess) {read_only_=true;status=kIOReturnSuccess;}
+    }
     if(status)return status;
     status=lookUp(shared_,false);
-    if(status) {shared_->complete(kIODirectionNone);return status;}
+    if(status) {
+#ifndef ADRENO830_HOST_TEST
+        Sm8750SurfacePrepareGuard surfaceGuard;
+#endif
+        shared_->complete(kIODirectionNone);
+        return status;
+    }
     wired_=true;
     return kIOReturnSuccess;
 }
@@ -137,8 +152,14 @@ void GpuMemory::unwire()
     if(!wired_)return;
     wired_=false;
     forgetSpans();
-    if(shared_)shared_->complete(kIODirectionNone);
-    else buffer_->complete(kIODirectionNone);
+    if(shared_) {
+#ifndef ADRENO830_HOST_TEST
+        Sm8750SurfacePrepareGuard surfaceGuard;
+#endif
+        shared_->complete(kIODirectionNone);
+    } else {
+        buffer_->complete(kIODirectionNone);
+    }
 }
 
 GpuPurge GpuMemory::purge(GpuPurge state)
