@@ -509,7 +509,7 @@ ssh -o BindInterface="$ncm" erhai@fe80::XXXX%${ncm}
     - 累计 `12,368` 次 UBWC 5.0 压缩 flip，`latch-timeouts=0`、`late-latches=0`、`underruns=0`、`smmu-faults=0`、`decode-errors=0`、`refused-stores=0`、`frames-copied=0`；静止桌面无 DPU 扫描流量，空载电池电流 `-232 mA`；Boot Guard 180 s `healthy`。
 
 ## 2026-12-25 USB-C 扩展坞外接 HDMI 60 FPS + 主屏光标修复 + macOS 原生刷新率切换（实机验证通过）
-- **实机 BOOT**：sha256 `4007a9fdf8bc018bb5d3b8ab97e58e1dff4bb1cc4ec6348c8e1763f758919676`（137,975,668 B，已写 ESP 两处，保留 `BOOT.PREV.BIN` 与 `erhai-sensors.pack` `4b94cb6e…`）。
+- **实机 BOOT**：sha256 `3c8c1dcd142f4dbf40891824cde81f4128bb8e6dc9bc3bcc48a5a01b1f2ba4f7`（137,975,668 B，已写 ESP 两处，保留 `BOOT.PREV.BIN` 与 `erhai-sensors.pack` `4b94cb6e…`）。
 - **根因修复汇总（全部经实机与汇编/寄存器实证）**：
   1. **UCSI `notify_pending` 误断流（`ticket-lost`）**：`drivers/soc/power/Sm8750Power/UsbcObservation.h` 移植 `SM8750_USBC_NOTIFY_GRACE_MS = 1000` 宽限期，消除每 0.8–4.2 s 误掉线。
   2. **SM8750 DPU 12.0 外部 DP 扫描管线（`DpuDpScanout.cpp` / `DpSm8750.cpp` / `DpStream.h`）**：
@@ -527,5 +527,5 @@ ssh -o BindInterface="$ncm" erhai@fe80::XXXX%${ncm}
   5. **主屏无鼠标光标修复**：OnePlus 13 为单链路 2-LM（`DpuCursor` 仅支持 4-LM 且占用 `DMA4`），`NativeGopDisplay` 此前误报 `MaxNumLayers=2` 导致 WindowServer 拆分 Layer 1 光标而被拒；改为单链路或启用外接 DP 时默认 `hwCursor=0`（`MaxNumLayers=1`），WindowServer 由 GPU 直接将光标合入 UBWC Layer 0，主屏 120 Hz 光标恢复正常。
   6. **macOS 系统设置原生刷新率切换**：
      - 主屏（`内建视网膜显示器`）：发布 `TimingElements` `120 Hz (ID 1000, Score 2000)` + `60 Hz (ID 1001, Score 1999)` 与 `IOMFBDisplayRefresh` `60..120 Hz` 区间；`set_digital_out_mode()` 切换 `fVsyncDivider`（1 或 2）对 120 Hz 硬件 TE 整数分频，实机 CoreGraphics `120 -> 60 -> 120 Hz` 切换立即生效（`set_digital_out_mode: panel timing 1001 (120 -> 60 Hz, vsync divider 2)`）。
-     - 外接屏（`HD240QW`）：放开 DPU 刷新率上限至 144 Hz，`Sm8750Dp` 收集同分辨率 EDID 多档刷新率随 `Head` 透传，`NativeGopDisplay-dp` 发布全部 `TimingElements`（实机 `75 / 60 / 50 Hz` 全分辨率均在系统设置与 CoreGraphics 可见，当前锁定模式 `Score=2000` 避免插拔抢切），并支持经 `Sm8750DpSetTiming` 不热拔插原位重定时（已在 `Sm8750Dp.cpp` 补齐 `drainStream()` `release-vbif` 重试与同显示器保留 `fRequestedTimingId`）。
+    - 外接屏（`HD240QW`）：放开 DPU 刷新率上限至 144 Hz，`Sm8750Dp` 收集同分辨率 EDID 多档刷新率随 `Head` 透传，`NativeGopDisplay-dp` 发布全部 `TimingElements`（实机 `75 / 60 / 50 Hz` 全分辨率均在系统设置与 CoreGraphics 可见，当前锁定模式 `Score=2000`），经 `Sm8750DpSetTiming` 不热拔插原位重定时；实机 `3c8c1dcd` 验证 `75 Hz (185590 kHz, gen 2) -> 50 Hz (148500 kHz, gen 3) -> 60 Hz (148500 kHz, gen 4) -> 75 Hz (185590 kHz, gen 5)` 全程 `rc=0`、无需链路重训、单次切换约 `114 ms`、`underruns=0`、`smmu-faults=0`。
 - **实机注意**：无线充垫（`NU1669` online）上插扩展坞会导致 OTG VBUS=0，测试/使用扩展坞需离开无线充；实机已验证正/反双面插入扩展坞、`1920x1080@60 Hz` 清晰流畅桌面 + Realtek `0bda:8153` 有线网卡（`en2`）+ 外接鼠标同时正常工作，`underruns=0`、`smmu-faults=0`。
