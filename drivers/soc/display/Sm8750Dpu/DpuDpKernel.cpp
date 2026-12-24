@@ -84,6 +84,9 @@ struct Bandwidth {
     Sm8750RpmhResult result{};
     const int rc = Sm8750RpmhReadActive(&bus, addr, &value, &result);
     transportFailed |= rc == Sm8750RpmhTimeout || rc == Sm8750RpmhIoError;
+    if (rc)
+      IOLog("Sm8750Dpu: dp MM0 read %#x failed (rc=%d step=%u tcs=%u busy=%#x reg=%#x)\n",
+            addr, rc, result.step, result.tcs, result.busy, result.reg);
     return !rc && value != UINT32_MAX;
   }
 
@@ -94,8 +97,16 @@ struct Bandwidth {
     Sm8750RpmhResult result{};
     const int rc = Sm8750RpmhWriteActive(&bus, &cmd, 1, 1, &result);
     transportFailed |= rc == Sm8750RpmhTimeout || rc == Sm8750RpmhIoError;
-    uint32_t actual;
-    return !rc && read(actual) && !((actual ^ value) & 0x3fffffffu);
+    if (rc)
+      IOLog("Sm8750Dpu: dp MM0 write %#x=%#x failed (rc=%d step=%u tcs=%u busy=%#x)\n",
+            addr, value | (1u << 30), rc, result.step, result.tcs, result.busy);
+    uint32_t actual = 0;
+    if (rc || !read(actual)) return false;
+    if ((actual ^ value) & 0x3fffffffu) {
+      IOLog("Sm8750Dpu: dp MM0 readback mismatch: want=%#x actual=%#x\n", value & 0x3fffffffu, actual);
+      return false;
+    }
+    return true;
   }
 
   bool raise(const Vote &vote)

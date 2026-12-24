@@ -558,12 +558,28 @@ static int transact(Ctx *c, const Sm8750RpmhCmd *cmds, unsigned n, uint32_t wait
     const Layout l = major == 2 ? (Layout){0x10, 0x14, 0x18, 0x1c, 0x30, 20} : (Layout){0x20, 0x24, 0x28, 0x2c, 0x34, 24};
 
     r->step = Sm8750RpmhStepSelect;
-    uint32_t slot;
+    uint32_t slot, irq = 0;
     for (slot = 0; slot < Sm8750RpmhActiveTcs; slot++) {
-        uint32_t b = Sm8750RpmhTcsBase + slot * Sm8750RpmhTcsStride;
-        if (rd(c, b + l.control) || rd(c, b + l.enable) || rd(c, b + l.wait) || (rd(c, RscIrqStatus) & (1u << slot)) ||
-            rd(c, b + l.status) != 1) {
-            r->busy |= 1u << slot;
+        const uint32_t b = Sm8750RpmhTcsBase + slot * Sm8750RpmhTcsStride;
+        const uint32_t sbit = 1u << slot;
+        if (rd(c, b + l.control) || rd(c, b + l.enable) || rd(c, b + l.wait) || (rd(c, RscIrqStatus) & sbit) ||
+            (rd(c, b + l.status) & 1u) != 1u) {
+            r->busy |= sbit;
+            continue;
+        }
+        r->step = Sm8750RpmhStepIrqMask;
+        irq = r->irq_enable = rd(c, RscIrqEnable);
+        int rc = wr_checked(c, RscIrqEnable, irq | sbit);
+        if (rc)
+            return restore_irq(c, sbit, irq, rc);
+        /* A pending bit revealed after arming IRQ_ENABLE belongs to an earlier request:
+         * restore IRQ_ENABLE, mark this slot busy, and try the next ACTIVE TCS. */
+        if (rd(c, RscIrqStatus) & sbit) {
+            rc = restore_irq(c, sbit, irq, Sm8750RpmhBusy);
+            if (rc != Sm8750RpmhBusy)
+                return rc;
+            r->busy |= sbit;
+            r->step = Sm8750RpmhStepSelect;
             continue;
         }
         break;
@@ -573,15 +589,7 @@ static int transact(Ctx *c, const Sm8750RpmhCmd *cmds, unsigned n, uint32_t wait
     r->tcs = slot;
     const uint32_t base = Sm8750RpmhTcsBase + slot * Sm8750RpmhTcsStride, bit = 1u << slot;
     const uint32_t all = (1u << n) - 1;
-
-    r->step = Sm8750RpmhStepIrqMask;
-    const uint32_t irq = r->irq_enable = rd(c, RscIrqEnable);
-    int rc = wr_checked(c, RscIrqEnable, irq | bit);
-    if (rc)
-        return restore_irq(c, bit, irq, rc);
-    /* A pending bit before our trigger belongs to an earlier request. */
-    if (rd(c, RscIrqStatus) & bit)
-        return restore_irq(c, bit, irq, Sm8750RpmhBusy);
+    int rc = Sm8750RpmhOk;
 
     r->step = Sm8750RpmhStepProgram;
     for (unsigned i = 0; !rc && i < n; i++) {
@@ -632,6 +640,8 @@ static int transact(Ctx *c, const Sm8750RpmhCmd *cmds, unsigned n, uint32_t wait
         return restore_irq(c, bit, irq, Sm8750RpmhIoError);
     if (!rc) {
         wr(c, RscIrqClear, bit);
+        for (unsigned i = 0; i < Sm8750RpmhReadbackTries && (rd(c, RscIrqStatus) & bit); i++)
+            c->io->delay(c->io->context, 1);
         if (rd(c, RscIrqStatus) & bit)
             return restore_irq(c, bit, irq, Sm8750RpmhIoError);
     }

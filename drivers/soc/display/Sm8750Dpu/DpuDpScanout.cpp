@@ -117,7 +117,8 @@ bool makeVote(const Connection &c, const Budget &b, Plan &p)
   const uint32_t prefill = vblank < 35 ? 35 : vblank;
   v.addedAverageBps = roundUp(fetch * 120 * prefill, uint64_t(htotal) * 100 * vblank);
   v.dpPixelHz = c.mode.pixelHz / 2;
-  const uint32_t mdp = uint32_t(roundUp(uint64_t(p.width) * pixelHz * 105, uint64_t(htotal) * 100));
+  // In dual-LM split mode (width > kMaxMixerWidth, e.g. 4K60), two layer mixers process the line in parallel.
+  const uint32_t mdp = uint32_t(roundUp(uint64_t(p.width / p.path.count) * pixelHz * 105, uint64_t(htotal) * 100));
   v.minimumMdpHz = mdpOpp(mdp);
 
   const uint64_t ceiling = b.maxAverageBps < kCatalogMaxAverageBps ? b.maxAverageBps : kCatalogMaxAverageBps;

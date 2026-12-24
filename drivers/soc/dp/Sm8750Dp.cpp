@@ -620,15 +620,15 @@ bool Sm8750Dp::trainLink(const PortEvent &e, DpAuxEngine &aux, const DpTrainingT
     setProperty("sm8750-dp-last", "disconnected");
     note("D3: mainlink and AUX stopped, shared route restored");
   } else if (status != DpDiscoveryStatus::Ignored) {
-    snprintf(diag, sizeof diag, "err=%u edid=%u/%u train=%u aux=%u sinks=%u retries=%u combo=%s board=%s restore=%u",
+    snprintf(diag, sizeof diag, "err=%u edid=%u/%u train=%u aux=%u sinks=%u retries=%u combo=%s board=%s mmcx=%s restore=%u",
              unsigned(status), unsigned(result.edidRead), unsigned(result.edidParse), unsigned(result.training.status),
              unsigned(result.training.auxStatus), unsigned(result.sinkCount), unsigned(result.capsRetries),
-             fCombo ? fCombo->lastFailure() : "none", dpBoard().lastFailure(), result.restorePending ? 1u : 0u);
+             fCombo ? fCombo->lastFailure() : "none", dpBoard().lastFailure(), dpBoardMmcxDetail(), result.restorePending ? 1u : 0u);
     setProperty("sm8750-dp-last", diag);
-    note("D3: discovery %u (EDID read %u, parse %u, training %u, AUX %u, sinks %u, caps retries %u; combo=%s board=%s)%s",
+    note("D3: discovery %u (EDID read %u, parse %u, training %u, AUX %u, sinks %u, caps retries %u; combo=%s board=%s mmcx=%s)%s",
          unsigned(status), unsigned(result.edidRead), unsigned(result.edidParse), unsigned(result.training.status),
          unsigned(result.training.auxStatus), unsigned(result.sinkCount), unsigned(result.capsRetries),
-         fCombo ? fCombo->lastFailure() : "none", dpBoard().lastFailure(),
+         fCombo ? fCombo->lastFailure() : "none", dpBoard().lastFailure(), dpBoardMmcxDetail(),
          result.restorePending ? ", shared route restore pending" : "");
   }
   return aux.restorePending();

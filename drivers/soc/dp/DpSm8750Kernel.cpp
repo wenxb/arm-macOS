@@ -32,7 +32,7 @@ IOMemoryMap *gSpmiMaps[3];
 IOMemoryMap *gRpmhMap;
 Sm8750RpmhArc gMmcx;
 bool gMmcxRequested, gMmcxUncertain;
-
+char gMmcxDetail[96] = "none";
 IOMemoryMap *mapRange(uint64_t pa, uint64_t size)
 {
   IODeviceMemory *memory = IODeviceMemory::withRange(pa, size);
@@ -146,20 +146,27 @@ bool loadMmcx()
 {
   if (gRpmhMap) return true;
   auto *db = static_cast<Sm8750CmdDb *>(IOMallocData(sizeof(Sm8750CmdDb)));
-  if (!db) return false;
+  if (!db) {
+    snprintf(gMmcxDetail, sizeof gMmcxDetail, "alloc-db");
+    return false;
+  }
   auto *map = mapRange(sm8750hw::kCmdDb, Sm8750CmdDbBytes);
   bool ok = false;
+  int copyRc = -1, arcRc = -1;
+  unsigned count = 0;
   if (map) {
     const Sm8750RpmhIo io{reinterpret_cast<void *>(map->getVirtualAddress()), rpmhLoad, nullptr, nullptr};
-    unsigned count = 0;
-    ok = !Sm8750CmdDbCopy(&io, db) &&
-         !Sm8750CmdDbArc(db, "mmcx.lvl", &gMmcx.addr, gMmcx.vlvl, &count);
+    copyRc = Sm8750CmdDbCopy(&io, db);
+    if (!copyRc) arcRc = Sm8750CmdDbArc(db, "mmcx.lvl", &gMmcx.addr, gMmcx.vlvl, &count);
+    ok = !copyRc && !arcRc;
     if (ok) gMmcx.count = uint8_t(count);
     map->release();
   }
   IOFreeData(db, sizeof(Sm8750CmdDb));
   gMmcx.present = ok;
   if (ok) gRpmhMap = mapRange(sm8750hw::kRscDrv2, sm8750hw::kRscDrv2Bytes);
+  if (!gRpmhMap)
+    snprintf(gMmcxDetail, sizeof gMmcxDetail, "load(map=%d copy=%d arc=%d cnt=%u)", map ? 1 : 0, copyRc, arcRc, count);
   return gRpmhMap != nullptr;
 }
 
@@ -170,7 +177,10 @@ Sm8750RpmhIo rpmhIo()
 
 bool voteMmcx(void *, bool on)
 {
-  if (gMmcxUncertain) return false;
+  if (gMmcxUncertain) {
+    snprintf(gMmcxDetail, sizeof gMmcxDetail, "uncertain");
+    return false;
+  }
   if (!on && !gMmcxRequested) return true;
   if (!loadMmcx()) return false;
   static const Sm8750MmVotesOps ops{
@@ -186,6 +196,9 @@ bool voteMmcx(void *, bool on)
       Sm8750RpmhResult result{};
       const int rc = Sm8750RpmhWriteActive(&io, &cmd, 1, 1, &result);
       gMmcxUncertain = rc == Sm8750RpmhTimeout || rc == Sm8750RpmhIoError;
+      if (rc)
+        snprintf(gMmcxDetail, sizeof gMmcxDetail, "wr(rc=%d step=%u tcs=%u busy=%#x reg=%#x)",
+                 rc, result.step, result.tcs, result.busy, result.reg);
       return rc;
     },
     [](void *, uint32_t ms) { IOSleep(ms); },
@@ -195,19 +208,33 @@ bool voteMmcx(void *, bool on)
   vote.words = sm8750_mm_votes;
   vote.lock = &sm8750_mm_votes_owner;
   vote.tag = kTag;
-  vote.client = SM8750_MM_DISPLAY;
+  // Keep DP's MMCX need separate from Sm8750Dpu's internal panel slot (SM8750_MM_DISPLAY = 2).
+  vote.client = SM8750_MM_GPU;
   vote.bound_ms = 100;
   vote.floor[SM8750_MM_MMCX] = kMmcxPanelFloor;
   vote.ops = &ops;
   const uint32_t needs[SM8750_MM_RESOURCES] = {0, on ? kMmcxHbr2 : 0u, 0};
-  if (sm8750_mm_votes_update(&vote, 1u << SM8750_MM_MMCX, needs) != Sm8750MmOk) return false;
+  const int vrc = sm8750_mm_votes_update(&vote, 1u << SM8750_MM_MMCX, needs);
+  if (vrc != Sm8750MmOk) {
+    if (vrc != Sm8750MmSend)
+      snprintf(gMmcxDetail, sizeof gMmcxDetail, "mm(rc=%d on=%d)", vrc, on ? 1 : 0);
+    return false;
+  }
   gMmcxRequested = gMmcxRequested || on;
   const auto io = rpmhIo();
   Sm8750RpmhResult result{};
   uint32_t actual = UINT32_MAX;
   const int rc = Sm8750RpmhReadActive(&io, gMmcx.addr, &actual, &result);
   const bool ok = !rc && actual < gMmcx.count && gMmcx.vlvl[actual] >= kMmcxPanelFloor;
-  if (ok && !on) gMmcxRequested = false;
+  if (!ok) {
+    snprintf(gMmcxDetail, sizeof gMmcxDetail, "rd(on=%d rc=%d step=%u tcs=%u busy=%#x act=%#x cnt=%u vl=%#x)",
+             on ? 1 : 0, rc, result.step, result.tcs, result.busy, actual, unsigned(gMmcx.count),
+             actual < gMmcx.count ? unsigned(gMmcx.vlvl[actual]) : 0u);
+  } else {
+    snprintf(gMmcxDetail, sizeof gMmcxDetail, "ok(on=%d act=%u vl=%#x)",
+             on ? 1 : 0, actual, unsigned(gMmcx.vlvl[actual]));
+    if (!on) gMmcxRequested = false;
+  }
   return ok;
 }
 
@@ -233,5 +260,7 @@ int dpBoardOrientation()
   // returning -1 lets DpConnector::dpWitness() rely on live UCSI orientation.
   return -1;
 }
+
+const char *dpBoardMmcxDetail() { return gMmcxDetail; }
 
 } // namespace sm8750dp
