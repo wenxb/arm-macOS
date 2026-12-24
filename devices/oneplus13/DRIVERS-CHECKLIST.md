@@ -62,7 +62,7 @@
 |---|---|---|---|
 | OLED 显示与环境光 | AA569 1440×3168 120 Hz 10-bit 面板；HiDPI 多档、自动亮度、原彩显示 | 显示/GOP framebuffer/DCS 0x51 背光可用；自动亮度/原彩/10-bit 校验未完成（真实 ALS 是 `qti.sensor.wise_rgb` type 33171028 自定义传感器，标准 `android.sensor.light` 已被 OnePlus 关闭） | 接 ALS 与调光曲线，验证自动亮度、原彩显示、HiDPI 各档与系统信息面板参数/10-bit 模式 |
 | DPU / 扫描与翻转 | `drivers/soc/display/`；4-LM DPU、PCC、硬件光标、command-mode 扫描/翻转 | 已修复并验证（2026-12-23）：command-mode path 默认启用（`sm8750-dpu-command=1`），不写 `CTL_START`，沿用 bootloader 的 command-mode frame loop + `CTL_FLUSH` 等待；开发 BOOT 日志 `flip 1..8` 全部 ~11 ms latched、0 refused；clean BOOT `dabf7b43…` SSH `sm8750-dpu-b1b="step 4 serving"`，`latch-timeouts=0/late-latches=0/underruns=0/refused-stores=0`；提交 `988d1c82`；display host tests `2910 checks, 0 failures` | 验证连续高帧率桌面/视频翻转、PCC 与硬件光标/多平面；当前 flips 已由 DPU 承担 |
-| 外接显示器 | USB-C DP Alt Mode / 转 HDMI 扩展坞输出（扩展/镜像/热插拔，INTF_0 独立管线） | 已完成全栈实现与主机测试，实机已就绪（2026-12-24，BOOT `4b06b0e7…`）：`ErhaiPower` USB-C 仲裁器 + `Sm8750Dpu` INTF_0 外屏扫描（`0x24000000` SMMU）+ `NativeGopDisplayPhysicalDp` 可移除第二显示头（`DisplayPortCount=2`）+ `Sm8750Dp`（WCD9395 USBSS、QMP 8-bit 字节复制适配、RBR–HBR3、DP-to-HDMI `DFP_PRESENT`/`SINK_COUNT`/`IRQ_HPD`、`I2C_DEFER` EDID、Pin D 2-lane 带宽降档与 USB2/网口共存）；6 组 ASAN/UBSAN 主机测试全过，实机 `dp waiting/3`、`host waiting/2`、内屏 0 回归 | 插入实体 USB-C 扩展坞（HDMI/DP 显示器 + 网线）验证实机热插拔、外屏分辨率与有线网共存 |
+| 外接显示器 | USB-C DP Alt Mode / 转 HDMI 扩展坞输出（扩展/镜像/热插拔，INTF_0 独立管线） | **未完成（已暂停，待项目重构后继续）**（2026-12-24，BOOT `9b2a0229…`，提交 `699ac0dc9f`）：DP 链路训练（HBR2 2-lane）、HDMI branch/EDID（12 modes）、RPMh/MMCX 与 SMMU `TCR2` 归属校验均已打通，实机插 HDMI 显示器可唤醒收信号，但随后黑屏并触发系统卡死（无 panic 记录）；另见 `NativeGopDisplay.cpp:4350-4364` 外屏 `MaxSrcRectWidthForPipe[0]` 仍沿用内屏 `1920` 上限 | 重构后先用 `sm8750-dp-stream=1`（纯 DPU 彩条）二分隔离硬件扫描与 `NativeGopDisplay`/WindowServer 交互，修完外屏尺寸上限与卡死根因后再验收热插拔/扩展/镜像 |
 | 一线通触控显示器 | 单根 USB-C 同时传 DP + USB 数据 + 触控 | 未验证 | 接 USB-C 触控屏验证画面/触控/USB 同线、触控只作用外屏、最多 10 点 |
 | 内置触屏 / OSK | `devices/oneplus13/drivers/touch/`, `userland/osk/`, `userland/vkeyboard/`；Synaptics S3910 HBP，1440×3168，最多 10 点 | S3910 raw direct-touch 可用；登录窗由 PR #511 强制 0°（日志已确认）；Aqua 已装 `ErhaiVKeyboard` 原生旋转键盘（PR #373 `0b9a0fcd`），当前用户 stock OSK 已关闭 | 登录 Aqua 后确认 `ErhaiVKeyboard` 进程/弹窗与 270° 点按；实测双指缩放/多指手势与笔/手套模式 |
 | 主动笔 | `devices/oneplus13/drivers/touch/`, `userland/stylus/`；S3910 笔协议 | 未移植；需确认 OnePlus 13 是否支持主动笔 | 确认硬件/协议后补笔事件、压感、侧键与悬浮；无硬件则标 N/A |
@@ -91,7 +91,7 @@
 | iPhone 镜像 | macOS 连续互通：在 OnePlus 13 的 macOS 上查看/操作 iPhone | 待验证 | Wi‑Fi/BT 稳定后验证配对、显示与操作 iPhone |
 | iPad 随航 / Sidecar | macOS 连续互通：iPad 作为第二屏幕 | 待验证 | 验证有线/无线 Sidecar 扩展与触控输入 |
 | 接力 / Handoff | macOS 连续互通：文档/网页跨设备继续 | 待验证 | Wi‑Fi/BT/AWDL 就绪后验证 Handoff |
-| USB 2.0 / 3.x 外设 | `drivers/soc/usb/`；DWC3 host/device 角色、NCM、USB Hub、有线网卡（RTL8153/ASIX/CDC-ECM/NCM） | NCM + 调试 ACM 可用；`Sm8750UsbHost`（`handoff=6`、`a2=1`）已接入 `Sm8750UsbComboLease` 与 `ErhaiPower` 仲裁器，`Sm8750UsbHostStackA2` + `desktop-kc-keep.txt` 已内置 `AppleUSBXHCI`/`AppleUSBHub`/`cdc.ncm`/`cdc.ecm`/`ethernet.asix`/`realtek8153patcher`，实机 `host waiting/2` 就绪 | 插入实体扩展坞验证有线网卡 DHCP/吞吐、键鼠/U 盘与 Pin D 外接显示器并行工作 |
+| USB 2.0 / 3.x 外设 | `drivers/soc/usb/`；DWC3 host/device 角色、NCM、USB Hub、有线网卡（RTL8153/ASIX/CDC-ECM/NCM） | 已验证有线网卡与 USB Hub（2026-12-24）：NCM + 调试 ACM 可用；`Sm8750UsbHost`（`handoff=6`、`a2=1`）已接入 `Sm8750UsbComboLease` 与 `ErhaiPower` 仲裁器，实机插入 USB-C 扩展坞后 Realtek `0bda:8153` 有线网卡（`en2`）与 USB Hub 正常工作 | 待外接显示器卡死问题在重构后解决，再复测有线网与 DP 画面长期并行稳定性及吞吐 |
 | USB4 / 雷电 | USB4/Thunderbolt 控制器、40 Gb/s、热插拔、网络/TCP | 待确认硬件能力；OnePlus 13 / SM8750 未见 USB4/雷电控制器 | 查证 DWC3/QMP 的实际能力；若有则验证链路/热插拔，若无则标硬件不支持 |
 
 ### 存储、电源与睡眠
