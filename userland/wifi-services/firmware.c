@@ -14,20 +14,26 @@ static const struct firmware_file firmware[] = {
 #include "WifiFiles.inc"
 };
 
-static CFDataRef read_range(const struct firmware_file *file, size_t offset, size_t length)
+static CFDataRef read_range(const struct firmware_file *file, size_t offset, size_t length, int exact_size)
 {
     char path[128];
     snprintf(path, sizeof(path), "/Library/Firmware/WCN7860/%s", file->name);
     FILE *fp = fopen(path, "rb");
     if (!fp) { perror(path); return NULL; }
     CFMutableDataRef data = NULL;
-    if (fseek(fp, 0, SEEK_END) == 0 && ftell(fp) == (long)file->size && fseek(fp, (long)offset, SEEK_SET) == 0)
-        data = CFDataCreateMutable(NULL, length);
-    if (data) {
-        CFDataSetLength(data, length);
-        if (fread(CFDataGetMutableBytePtr(data), 1, length, fp) != length) {
-            CFRelease(data);
-            data = NULL;
+    long fsize = -1;
+    if (fseek(fp, 0, SEEK_END) == 0) fsize = ftell(fp);
+    if (fsize > 0 && (!exact_size || fsize == (long)file->size)) {
+        size_t want = exact_size ? length : (size_t)fsize;
+        if (want <= (1u << 20) * 8u && fseek(fp, (long)offset, SEEK_SET) == 0) {
+            data = CFDataCreateMutable(NULL, want);
+            if (data) {
+                CFDataSetLength(data, want);
+                if (fread(CFDataGetMutableBytePtr(data), 1, want, fp) != want) {
+                    CFRelease(data);
+                    data = NULL;
+                }
+            }
         }
     }
     fclose(fp);
@@ -55,7 +61,7 @@ static int send_firmware(io_service_t wifi)
         for (size_t i = 0; i < count; ++i) {
             const struct firmware_file *file = &firmware[i];
             if (file != amss && !final) continue;
-            CFDataRef data = read_range(file, file == amss ? offset : 0, file == amss ? part : file->size);
+            CFDataRef data = read_range(file, file == amss ? offset : 0, file == amss ? part : file->size, file == amss);
             CFStringRef key = CFStringCreateWithCString(NULL, file->name, kCFStringEncodingASCII);
             if (data && key) CFDictionarySetValue(files, key, data);
             if (data) CFRelease(data);

@@ -143,12 +143,14 @@ void testStatusInFlight()
 
   p.now += 100;
   p.notify();
-  check(m.pass(p) == SwitchAction::none && !m.fresh, "a notification pending: the snapshot is not fresh ...");
+  check(m.pass(p) == SwitchAction::none && m.fresh, "a notification within grace keeps the snapshot fresh ...");
   check(m.hosting() && m.clean(), "... and the session goes on, nothing held against the connection");
+  p.now += SM8750_USBC_NOTIFY_GRACE_MS + 1;
+  check(m.pass(p) == SwitchAction::none && !m.fresh, "a notification past grace: the snapshot is not fresh ...");
+  check(m.hosting() && m.clean(), "... and the session still goes on, nothing held against the connection");
   p.now += 100;
   p.commandComplete();
   check(m.pass(p) == SwitchAction::none && m.fresh && m.hosting() && m.clean(), "the notification a command's completion: the session goes on");
-
   p.now += 5000;
   p.notify();
   m.pass(p);

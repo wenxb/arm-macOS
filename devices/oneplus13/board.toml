@@ -273,14 +273,13 @@ sha256 = "5360d1b26c3b2458f3df30a0c690a17bc0f4b6952f36b805810061ff9be7995b"
 
 [[wifi.firmware]]
 name = "bdwlan.elf"
-size = 125264
-sha256 = "5cbfe14329b1db894cb621fb3d65b161014f5d51594b44690b9466fe406ef953"
+size = 125328
+sha256 = "b95a047cda7ab3d23010f7cdc0dd031bc865fbf369191a55df6a44a574d4cccd"
 
 [[wifi.firmware]]
 name = "regdb.bin"
 size = 24278
-sha256 = "3e6136068496e6ea03bb1fec4cf84c418fd72687104aeda2f5930d5407e815be"
-
+sha256 = "353df6eb96be7f4c8406f313020d2b52c55905908eacc056b880202801f4a429"
 [[wifi.firmware]]
 name = "qdss_trace_config_v2.cfg"
 size = 6241

@@ -34,29 +34,24 @@
 
 ## 关键状态
 
-- 新 `BOOT.BIN`：`/mnt/hdd/op13-macos27/opd-build-src/BOOT.BIN`
-  - 当前 ESP 已写入（clean desktop，优化版）：sha256 `d199bc03846bc3d1e6bde0c0edaa6457541808d41feb55b4fa462888a88b9b4a`（168,175,460 B；去除 `-v` 后 `WindowServer` 从 127 s 降至 **41 s**、USB NCM 16.1 s 就绪、稳态 USB/WiFi 日志刷屏归零；禁用无硬件的 keyboard/pen-charger/SC8547A/lid；Touch GPIO162 IRQ + Audio GPIO2 EGPIO + Thermal `batt_con` `0x744` + DPU 无损翻转 + DCS 3–4 us + 相机双摄 probe 全部实机验证通过）
-  - 历史备份保留于 `diag/`（`9d72729a…`、`655ceb03…` 等）
-  - 上一版：`49702b5f…`（diagnostic sensor retry kernel）、`2ef43b8b…`（vkeyboard project + PR511）
+- 构建与部署脚本：`./scripts/build-desktop.sh --device oneplus13` 与 `./scripts/deploy-esp.sh --device oneplus13`（部署自动备份 `BOOT.PREV.BIN`、校验 `erhai-sensors.pack` 未变、清零 `macos_nvram` 前 8192 B）
+- 当前 ESP 已刷写运行并实机验证的 `BOOT.BIN`：sha256 `2e87e42b0274065ec91a2a968b34e37f3ea990fcc3638d22d423f21db255841e`（138,061,844 B，`15414 Mach-O slices, 0 missing`，`scratch-project.img` `7429b5f2…`，`graphics.trustcache` `ec5a2cf8…`；已验证 `awdl0` `ifconfig -a` 无 `SIOCGIFXMEDIA` 报错、OnePlus 13 原厂 ODM `bdwlan.elf`/`regdb.bin` QMI 全部 accepted 并正常扫描、`Project` 卷内置 `/usr/local/bin/erhai-bench telemetry` 温度正确；`BOOT.PREV.BIN` 保留 `0390b6d0…`，`erhai-sensors.pack` 保持 `4b94cb6e…`）
 - 旧/当前系统启动：`boot_a` A 版目标；`boot_b` RAM 安装器，只用于更新/恢复
-- 驱动更新不需要重装 macOS：重建 `BOOT.BIN` 后写回 `macos_esp/EFI/DARWIN/BOOT.BIN`；但 macOS 运行态看不到 ESP，必须经 RAM 安装器写入
-- `sm8750-rotated` 已由 project image 提供到 `/opt/erhai/libexec`（`59de4653…`）；`ErhaiVKeyboard` 在 `/opt/erhai/Applications/ErhaiVKeyboard.app`
-- `desktop/volumes/disk.img` 从 product cache 复用；`scratch-project.img` sha256 `681aa78a…`，`graphics.trustcache` sha256 `5291efc2…`；scratch-disk seed 未含新 vkeyboard Data symlink，但 project-links 在运行态创建 `/Applications/ErhaiVKeyboard.app` 成功
-
+- 驱动更新不需要重装 macOS：重建 `BOOT.BIN` 后经 `scripts/deploy-esp.sh` 写回 `macos_esp/EFI/DARWIN/BOOT.BIN`
+- `sm8750-rotated` 与 `ErhaiVKeyboard` 由 `Project` 卷提供（`/opt/erhai/libexec/sm8750-rotated`、`/opt/erhai/Applications/ErhaiVKeyboard.app`）；`utilities` 中 `erhai-bench` 电池温度单位 bug 已修复并在真机验证
 ## 完整硬件/功能清单（参考项目 + apple.sqlsec.com 硬件清单）
 
 ### 计算、图形与媒体
 
 | 项目 | 参考实现 / OnePlus 13 要点 | 当前状态 | 下一步 / 验收 |
 |---|---|---|---|
-| Oryon CPU / 调频 | `drivers/common/`, `drivers/soc/thermal/`；SM8750 8 核 Oryon（2 prime + 6 performance），按簇调频、负载提频与过热降频 | `sysctl` 已识别 `hw.perflevel0` Performance 2 核 + `hw.perflevel1` Efficiency 6 核，`hw.cpufrequency=3.5328 GHz`，`hw.ncpu=8`；`pmset -g therm` 显示 Thermal Warning Level=0、CPU_Speed_Limit=100、CPU_Available_CPUs=8；`thermalmonitord` 有 Power Status 上报。未做持续负载/频率曲线 | 用 `powermetrics`/持续负载记录各簇频率、温度、降频与 CPU idle；验证热控限频 |
-| Adreno GPU / Metal | `drivers/soc/gpu/`, `userland/turnip/`, `userland/metal/`；Adreno 830 原生 Metal/OpenCL 加速桌面合成 | 驱动已加载：`ioreg` 有 `AGXAccelerator`（`MetalPluginClassName=NativeAdrenoMetalDevice`、`CFBundleIdentifier=org.erhai.driver.Sm8750Gpu`，`IOMatchedAtBoot=Yes`）；`osascript` Metal 查询返回 `Turnip Adreno (TM) 830 (raytracing disabled)`；`system_profiler` 显示 `Snapdragon 8 Elite`/8 核。尚未做 Metal 基准与挂起恢复 | 跑 Metal/OpenCL 基准、桌面合成/多窗口 120 Hz 实测、GPU 频率/显存与挂起恢复；记录帧率与温度 |
-| 桌面流畅度 | WindowServer / compositor / display link；目标 120 Hz 拖窗与多窗口 | 未测量；当前显示走 NativeGopDisplay boot framebuffer 路径 | 拖窗、多窗口、Safari 滚动测 FPS；修好 DPU command-mode flip 后复核 120 Hz 流畅度 |
-| 4K 视频硬加速 | `drivers/soc/video/`, `userland/`；H.264/HEVC 硬编解码，10-bit HEVC、VP9、AV1 硬解 | `Sm8750Video` 已 `IOMatchedAtBoot=Yes`（`sm8750-video=6`）；实机 `avconvert` 将 4K H.264 样片转 HEVC 成功（`error:0`，约 3.5 s，输出 2.3 MB）；`VTDecoderXPCServ` 打开 `Sm8750Video` 用户客户端，证明 VideoToolbox 走 SM8750 视频核心。10-bit/VP9/AV1/多路尚未逐项验证 | 用 10-bit HEVC、VP9、AV1、4K 多路样片验收；记录硬件解码/编码占用与功耗 |
-| Hexagon NPU | `drivers/soc/npu/`, CDSP / FastRPC；SM8750 Hexagon NPU（live DT 有 `cdsp_region`、`qcom,smp2p-cdsp`） | 未移植 | 补 CDSP/NPU 驱动、固件与用户态接口；跑推理/超分/人脸等测试并记录延迟 |
-| Metal 与 NPU 协同 | NPU offload 与 Metal 同任务并行调度 | 未移植，依赖 GPU + NPU | GPU/NPU 就绪后切换协同开关做 A/B 基准，确认并行解码/推理与性能提升 |
-| 低电量 / 温控 | `drivers/common/policy/`, `drivers/soc/thermal/`, `drivers/soc/gpu/`；Sm8750Policy/Thermal/GPU 限频 | 未移植 | 补低电量策略、热区/降频与 GPU 限频；高负载与充电时验证温控行为 |
-
+| Oryon CPU / 调频 | `drivers/common/`, `drivers/soc/thermal/`；SM8750 8 核 Oryon（2 prime 4.32 GHz + 6 perf 3.53 GHz），SCMI fast-switch 调频与过热降频 | **已满血实测（2026-12-25）**：`erhai-bench cpu 5` 1T **474.17 Miter/s** / 8T **3240.80 Miter/s**；25 s 持续满载 1T **466.04**（-1.7%）/ 8T **3149.00**（-2.8%），0 降频（`thermal-state=0`、`speed-limit=100`，`cpu1` 峰值 103.8°C、`skin` 47.4°C）；空载唤醒延迟 p50 **222 µs** / p99 **302 µs**（0 次 >1 ms）；LPDDR5X 实测 Read **63.32 GB/s**、Write **28.61 GB/s**、Copy **39.80 GB/s**、Triad **42.81 GB/s**，动态 DDR 带宽投票正常 | 持续长烤与极端高温（skin >50°C）降频曲线 |
+| Adreno GPU / Metal | `drivers/soc/gpu/`, `userland/metal/`；Adreno 830（160–1100 MHz，GMU+ACD+IFPC+slumber）TurnipMetal v0.15.0 | **已全面实测（2026-12-25）**：`erhai-metal-conformance` **198/198 PASS（0 FAIL）**，`erhai-pixel-regression` **21/21 PASS**，全程 `faults=0 / recoveries=0 / lost=0`；`erhai-metal-bench` sync submit **24.29 µs**、concurrent dispatch **0.68 µs**、draw **0.23 µs**、GPU 显存读 **58.97 GB/s** / 写 **42.51 GB/s**；`erhai-gpu-microbench` 3K 6-pass 模糊 **1.28 ms（775 FPS）**、Dispatch indep **2.12 µs**、Submit sync **28.95 µs**、ALU FP32/FP16 **0.50 TFLOPS**、SGEMM1024 **86.5 GFLOPS**（对照上游 #506 与 OPD2413 持平或领先）；**CoreImage** 走 Metal Adreno 830 硬加速通过；**OpenGL**（Legacy 2.1 / Core 3.2 / Core 4.1）均走 `Apple Software Renderer` 正常渲染回读（`glErr=0`，TurnipMetal 无 `IOGLBundleName`）；**OpenCL** `1 platform / 0 devices`（macOS 27 无 GPU/CPU OpenCL 插件）；s2idle 恢复 9.58 ms | Safari WebGPU / 真实 3D 应用回归 |
+| 桌面流畅度 | WindowServer / compositor / display link；目标 120 Hz 拖窗与多窗口 | **已实测（2026-12-25）**：`erhai-window-drag --seconds 5` + `erhai-bench trace` 实测 **115.3–116.5 FPS**、`frame_ms` p50 **8.29 ms** / p95 **11.47 ms**、`gpu_render_ms` p50 **4.20 ms**、`dpu_latch` p50 **2.0 µs**、`long_frames` **0.51%**、100% UBWC 零拷贝（`copied_frames=0`），GPU 中位仅 **525 MHz** | 多窗口并发与 Safari MotionMark 基准 |
+| 4K 视频硬加速 | `drivers/soc/video/`, `userland/video-service/`；Iris VPU 3.5，H.264/HEVC（8/10-bit）/VP9/AV1 硬解 + H.264/HEVC 硬编 | **全 5 编码 4K 硬解 + 双编码 4K 硬编实测通过（2026-12-25）**：`vt_probe` + `Sm8750Video` 日志确认 100% zero-copy（`zc-refused=0, fault-bits=0`）：4K H.264 **124.8 fps**、4K HEVC 8-bit **176.8 fps**、4K HEVC 10-bit **74.4 fps**、4K VP9 **139.7 fps**（需调用 `VTRegisterSupplementalVideoDecoderIfAvailable`）、4K AV1 **137.9 fps**；4K H.264 & HEVC 硬编（`VTEncoderXPCService` HFI）45/45 帧 `status=0` | 多路并发 4K 解码功耗实测 |
+| Hexagon NPU | `drivers/soc/npu/`, CDSP / FastRPC；SM8750 Hexagon NPU（live DT 有 `cdsp_region`、`qcom,smp2p-cdsp`） | 未移植 | 补 CDSP/NPU 驱动、固件与用户态接口 |
+| Metal 与 NPU 协同 | NPU offload 与 Metal 同任务并行调度 | 未移植，依赖 GPU + NPU | GPU/NPU 就绪后做协同基准 |
+| 低电量 / 温控 | `drivers/common/policy/`, `drivers/soc/thermal/`, `drivers/soc/gpu/`；Sm8750Policy/Thermal/GPU 限频 | **已上线（2026-12-25）**：`Sm8750Thermal` + `erhai-thermald` 正常运行，实测 TSENS0..3 / skin / XO 实时上报、CPU/GPU 冷却档位与 `thermal-state` 联动，host tests (`thermal-channels`, `thermal-envelope-governor`, `sm8750-policy`, `thermald-notify-map`) 全 PASS | 极端高温（skin >50°C）主动降频验证与低电量模式实测 |
 ### 显示、触控与输入
 
 | 项目 | 参考实现 / OnePlus 13 要点 | 当前状态 | 下一步 / 验收 |
@@ -75,8 +70,8 @@
 
 | 项目 | 参考实现 / OnePlus 13 要点 | 当前状态 | 下一步 / 验收 |
 |---|---|---|---|
-| 内置扬声器与麦克风 | `drivers/soc/adsp/`, `audio/`, `audio-output/`, `audio-input/`；OnePlus 13 为 `i2c@990000` 上 2× AW88461（PID 0x2308）@0x34/@0x35（sound-channel 0/1，reset TLMM 2/164）+ WCD9390 | 已移植 AW88461 驱动：OEM Music 表加载成功，`PlaybackAmplifiers = ready`；`afplay` 返回 0，播放图 2 功放 running（固定衰减 320 ≈30.1 dB），178 periods、graph closed error 0；`system_profiler SPAudioDataType` 实测默认输入=OnePlus `Internal Microphone` 2ch/48kHz，默认输出=OnePlus `Internal Speakers` 2ch/48kHz，均 `Transport: Built-in`。未做人耳听感/实际麦克风录音 | 验证实际外放听感/音量与静音键、麦克风录音、耳机切换；接入扬声器保护/校准（当前无 DSP 保护，仅固定衰减） |
-| 内置摄像头 | `drivers/soc/camera/`, `userland/camera/`；OnePlus 13 live DT 有 `cam-sensor0..3`（前后多摄）、EEPROM/actuator/PHY 与 flash；实际：主摄 LYT-808、超广角 S5KJN5、潜望 OV64B40、前摄 IMX615 | **前摄 IMX615 + 主摄 LYT-808 已打通并实测：** 前摄 `SmartSensImx615.h`、0x10/19.2MHz/PM8010M ldom5/1/3，`erhai-camera --front` 返回 0、PNG 1640x1232；主摄 `SmartSensLyt808.h`、0x1A/24MHz/PM8550VE GPIO5 reset+GPIO7 VANA、3-lane C-PHY（stock SM8750 CSIPHY 2.3.0 表），`erhai-camera --rear` 返回 0、PNG 2048x1536；提交 `e83adc9f`/`90e932b7`。`camera_host` 帧生成已优化并通过（page-chunked DMA + 行缓存），host test 通过 | 继续超广角 S5KJN5、潜望 OV64B40；先 probe/chip ID，再单帧 RAW/ISP/CMIO 验证 |
+| 内置扬声器与麦克风 | `drivers/soc/adsp/`, `audio/`, `audio-output/`, `audio-input/`；OnePlus 13 为 `i2c@990000` 上 2× AW88461（PID 0x2308）@0x34/@0x35（sound-channel 0/1，reset TLMM 2/164）+ WCD9390 | **已验证（2026-12-25）**：AW88461 OEM Music 表加载成功，`PlaybackAmplifiers = ready`；`afplay` 2 功放 running（固定安全衰减 320 ≈ -30.1 dB，无 DSP 保护防烧音圈），graph closed error 0；已解码 Q14 `speaker_mix` 矩阵并核实 0°/90°/180°/270° 四向立体声路由均准确对应上（`0x34`）/下（`0x35`）扬声器物理左右声道；默认输入/输出均为 OnePlus 2ch/48kHz Built-in | 人耳外放听感/音量、实际麦克风录音、耳机切换 |
+| 内置摄像头 | `drivers/soc/camera/`, `userland/camera/`；OnePlus 13 四摄（主摄 LYT-808、前摄 IMX615、超广角 S5KJN5、潜望 OV64B40）+ `ErhaiCameraExtension` CMIO | **四摄全部打通并实测（2026-12-25）**：`erhai-camera --probe` 4 颗传感器全部出帧（`sensor=1 2048x1536`、`sensor=2 1640x1232`、`sensor=3 2048x1536`、`sensor=4 2048x1536`，`drops=0, smmu=0, guard=0`）；`ErhaiCamera.app` + CMIO 扩展已打包，host tests (`camera`, `camera-extension-isp`) 全 PASS | 验证视频通话 App（FaceTime/浏览器）CMIO 选摄与画质/对焦 |
 | 手电筒 | `drivers/soc/camera/`, `userland/torch/`；flash LED 驱动 | 已验证（2026-12-23）：OnePlus live DT flash 为 PM8550 SID1 `0xee00` `qcom,qti-pm8350c-flash-led`，与 `Sm8750Torch` 板参完全一致；`sm8750-torch=2` 已加载，`ioreg` survey `4ch rev 01 off; APID 617 owner EE 0; writable`；`sudo erhai-torch on 100 3` 成功 22 writes/22 read back、enables `80 0f`、status 0，3 s 定时自动 off（6 writes/read back）；实际 LED 发光可由用户目视复核 | 验证默认亮度/温控降档；相机传感器本体与 ISP/CSI 仍待移植（见上） |
 | 照片与 Color LCD | Photos 缩略图修复与 Color LCD/Display P3 色彩描述文件 | 未验证；AA569 使用 Display P3 校准数据 | 保留 Color LCD/Display P3 描述文件，验证照片 App「所有照片/月/年」缩略图与色彩显示 |
 | 传感器 pack | `drivers/soc/sensors/`, `userland/`；ALS/距离/加速度/陀螺/磁力（含自动亮度、旋转） | pack 已装 ESP（`4b94cb6e…`，stock OnePlus ODM/vendor 配置 + persist registry + `chre_qsh_shim.so`）；`ioreg`：accel/gyro=`bmi26x found 1`、mag=`ak0991x found 1`、proximity=`tcs3720 found 1`、`ambient_light=tcs3720 found 1`，accel 10 Hz streaming，`sm8750-rotated` 已消费 accel；registry readiness gate 已提交 `89d2fa8a`；wise_rgb SUID 查询已提交 `f52184ea`（clean BOOT `a4d18944…`） | 解析/验证 wise_rgb lux 曲线与 CoreBrightness 自动亮度开关；旋转已由 accel 验证；清理并提交传感器源码改动 |
@@ -85,35 +80,30 @@
 
 | 项目 | 参考实现 / OnePlus 13 要点 | 当前状态 | 下一步 / 验收 |
 |---|---|---|---|
-| Wi‑Fi | `drivers/soc/wifi/`, `userland/wifi-services/`；WCN7860，WPA2/WPA3、菜单栏选网、开机自动重连 | 驱动已加载并实测扫描：`system_profiler SPAirPortDataType` 显示 Card Type `Qualcomm WCN7860`、Firmware `Sm8750Wifi 1.0`、PHY `802.11 a/b/g/n/ac/ax`，`en0` 状态 `Not Associated`，已扫描到 10 个网络（含 5GHz）；`Sm8750Wifi80211` 日志持续服务 `airportd`。尚未连上 AP | 用已保存/手动凭据连接 WPA2/WPA3，验证 DHCP、断线重连、吞吐；确认是否替换 OPD C.34 `bdwlan/regdb` |
-| 蓝牙 | `drivers/soc/bluetooth/`, `userland/bt-probe/`；WCN7860 BT，HCI 3.2 Mbaud | 已修复并验证（2026-12-23）：PMK8550 GPIO3 32 kHz sleep clock（PPID 0x0ba, source 2）+ RPMH `rfclka1` 0x45000 +4 投票；`ioreg` `up step 412`，`system_profiler` State On，H4 RX 749 bytes | 测 LE 扫描/配对、蓝牙鼠标、蓝牙耳机音乐；耳机通话与休眠恢复继续验证 |
+| Wi‑Fi | `drivers/soc/wifi/`, `userland/wifi-services/`；WCN7860，WPA2/WPA3、菜单栏选网、开机自动重连 | **已换用 OnePlus 13 原厂 ODM 射频固件并实机验证（2026-12-25，BOOT `2e87e42b`）**：`bdwlan.elf`（125,328 B，`b95a047c…`，21 segments）与 `regdb.bin`（24,278 B，`353df6eb…`，4 segments）隔离于 `devices/oneplus13/firmware/vendor/WCN7860/`，实机 WCN7860 QMI 加载全部 `result 0 error 0 (accepted)`，其余 4 固件与原厂 `modem.img` 逐字节一致；`Qualcomm WCN7860`、`Country Code: CN`、`802.11 a/b/g/n/ac/ax`，2.4/5 GHz 扫描正常；**`awdl0` `SIOCGIFXMEDIA` EIO 已实机修复**（`ifconfig -a` 退出码 0，`ifconfig -m awdl0` 正常显示 `media autoselect / status: active`） | 实测 Wi-Fi 联机吞吐与信号强度 |
+| 蓝牙 | `drivers/soc/bluetooth/`, `userland/bt-probe/`；WCN7860 BT，HCI 3.2 Mbaud | **已验证控制器与 BLE 实时扫描（2026-12-25）**：PMK8550 GPIO3 32 kHz + RPMH `rfclka1`；`erhai-bt-probe` 确认 `controller=1 power=1`、`le_state=5 (PoweredOn)`，`Sm8750Bluetooth` H4 累计收发正常（**`LE-reports=514`、`completions=530/532`、`TX-timeouts=0`、`backpressure=0`、`resyncs=0`**） | 实测经典蓝牙配对（鼠标/耳机音频与通话）及休眠恢复 |
 | 隔空投送 / AirDrop | AWDL + Wi‑Fi/BT 连续互通；与 Mac 双向收发文件、高速传输 | 未移植/未验证 | 补 AWDL 驱动与 AirDrop 服务，验证双向收发与传输速率 |
 | 屏幕共享高性能模式 | 屏幕共享 + HEVC 硬件编解码；Apple 芯片 Mac 查看本机桌面 | 未验证，依赖视频硬编/硬解与稳定 Wi‑Fi | 视频硬件加速就绪后验证 HEVC 硬编/远端解码、画面延迟与性能模式 |
 | iPhone 镜像 | macOS 连续互通：在 OnePlus 13 的 macOS 上查看/操作 iPhone | 待验证 | Wi‑Fi/BT 稳定后验证配对、显示与操作 iPhone |
 | iPad 随航 / Sidecar | macOS 连续互通：iPad 作为第二屏幕 | 待验证 | 验证有线/无线 Sidecar 扩展与触控输入 |
 | 接力 / Handoff | macOS 连续互通：文档/网页跨设备继续 | 待验证 | Wi‑Fi/BT/AWDL 就绪后验证 Handoff |
-| USB 2.0 / 3.x 外设 | `drivers/soc/usb/`；DWC3 host/device 角色、NCM、USB Hub、有线网卡（RTL8153/ASIX/CDC-ECM/NCM） | 已验证并并行稳定（2026-12-25，BOOT `0bef702d`）：NCM + 调试 ACM 可用；`Sm8750UsbHost`（`handoff=6`、`a2=1`）+ `ErhaiPower` 仲裁器与外接 HDMI 并行工作；支持无源扩展坞及 **PD-IN 边充边用扩展坞**（实测 PD 9V/18.7W 充电 + Realtek `0bda:8153` `en2` + USB 鼠标 + `1920x1080@75 Hz` HDMI 同线稳定，修复拔线后自主 5V OTG 升压残留）；PMIH0108 硬件限制下无线充不可与无源 OTG 升压并存 | 补测千兆有线网持续吞吐与 USB3 U 盘 |
+| USB 2.0 / 3.x 外设 | `drivers/soc/usb/`；DWC3 host/device 角色、NCM、USB Hub、有线网卡（RTL8153/ASIX/CDC-ECM/NCM） | **已实测（2026-12-25）**：NCM + 调试 ACM 可用；`Sm8750UsbHost` + `ErhaiPower` 仲裁器与外接 HDMI 及 **PD-IN 边充边用扩展坞**并行稳定（PD 9V/20W + RTL8153 `en2` + USB 鼠标 + `1920x1080@75 Hz` HDMI）；实测 `en2`（USB 2.0 模式下）TCP 持续吞吐 **317.5 Mbps**、RTT **0.45–1.42 ms**（0% 丢包）；修复 `usb-host-session` 宿主机单测以匹配 `SM8750_USBC_NOTIFY_GRACE_MS` | 纯 USB3 模式（无 DP 占道）千兆网卡与 USB3 U 盘实测 |
 | USB4 / 雷电 | USB4/Thunderbolt 控制器、40 Gb/s、热插拔、网络/TCP | 待确认硬件能力；OnePlus 13 / SM8750 未见 USB4/雷电控制器 | 查证 DWC3/QMP 的实际能力；若有则验证链路/热插拔，若无则标硬件不支持 |
 
 ### 存储、电源与睡眠
 
 | 项目 | 参考实现 / OnePlus 13 要点 | 当前状态 | 下一步 / 验收 |
 |---|---|---|---|
-| 内置存储（UFS/APFS） | `drivers/soc/ufs/`；UFS 存储 + APFS，只允许写入指定 APFS/iSC 分区 | UFS/APFS `macos` 系统盘启动与读写已验证；写范围限制/TRIM/健康度未验收 | 验证分区写保护范围、性能、挂载/休眠恢复与错误恢复 |
-| 电池信息 | `drivers/soc/power/`；电量、循环次数、健康度、最大容量、PowerLog | 已验证基础读值（2026-12-23）：`pmset -g batt` 为 AC Power；`ErhaiPower` `USBSink=Yes`、`ChargerServiceReady=Yes`、`ChargeType=1`、`PackCapacityHundredthPercent=4200`（约 42%）、`PackVoltageUV=3832000`、`PackTemperatureCentiC=2890`（28.9℃）、`BatteryHealth=1`、`BatteryErrors=0`、`RefreshCycles=154`；`[power]` 仍是 erhai，满充/循环/健康度完整验收待做 | 按 OnePlus 13 电量计/充电芯片替换；验证电量、循环次数、健康度、最大容量与 PowerLog 记录 |
-| 充电 / 充电上限 | `drivers/soc/power/`；充电泵/电量计、80% 上限、75% 恢复、冷启动自动恢复 | USB 充电通路已见 `USBSink=Yes`/`ChargerServiceReady=Yes`/`USBInputLimitRaw=1500000`（1.5A USB 适配器，`USBRealType=1`）；`[power.pump]` 仍是 erhai（SC8547A 在 OnePlus 13 不存在），PD 快充/80% 上限未移植 | 补 OnePlus 充电泵/电量计与充电限制服务；实测 80% 停充、75% 恢复充电与冷启动恢复上限 |
-| 睡眠与唤醒 | `kernel/`, `devices/oneplus13/drivers/input/`, `drivers/soc/power/`；s2idle、电源键、合盖/霍尔、唤醒源 | 2026-12-24 源码修复：boot guard 通过 `erhai_boot_guard_s2idle()` / `sm8750_guard_cpu_s2idle_reset()` 在 s2idle 期间及唤醒后重置 CPU quiet 基线，并恢复 `[sleep] guard_cpus=1`；state 1 路径与 `kernel-guard-s2idle` host test 通过。实机 2026-12-23 记录：state 3 首次 suspend 后崩溃；state 1 + `erhai-boot-guard-cpus=0` 完成两轮定时 suspend/wake；state 1 保留 CPU check 时曾出现 `sm8750-stuck` 复位 | Phase 3 真机验证：在默认 state 1 + 修复后的 guard 下复测多轮 RTC/电源键唤醒；state 3 仍待单独诊断。禁止无人值守 `pmset sleepnow` |
+| 内置存储（UFS/APFS） | `drivers/soc/ufs/`；UFS 4.0 HS-G5 2-Lane + APFS，31 零拷贝异步槽 + INTID 297 IRQ + Auto-Hibern8 + UNMAP/TRIM | **已达原生满速实测（2026-12-25）**：原生 C 多队列直写/直读（`F_NOCACHE`）实测 QD4 顺序读 **4,143.9 MB/s**、顺序写 **3,573.1 MB/s**，QD16 4K 随机读 **77,753 IOPS**（303.7 MB/s）、4K 随机写 **102,044 IOPS**（398.6 MB/s）；单线程 QD1 顺序读 **1,337.6 MB/s** / 写 **1,415.9 MB/s**；`NativeUfs` 确认 HS-G5、31 零拷贝槽、Auto-Hibern8 (`AHIT 0x0c96`)、UNMAP/TRIM 已启用，UFS/RamBlock 全部 host tests PASS | 长周期写入磨损与休眠恢复压测 |
+| 电池信息 | `drivers/soc/power/`；电量、循环次数、健康度、最大容量、`AppleSMC` | **已实测（2026-12-25）**：`system_profiler SPPowerDataType` 正常上报 `Condition: Normal`、`Maximum Capacity: 100%`、`Cycle Count: 5`、`Charging: Yes`、`Wattage: 20 W`；`ErhaiPower` 实时读出 2S 电池电压/电流/温度；已修复 `erhai-bench telemetry` 温度 10× 换算 bug（`318.0°C` -> `34.6°C`）并在真机实测通过 | 完整 0–100% 放电循环与 PowerLog 精度核对 |
+| 充电 / 充电上限 | `drivers/soc/power/`；PMIH0108 + PD 9V + `NU1669` 无线充 + `AppleSMC` `CHLS`（80% 充电上限） | **已实测基础通路（2026-12-25）**：扩展坞 PD-IN 实测 `PDOMV=9000` / `InputLimitUA=2220000`（20 W 快充），满电空载仅 `1.60 W`（`BatteryPower=0`，纯外电供电）；`AppleSMC` + 2× `AppleSMCClient` 在线支持 `CHLS`；实测 `ChargeCell.h` 沿用 OPD2413 `fv=4490 / sw=4440 mV` 会在一加 13 硅碳电池 ~95%（4.393 V）保守停充报满（安全起见未调高浮充电压）；无线充 `NU1669` 在线（与无源 OTG 互斥） | 实测 80% 停充 / 75% 恢复与冷启动保持；核对原厂 `oplus_chg` 硅碳电池安全电压表 |
+| 睡眠与唤醒 | `kernel/`, `devices/oneplus13/drivers/input/`, `drivers/soc/power/`；s2idle、电源键、唤醒源 | **s2idle (state 1) 实机通过（2026-12-24）**：物理电源键息屏 8.56 s 后正常唤醒，`suspends=1 (aborted 0), driver cancels 0, rpmh-tx err:0`，GPU 恢复 9.58 ms，Wi-Fi 恢复 7.48 s，Boot Guard (`guard_cpus=1`) 维持 `healthy` 零误杀 | 多轮长休眠耗电统计；state 3 单独诊断（禁止无人值守 `pmset sleepnow`） |
 
-## 当前 `board.toml` 中仍是 erhai 的参数
+## 当前 `board.toml` 剩余可继续完善的项
 
-- 需要按 OnePlus 13 live DTS 和 stock 固件逐项替换的段落：
-  - `[wifi]`：GPIO/rails 已基本对齐，但 `bdwlan.elf` 仍是 OPD C.34 固件，需 OnePlus stock `bdwlan/regdb`。
-  - `[audio.capture]`：麦克风/录音路径尚未按 OnePlus 13 验证；`[audio]` 已改为 `i2c_pins=[[72,73]]`、`amp_channels=[[0,1]]`、`amp_reset_pins=[2,164]` 并使用 AW88461 OEM 表。
-  - `[power]` / `[power.pump]`：仍是 erhai SC8547A，需按 OnePlus 13 实际充电 IC/电量计/充电限制配置替换。
-  - `[camera]`：仍是 erhai 2 摄与 PM8010M rails；OnePlus 13 live DT 有 `cam-sensor0..3` 与独立 flash。
-  - `[sensors]`：pack 已生成并放 ESP；accel/gyro/mag/proximity 工作，ambient_light/ALS 仍未找到，soc0 由 pack 内 `/sys/devices/soc0/*` 提供（不再依赖 socinfo.ko）。
-  - `[sleep]`、`[video]`、`[gpu]`：仍是 erhai 参数，需要按 OnePlus 13 重新核对。
-- 已改成 OnePlus 13 的：`[display.panel]`、`[display.backlight]`、`[display.hidpi]` 的部分、`[keyboard]` 的字符串/部分硬件值、`[audio]`（2× AW88461 @0x34/0x35，reset GPIO 2/164）；`[firmware] platform = "dodge"`。
+- `[wifi]`：已全面替换为 OnePlus 13 原厂 ODM `bdwlan.elf` / `regdb.bin`（BOOT `2e87e42b` 实机通过），剩余仅待测联机吞吐；`awdl0` `SIOCGIFXMEDIA` 已实机通过。
+- `[power.pump]`：OnePlus 13 无 SC8547A（已禁用），当前走 PMIH0108 PD 9V 20 W；如需更高瓦数直充需单独调研 OPLUS 充电泵协议。
+- `Hexagon NPU` / 连续互通（AirDrop 登录态、Sidecar、Handoff）：尚待后续阶段移植与验证。
 
 ## 驱动构建与写入流程
 

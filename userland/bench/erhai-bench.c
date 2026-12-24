@@ -1289,9 +1289,8 @@ static int cmd_telemetry(unsigned seconds) {
     size_t n1 = ioreg_u32_data("Sm8750Thermal", "cpu1-levels-khz", lv1, 32);
     size_t m0a = ioreg_u64_array("Sm8750Thermal", "cpu0-residency-ms", r0_a, 32);
     size_t m1a = ioreg_u64_array("Sm8750Thermal", "cpu1-residency-ms", r1_a, 32);
-    int64_t t_deci = 0;
-    if (ioreg_num("AppleSmartBattery", "Temperature", &t_deci) == 0) start_temp_mc = t_deci * 100;
-
+    int64_t t_centi = 0;
+    if (ioreg_num("AppleSmartBattery", "Temperature", &t_centi) == 0) start_temp_mc = t_centi * 10;
     for (unsigned s = 0; s <= seconds; ++s) {
         int64_t ua = 0, ma = 0;
         if (ioreg_num("ErhaiPower", "NetChargeCurrentUA", &ua) == 0) {
@@ -1307,7 +1306,7 @@ static int cmd_telemetry(unsigned seconds) {
 
     size_t m0b = ioreg_u64_array("Sm8750Thermal", "cpu0-residency-ms", r0_b, 32);
     size_t m1b = ioreg_u64_array("Sm8750Thermal", "cpu1-residency-ms", r1_b, 32);
-    if (ioreg_num("AppleSmartBattery", "Temperature", &t_deci) == 0) end_temp_mc = t_deci * 100;
+    if (ioreg_num("AppleSmartBattery", "Temperature", &t_centi) == 0) end_temp_mc = t_centi * 10;
 
     ErhaiDist db;
     erhaiComputeDist(batt_ma, n_batt, &db);

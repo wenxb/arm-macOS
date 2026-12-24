@@ -10,5 +10,6 @@ __pycache__/
 *.a
 *.img
 *.bin
+!devices/*/firmware/vendor/**/*.bin
 *.log
 .DS_Store

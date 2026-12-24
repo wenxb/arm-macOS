@@ -15,6 +15,7 @@ import tomllib
 
 PROJECT = Path(__file__).resolve().parents[2]
 _DEVICE = runpy.run_path(str(PROJECT / 'tools/device_config.py'))
+DEVICE_DIR = _DEVICE['device_dir'](PROJECT)
 BOARD_TOML = _DEVICE['board_toml'](PROJECT)
 SERVICES = PROJECT / 'userland/wifi-services'
 BIN = ('wcn7860-firmware', 'sm8750-wifi-controls', 'sm8750-wifi-supplicant', 'sm8750-wifi-join')
@@ -25,13 +26,13 @@ def board():
     return tomllib.loads(BOARD_TOML.read_text())['wifi']
 
 def firmware(model=None):
-    """The Wi-Fi files MODEL loads, each with its PATH under firmware/soc/sm8750/WCN7860: the board's, with the model's
-    own in place of those it names. The service is built once for every model, so a model's file keeps the size."""
+    """The Wi-Fi files MODEL loads, each with its PATH under the device or SoC WCN7860 directory:
+    the board's, with the model's own in place of those it names."""
     files = {f['name']: dict(f, path=f['name']) for f in board()['firmware']}
     variants = {v['name']: v for v in tomllib.loads(BOARD_TOML.read_text())['variants']}
     for own in variants[model].get('wifi_firmware', []) if model else []:
-        if own['name'] not in files or own['size'] != files[own['name']]['size']:
-            raise ValueError(f'{model} Wi-Fi file {own["name"]}: a model replaces a board file of the same size')
+        if own['name'] not in files or own['name'] == 'amss20.bin':
+            raise ValueError(f'{model} Wi-Fi file {own["name"]}: a model replaces a non-amss board file')
         files[own['name']] = own
     return list(files.values())
 
@@ -40,12 +41,12 @@ def place_firmware(root, model=None):
     fw = root / 'Library/Firmware/WCN7860'
     fw.mkdir(parents=True, exist_ok=True)
     for f in firmware(model):
-        src = PROJECT / 'firmware/soc/sm8750/WCN7860' / f['path']
+        device_src = DEVICE_DIR / 'firmware/vendor/WCN7860' / f['path']
+        src = device_src if device_src.is_file() else PROJECT / 'firmware/soc/sm8750/WCN7860' / f['path']
         data = src.read_bytes()
         if len(data) != f['size'] or hashlib.sha256(data).hexdigest() != f['sha256']:
             raise ValueError(f'Bundled Wi-Fi firmware differs from the board manifest: {src}')
         (fw / f['name']).write_bytes(data)
-
 
 def kext_version():
     digest = hashlib.sha256()

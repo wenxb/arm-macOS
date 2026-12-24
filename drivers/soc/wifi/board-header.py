@@ -60,8 +60,8 @@ def generate(board):
     # One driver serves every model: the files a model replaces, accepted in place of the board's of the same name.
     own = [f for v in board["variants"] for f in v.get("wifi_firmware", [])]
     for f in own:
-        if f["name"] not in files or f["name"] == "amss20.bin" or f["size"] != files[f["name"]]["size"]:
-            raise ValueError(f"{f['name']}: a model replaces a board file other than amss20.bin, of the same size")
+        if f["name"] not in files or f["name"] == "amss20.bin":
+            raise ValueError(f"{f['name']}: a model replaces a board file other than amss20.bin")
     lines.append("#define ERHAI_WIFI_MODEL_IMAGES " + " ".join(
         "{" + f'{json.dumps(f["name"])}, {f["size"]}, {digest(f["sha256"])}' + "}," for f in own))
     return "\n".join(lines) + "\n"

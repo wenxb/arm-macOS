@@ -1,0 +1,5 @@
+SPDX-License-Identifier: LicenseRef-OnePlus-PJZ110-Stock
+Origin: OnePlus 13 CN (PJZ110 / dodge) stock ColorOS 16 odm.img, /etc/wifi/peach/regdb.bin (regdb_version 16)
+SHA256: 353df6eb96be7f4c8406f313020d2b52c55905908eacc056b880202801f4a429
+Original vendor regulatory database for WCN7860 on OnePlus 13; taken unchanged from stock odm.img.
+LicenseRef-OnePlus-PJZ110-Stock is a provenance label, not a permission grant.

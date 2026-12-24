@@ -101,6 +101,21 @@ IOReturn Sm8750AirLinkInterface::disable(unsigned int flags)
   return rc;
 }
 
+// Slot 303 (PAC 0x7201): stock IO80211SkywalkInterface::getSupportedMediaArray() queries
+// IO80211Controller's medium dictionary (absent on Sm8750AirLinkController) and fails with
+// kIOReturnNoMemory -> BSD EIO on SIOCGIFXMEDIA, causing `ifconfig -a` to abort at awdl0.
+IOReturn Sm8750AirLinkInterface::getSupportedMediaArray(unsigned int *mediaArray, unsigned int *mediaCount)
+{
+  if (!mediaCount) return kIOReturnBadArgument;
+  if (!mediaArray || *mediaCount == 0u) {
+    *mediaCount = 0u;
+    return kIOReturnSuccess;
+  }
+  mediaArray[0] = sm8750_airlink::kMediaWifiAuto;
+  *mediaCount = 1u;
+  return kIOReturnSuccess;
+}
+
 // Slots 445/446: expose Skywalk packet pools so IO80211VirtualInterface::allocBpfResources()
 // succeeds instead of hitting the stock nullptr default on IO80211SkywalkInterface.
 IOSkywalkPacketBufferPool *Sm8750AirLinkInterface::getTxPacketPool()

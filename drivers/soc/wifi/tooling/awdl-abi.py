@@ -70,12 +70,14 @@ SUBCLASS_CONTRACTS = {
         'required_overrides': frozenset({
             272,  # enable (event-driven Skywalk queue/link bring-up)
             273,  # disable (event-driven Skywalk queue/link teardown)
+            303,  # getSupportedMediaArray (avoids IO80211Controller medium-dict deref -> SIOCGIFXMEDIA EIO)
             492,  # configureIfnet (forces MTU 1500 instead of non-AppleBCMWLANCore 1484 default)
         }),
         'allowed_overrides': frozenset({
             22,   # free
             272,  # enable
             273,  # disable
+            303,  # getSupportedMediaArray
             445,  # getTxPacketPool (provides Skywalk pool to IO80211VirtualInterface::allocBpfResources)
             446,  # getRxPacketPool
             492,  # configureIfnet
@@ -277,6 +279,7 @@ RETURN_TYPES = {
     'enable(unsigned int)': 'IOReturn',
     'disable(unsigned int)': 'IOReturn',
     'initBSDInterfaceParameters(ifnet_init_eparams*, sockaddr_dl**)': 'SInt32',
+    'getSupportedMediaArray(unsigned int*, unsigned int*)': 'IOReturn',
     'getHardwareAddress(ether_addr*)': 'IOReturn',
     'setHardwareAddress(ether_addr*)': 'IOReturn',
     'init(IOService*, ether_addr*)': 'bool',
@@ -321,10 +324,11 @@ PUBLIC_METHODS = {
         'detachVirtualInterface',
     }),
     'IOSkywalkInterface': frozenset({'free', 'init'}),
-    'IOSkywalkNetworkInterface': frozenset({'free', 'init', 'stop'}),
+    'IOSkywalkNetworkInterface': frozenset({'free', 'init', 'stop', 'getSupportedMediaArray'}),
     'IOSkywalkEthernetInterface': frozenset({'free', 'init', 'getHardwareAddress', 'setHardwareAddress'}),
     'IO80211SkywalkInterface': frozenset({
         'free', 'init', 'start', 'stop', 'enable', 'disable', 'getHardwareAddress', 'setHardwareAddress',
+        'getSupportedMediaArray',
         'postMessage', 'postMessageOutOfOrder', 'linkState', 'setScanningState', 'setDataPathState',
         'getTxPacketPool', 'getRxPacketPool', 'getController', 'updateLinkParameters',
         'updateInterfaceCoexRiskPct', 'setLQM', 'updateLinkStatus', 'updateLinkStatusGated', 'getAssocState',

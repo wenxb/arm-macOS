@@ -17,11 +17,20 @@ constexpr FirmwareFile files[] = {ERHAI_WIFI_IMAGES};
 // A model's own files (board.toml [[variants.wifi_firmware]]), installed under the name of the one they replace.
 constexpr FirmwareFile modelFiles[] = {ERHAI_WIFI_MODEL_IMAGES};
 
-bool pinned(const FirmwareFile &file, const uint8_t digest[32])
+bool sizeAllowed(const FirmwareFile &file, uint32_t length)
 {
-    if (sm8750wifi::sha256Same(digest, file.digest)) return true;
+    if (length == file.size) return true;
     for (const auto &own : modelFiles)
-        if (!strcmp(own.name, file.name) && sm8750wifi::sha256Same(digest, own.digest)) return true;
+        if (!strcmp(own.name, file.name) && length == own.size) return true;
+    return false;
+}
+
+bool pinned(const FirmwareFile &file, uint32_t length, const uint8_t digest[32])
+{
+    if (length == file.size && sm8750wifi::sha256Same(digest, file.digest)) return true;
+    for (const auto &own : modelFiles)
+        if (!strcmp(own.name, file.name) && length == own.size && sm8750wifi::sha256Same(digest, own.digest))
+            return true;
     return false;
 }
 // The worker only sees the validated collection. It retains it across power cycles.
@@ -42,9 +51,9 @@ IOReturn erhai_wifi_accept_firmware(OSData *&upload, OSDictionary *input, uint64
     size_t count = sizeof(files) / sizeof(files[0]);
     for (size_t i = 1; last && i < count; ++i) {
         auto *data = OSDynamicCast(OSData, input->getObject(files[i].name));
-        if (!data || data->getLength() != files[i].size) {
-            IOLog("Sm8750Wifi: firmware member %s requires %u bytes, received %u\n",
-                  files[i].name, files[i].size, data ? data->getLength() : 0u);
+        if (!data || !sizeAllowed(files[i], data->getLength())) {
+            IOLog("Sm8750Wifi: firmware member %s rejected length %u (board expects %u)\n",
+                  files[i].name, data ? data->getLength() : 0u, files[i].size);
             return kIOReturnBadArgument;
         }
     }
@@ -84,9 +93,9 @@ IOReturn erhai_wifi_accept_firmware(OSData *&upload, OSDictionary *input, uint64
         auto *data = OSDynamicCast(OSData, assembled->getObject(f.name));
         sm8750wifi::Sha256 hash{};
         uint8_t result[32];
-        sm8750wifi::sha256Update(hash, data->getBytesNoCopy(), f.size);
+        sm8750wifi::sha256Update(hash, data->getBytesNoCopy(), data->getLength());
         sm8750wifi::sha256Final(hash, result);
-        if (!pinned(f, result)) {
+        if (!pinned(f, data->getLength(), result)) {
             IOLog("Sm8750Wifi: firmware member %s is not one this driver pins\n", f.name);
             assembled->release();
             return kIOReturnBadMedia;

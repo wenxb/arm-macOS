@@ -1,0 +1,5 @@
+SPDX-License-Identifier: LicenseRef-OnePlus-PJZ110-Stock
+Origin: OnePlus 13 CN (PJZ110 / dodge) stock ColorOS 16 odm.img, /etc/wifi/peach/bdwlan.elf
+SHA256: b95a047cda7ab3d23010f7cdc0dd031bc865fbf369191a55df6a44a574d4cccd
+Original vendor RF board data file for WCN7860 on OnePlus 13; taken unchanged from stock odm.img.
+LicenseRef-OnePlus-PJZ110-Stock is a provenance label, not a permission grant.
