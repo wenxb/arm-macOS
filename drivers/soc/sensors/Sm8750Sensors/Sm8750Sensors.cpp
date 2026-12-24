@@ -1281,9 +1281,9 @@ void Sm8750Sensors::run()
 }
 
 // Level 4, on the main thread after the list: the guard's word, the ports, the list's sensors, the conditions, a sleep under way, then
-// the engine's tick. Returns how long the thread may wait: 250 ms while the display is on or a stream is busy (the ALS client open
-// state is checked here; display and cover changes wake the thread), 1 s at rest with the display off, shorter when the engine has a
-// deadline, 20 ms while a sleep waits for the disables.
+// the engine's tick. Returns how long the thread may wait: until the engine's deadline, at most 1 s (what comes with no event: the
+// DSP's health and whether an ALS client has the service open; packets, the display and the cover wake the thread), 250 ms while the
+// sensor list still settles, 20 ms while a sleep waits for the disables.
 uint32_t Sm8750Sensors::runStreams(uint64_t t, int state, int reason, const Sm8750AdspHealth &h)
 {
   static bool closedAfterStrike;
@@ -1337,7 +1337,7 @@ uint32_t Sm8750Sensors::runStreams(uint64_t t, int state, int reason, const Sm87
     __atomic_store_n(&gAckDue, 0u, __ATOMIC_RELEASE);
     acknowledgeSetPowerState();
   }
-  uint32_t wait = c.display != 0 || !ss_idle(gEngine) || !sc_settled(gClient) ? 250 : 1000;
+  uint32_t wait = sc_settled(gClient) ? 1000 : 250;
   const uint64_t due = ss_deadline(gEngine);
   if (due && due <= t) wait = 10;
   else if (due && due - t < wait) wait = due - t < 10 ? 10 : uint32_t(due - t);

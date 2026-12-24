@@ -174,6 +174,7 @@
 /* RBBM_STATUS [MESA A8XX]：空闲判据 = 除 bit0 外全 0，且 RBBM_INT_0_STATUS 的 HANG_DETECT 为 0（ARCH 4.9） */
 #define A8XX_RBBM_STATUS_CP_AHB_BUSY_CX_MASTER (1u << 0)
 #define A8XX_RBBM_STATUS_CP_BUSY        (1u << 2)
+#define A8XX_RBBM_STATUS_GPU_BUSY_IGN_AHB_CP (1u << 22)     /* work behind the CP: shaders, rasterizer, caches */
 #define A8XX_RBBM_STATUS_GPU_BUSY_IGN_AHB (1u << 23)
 #define A8XX_RBBM_STATUS_BUSY_MASK      (~A8XX_RBBM_STATUS_CP_AHB_BUSY_CX_MASTER)
 #define A8XX_RBBM_CGC_P2S_STATUS_TXDONE (1u << 0)      /* 轮询上限 10 µs，超时只记录（ARCH 4.11 第 11 步） */
@@ -312,6 +313,8 @@
 #define A8XX_PM4_CP_WAIT_FOR_IDLE       0x26u
 #define A8XX_PM4_CP_WAIT_REG_MEM        0x3Cu
 #define A8XX_PM4_CP_MEM_WRITE           0x3Du
+#define A8XX_PM4_CP_REG_TO_MEM          0x3Eu
+#define A8XX_CP_REG_TO_MEM_64(reg)      ((uint32_t)(reg) | 2u << 18 | 1u << 30)   /* two registers in one 64-bit read */
 #define A8XX_PM4_CP_INDIRECT_BUFFER     0x3Fu
 #define A8XX_PM4_CP_EVENT_WRITE7        0x46u
 #define A8XX_PM4_CP_ME_INIT             0x48u
@@ -898,11 +901,7 @@
 #define A830_GPU_VA_KERNEL_PAGE_BYTES   0x00001000u            /* memptrs、pwrup、scratch 各一页 */
 #define A830_GPU_VA_GMEM                A830_GMEM_BASE         /* 0x0400_0000–0x04BF_FFFF：严禁映射 */
 #define A830_GPU_VA_CLIENT_BASE         0x0000000020000000ull
-#define A830_GPU_VA_CLIENT_END_4G       0x0000000100000000ull  /* pagani-gpu-va=4 与默认的退路：4 GiB 光圈（不含） */
-#define A830_GPU_VA_CLIENT_END_2G       0x0000000080000000ull  /* pagani-gpu-va=2 回退 */
-#define A830_GPU_VA_CLIENT_END_16G      0x0000000400000000ull  /* 默认（pagani-gpu-va=16）：34 位输入（须 IDR2.UBS ≥ 34 位，SM8750 为 48），32 个客户端窗口 */
-#define A830_GPU_VA_CLIENT_END_64G      0x0000001000000000ull  /* UniXNU-piano（pagani-gpu-va=64）：36 位输入，64 个客户端窗口 */
-#define A830_GPU_VA_CLIENT_END_512G     0x0000008000000000ull  /* pagani-gpu-va=512，macOS 默认，仅 paged：39 位输入，根仍是一页 level-1 表 */
+#define A830_GPU_VA_CLIENT_END_512G     0x0000008000000000ull  /* 39 位输入，根是一页 level-1 表 */
 #define A830_GPU_VA_UCHE_TRAP           A830_UCHE_TRAP_ADDR
 /* PTE（4K 页描述符；ARCH 4.6.3） */
 #define A830_PTE_PAGE                   0x3ull                 /* bits[1:0] = 0b11 */
@@ -1563,13 +1562,8 @@ A830_STATIC_ASSERT(A830_GPU_VA_SQE + A830_GPU_VA_SQE_BYTES <= A830_GPU_VA_AQE &&
                    A830_GPU_VA_PWRUP == A830_GPU_VA_MEMPTRS + A830_GPU_VA_KERNEL_PAGE_BYTES &&
                    A830_GPU_VA_SCRATCH == A830_GPU_VA_PWRUP + A830_GPU_VA_KERNEL_PAGE_BYTES &&
                    A830_GPU_VA_SCRATCH + A830_GPU_VA_KERNEL_PAGE_BYTES <= A830_GPU_VA_GMEM, "CB0 kernel layout");
-A830_STATIC_ASSERT(A830_GPU_VA_UCHE_TRAP >= 0x100000000ull && A830_GPU_VA_CLIENT_END_4G == 0x100000000ull, "trap beyond 32-bit input");
-A830_STATIC_ASSERT(A830_GPU_VA_UCHE_TRAP >= A830_GPU_VA_CLIENT_END_16G && A830_GPU_VA_CLIENT_END_16G == 0x400000000ull,
-                   "trap beyond the 34-bit input of pagani-gpu-va=16");
-A830_STATIC_ASSERT(A830_GPU_VA_UCHE_TRAP >= A830_GPU_VA_CLIENT_END_64G && A830_GPU_VA_CLIENT_END_64G == 0x1000000000ull,
-                   "trap beyond the 36-bit input of pagani-gpu-va=64");
 A830_STATIC_ASSERT(A830_GPU_VA_UCHE_TRAP >= A830_GPU_VA_CLIENT_END_512G && A830_GPU_VA_CLIENT_END_512G == 0x8000000000ull,
-                   "trap beyond the 39-bit input of pagani-gpu-va=512");
+                   "trap beyond the 39-bit input");
 A830_STATIC_ASSERT(A830_ZAP_FW_FILE_BYTES == 0x2F38u && A830_ZAP_METADATA_BYTES == 0x94u + (0x2F38u - 0x2000u) &&
                    A830_ZAP_METADATA_BYTES <= 0x1000u && A830_ZAP_MEM_SETUP_BYTES <= A830_ZAP_BYTES, "ZAP image (ARCH 4.11)");
 A830_STATIC_ASSERT(A830_MEMPTRS_BV_RPTR == 8u && A830_MEMPTRS_BV_FENCE == 12u, "memptrs layout (ARCH 4.13.1)");

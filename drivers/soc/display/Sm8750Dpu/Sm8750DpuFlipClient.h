@@ -11,8 +11,8 @@
 //                        framebuffer fallback (the caller copies the frame there and asks for it back with surface = nullptr).
 //   surface == nullptr   back to the boot framebuffer (the caller has just copied a frame there): returns once latched, at once when it
 //                        is on the panel already. kSm8750DpuFlipShown.
-// A missed latch refuses that frame only (kSm8750DpuFlipLatch: the caller copies it); an underrun is counted and the frame stays. An
-// SMMU fault puts the boot framebuffer back and refuses every later request (kSm8750DpuFlipOff).
+// A missed latch refuses that frame only (kSm8750DpuFlipLatch: the caller copies it); an underrun or an SMMU fault is counted and the
+// frame stays.
 // Blocking (a latch wait): call it from a thread, never with a command gate or a spinlock held, never from an interrupt.
 // NativeGopDisplay calls it from its copy thread, after the GPU's fence wait (native-gop-display-flip=1).
 #ifndef SM8750_DPU_FLIP_CLIENT_H
@@ -22,7 +22,7 @@
 
 #define kSm8750DpuServiceClass "Sm8750Dpu"
 #define kSm8750DpuFlipFunction "Sm8750DpuFlip"
-#define kSm8750DpuFlipVersion 5u
+#define kSm8750DpuFlipVersion 7u
 
 // Hardware vsync subscription and vblank keep-alive for NativeGopDisplay. Non-blocking; safe to call from the
 // work loop or swap path while a flip waits. Callback runs in primary interrupt context with Sm8750Dpu's IRQ lock held.
@@ -55,37 +55,24 @@ struct Sm8750DpuVsyncRequest {
 };
 
 // Kernel-only readout for NativeGopDisplay. The callback runs outside the flip lock while the window's
-// surface, wiring and CPU map are held. A null surface selects the boot framebuffer. changed is set
-// when the scanout changed during the callback; the copied frame is kept.
+// surface, wiring and CPU map are held; that nobody draws into the surface meanwhile is the caller's to see to.
+// A null surface selects the boot framebuffer.
 #define kSm8750DpuScanoutFunction "Sm8750DpuScanout"
 class OSObject;
 class IOMemoryMap;
+// flagsBytes: not 0 for a compressed surface; offset is its flags' then, the pixels follow them in tiles of stride bytes a row.
 struct Sm8750DpuScanoutRequest {
   int (*read)(void *context, const OSObject *surface, IOMemoryMap *map, uint64_t offset, uint32_t stride,
-              uint32_t width, uint32_t height);
+              uint32_t width, uint32_t height, uint64_t flagsBytes);
   void *context;
   int error;                  // callback result
-  bool changed;               // scanout changed while reading (caller keeps the frame)
-};
-// Optional second argument to Sm8750DpuScanout for the boot-gated snapshot diagnostic.
-// A sample is available only when the corresponding try-lock succeeded.
-enum class Sm8750DpuScanoutBusy : uint8_t { none, initialLock, finalLock, changed };
-struct Sm8750DpuScanoutSample {
-  bool available = false;
-  bool surface = false;
-  uint32_t base = 0, stride = 0, state = 0;
-  uint64_t flips = 0, reshows = 0, toBoot = 0;
-};
-struct Sm8750DpuScanoutDiagnostics {
-  Sm8750DpuScanoutBusy busy = Sm8750DpuScanoutBusy::none;
-  Sm8750DpuScanoutSample before, after;
 };
 // Optional pointer-sized value in handoff. Legacy callers pass nullptr. Only pass this at a producer handoff with known completion.
 constexpr uintptr_t kSm8750DpuFlipProducerComplete = 1;
 
 enum Sm8750DpuFlipResult : uint32_t {
   kSm8750DpuFlipShown = 0,     // latched: on the panel
-  kSm8750DpuFlipOff,           // not serving: sm8750-dpu-flip below 4, not ready yet, or off for the boot after a failure
+  kSm8750DpuFlipOff,           // not serving: sm8750-dpu-flip below 4, not ready yet, or its bring-up failed
   kSm8750DpuFlipFormat,        // not 'BGRA' (8-bit): 'RGhA' half float, 'b3a8' and the rest are copied
   kSm8750DpuFlipPlanes,        // a planar surface
   kSm8750DpuFlipSize,          // source ROI or backing does not fit the guarded SMMU window
@@ -94,9 +81,7 @@ enum Sm8750DpuFlipResult : uint32_t {
   kSm8750DpuFlipMemory,        // the memory could not be prepared, listed (4 KiB pages inside XNU's RAM) or mapped
   kSm8750DpuFlipSlots,         // no window free (all are on screen or pending)
   kSm8750DpuFlipClean,         // required pixel clean failed
-  kSm8750DpuFlipLatch,         // the hardware did not latch: reverted, off for the boot
-  kSm8750DpuFlipFault,         // an SMMU fault: reverted, off for the boot
-  kSm8750DpuFlipUnderrun,      // an underrun: reverted, off for the boot
+  kSm8750DpuFlipLatch,         // the hardware did not latch in time: that frame only
   kSm8750DpuFlipVersionMismatch,
   kSm8750DpuFlipPaused,        // panel asleep or unsafe: keep the request and retry after wake
   kSm8750DpuFlipResults
@@ -130,8 +115,10 @@ struct Sm8750DpuFlipRequest {
   uint32_t keepBase;
   void *surface;              // the IOSurface (an OSObject): the window cache's key; retained while it has a window
   void *memory;               // its IOMemoryDescriptor (retained and prepared while it has a window)
-  uint64_t offset;            // the pixels' offset in that memory (IOSurface base offset)
+  uint64_t offset;            // the pixels' offset in that memory (IOSurface base offset), or their flags'
   uint64_t rowBytes, width, height;
+  uint64_t flagsBytes;        // of a compressed surface (SurfacePixels.h): its flags, right before the pixels
+  uint32_t flagsRowBytes;     // 0: plain rows
   uint32_t format;            // the IOSurface pixel format, e.g. 'BGRA'
   uint32_t planes;            // its plane count (0 or 1 for 'BGRA')
   uint32_t copyUs;            // the caller's mean copy time so far (0: unknown): what a flip saves, for Sm8750Dpu's log
@@ -155,7 +142,7 @@ inline bool sm8750DpuFlipResultFits(uint32_t bytes)
 inline const char *sm8750DpuFlipResultName(uint32_t r)
 {
   static const char *const names[kSm8750DpuFlipResults] = {"shown", "off", "format", "planes", "size", "stride", "align", "memory",
-                                                           "slots", "clean", "latch", "fault", "underrun", "version", "paused"};
+                                                           "slots", "clean", "latch", "version", "paused"};
   return r < kSm8750DpuFlipResults ? names[r] : "?";
 }
 

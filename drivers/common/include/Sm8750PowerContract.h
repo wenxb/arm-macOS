@@ -85,10 +85,10 @@ join(IOService *driver)
 constexpr IOReturn kAckNow = kIOPMAckImplied;
 
 // Votes other blocks depend on (2026-11-11, Sm8750Gpu's sm8750-gpu-suspend=1): the GPU's host CX/MX/DDR votes on apps DRV-2 are the
-// only HLOS votes for those resources (UFS, the display and the CPU have none of their own), and the power tree's drivers go down in
-// no fixed order. So Sm8750Gpu powers the GPU down in its kOff and lowers those votes only in an IOPlatformSleepAction (IOCPUSleepKernel's
+// only HLOS votes for those resources (the DDR's by what the display and the CPU say they need, Sm8750Bandwidth.h), and the power
+// tree's drivers go down in no fixed order. So Sm8750Gpu powers the GPU down in its kOff and lowers those votes only in an IOPlatformSleepAction (IOCPUSleepKernel's
 // PreSleep, after every driver of the power tree acknowledged kOff), puts them back in its IOPlatformWakeAction (PostResume, before any
-// driver's kOn), and keeps CX/MX at NOM_L1 unless told otherwise (sm8750-gpu-suspend-rails): a driver that needs CX while suspended is
+// driver's kOn), and keeps CX/MX where the lit panel needs them unless told otherwise (sm8750-gpu-suspend-rails): a driver that needs CX while suspended is
 // covered by that floor; at 0 the rails' votes go and only blocks already off in their kOff are safe.
 // Refusing a suspend: a driver that cannot go down puts itself back up as it was (never half down: no gated clock with its users still
 // running, no vote dropped that its hardware still needs) and acknowledges; the suspend goes on without its saving (Sm8750Gpu does so

@@ -123,6 +123,8 @@ def compiler_inputs(group=None):
         *pc['sources'](PROJECT / 'drivers/common/fat', '*.*', recursive=False),
         *pc['sources'](PROJECT / 'drivers/common/rpmh', '*.h', recursive=False),
         *pc['sources'](PROJECT / 'drivers/common/hid', '*.h', recursive=False),
+        *pc['sources'](PROJECT / 'drivers/common/geni', '*.h', recursive=False),
+        *pc['sources'](PROJECT / 'drivers/common/tlmm', '*.h', recursive=False),
         PROJECT / 'drivers/common/kext/NativeKextGlue.cpp',
         *pc['sources'](PROJECT / 'drivers/common/log', '*.h', recursive=False),
         *pc['sources'](PROJECT / 'drivers/common/privilege', '*.h', recursive=False),

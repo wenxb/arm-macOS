@@ -68,6 +68,7 @@ struct PumpLinkState {
     PumpFeed feed;                 // what the pump gets back
     uint64_t gaugeAt;              // when the oldest of the feed's gauge values was read
     PumpPower power;
+    uint32_t powerSeen;             // status and power arrive separately on the same pump thread
 };
 static PumpLinkState pumpLink;
 // The pen charger driver's side (PenLink.h). Wake callback uses lock-free atomics like pumpLink;
@@ -195,6 +196,7 @@ extern "C" void erhai_power_pump_power(const PumpPower *power) {
     if (!lock) return;
     IOLockLock(lock);
     pumpLink.power = *power;
+    pumpLink.powerSeen = pumpLink.status.seen;
     IOLockUnlock(lock);
 }
 extern "C" uint32_t erhai_power_pen_hboost_request(uint8_t code) {
@@ -322,6 +324,7 @@ static const struct { const char *name; int id; bool signedValue; } measurements
     {"USBType", PbmUsbType, false},
     {"USBAdapterType", PbmUsbAdapter, false},
     {"USBRealType", PbmUsbRealType, false},
+    {"USBPlugDetected", PbmUsbCid, false},
     {"FirmwareChargeLimitUA", PbmChargeLimit, false},
     {"PPSStatusRaw", PbmUsbPpsStatus, false},
     {"PPSGrantMA", PbmUsbPpsMax, false},
@@ -388,12 +391,11 @@ static void sample(uint64_t now) {
     connector(now);
     const ChargeModel &m = session.model;
     const Levers::Applied &enable = m.levers.applied[ChgEn];
-    const uint64_t clock = now - asleep;
     ChargeView view;
-    // A source the model holds through its reset stays online until it has been without power for 3 s.
+    // The model holds a source online through its own reset, for 3 s.
     view.modelKnown = usbDecided;
-    view.online = m.online && !m.unpowered(clock);
-    view.holding = m.holdSince && !m.unpowered(clock);
+    view.online = m.online;
+    view.holding = m.holdSince;
     view.limitHeld = m.held;
     static_assert(uint8_t(Supply::Base) == PathBase && uint8_t(Supply::Fixed9) == PathFixed9 &&
                   uint8_t(Supply::Pump) == PathPump && uint8_t(Supply::Pps) == PathPps &&
@@ -533,6 +535,7 @@ static Facts facts(uint64_t now) {
     }
     IOLockLock(runtime.lock);
     f.pump = pumpLink.status;
+    f.pumpInput = {pumpLink.powerSeen, pumpLink.power.vbusMv, pumpLink.power.ibusMa};
     IOLockUnlock(runtime.lock);
     f.port.known = sm8750_contract_status_fresh(&c, now);
     if (f.port.known) {
@@ -550,6 +553,35 @@ static void applied(OSDictionary *d, const char *key, Lever lever) {
     const Levers::Applied &a = session.model.levers.applied[lever];
     if (!a.known) return;
     if (OSNumber *n = OSNumber::withNumber(a.value, 32)) { d->setObject(key, n); n->release(); }
+}
+static void publishLastCharge(const ChargeSummary &c) {
+    // Eight hex digits and a separator per PDO, within one serial console line.
+    constexpr unsigned width = sizeof("00000000,") - 1;
+    char pdos[sizeof(c.pdo) / sizeof(c.pdo[0]) * width + 1] = {};
+    for (unsigned i = 0; i < c.pdos; ++i)
+        snprintf(pdos + i * width, width + 1, "%08x%s", c.pdo[i], i + 1 < c.pdos ? "," : "");
+    IOLog("ErhaiPower: LastCharge Path=%u PathReason=%u PeakMW=%llu DurationMS=%llu "
+          "PPSMinMV=%u PPSMaxMV=%u PPSLimitMA=%u PPSMV=%u PPSMA=%u SourcePDOs=[%s]\n",
+          unsigned(c.path), unsigned(c.reason), (unsigned long long)c.peakMw, (unsigned long long)c.durationMs,
+          c.ppsMinMv, c.ppsMaxMv, c.ppsLimitMa, c.ppsMv, c.ppsMa, pdos);
+
+    OSDictionary *d = OSDictionary::withCapacity(10);
+    if (!d) return;
+    auto put = [&](const char *key, uint64_t value) {
+        OSNumber *n = OSNumber::withNumber(value, 64);
+        if (!n) return false;
+        const bool ok = d->setObject(key, n);
+        n->release();
+        return ok;
+    };
+    OSData *data = OSData::withBytes(c.pdo, c.pdos * sizeof(c.pdo[0]));
+    if (data && d->setObject("SourcePDOs", data) &&
+        put("Path", c.path) && put("PathReason", c.reason) && put("PeakMW", c.peakMw) &&
+        put("DurationMS", c.durationMs) && put("PPSMinMV", c.ppsMinMv) && put("PPSMaxMV", c.ppsMaxMv) &&
+        put("PPSLimitMA", c.ppsLimitMa) && put("PPSMV", c.ppsMv) && put("PPSMA", c.ppsMa))
+        runtime.service->setProperty("LastCharge", d);
+    if (data) data->release();
+    d->release();
 }
 static void telemetry(uint64_t clock) {
     const ChargeModel &m = session.model;
@@ -629,13 +661,15 @@ static void charge(uint64_t now) {
         b.cycles_done == s.decided || b.cycles_done < s.decideAfter) return;
     s.decided = b.cycles_done;
     const Facts f = facts(now);
+    const bool wasOnline = m.online;
     const Write w = m.decide(f, clock);
     if (f.usb.known || f.wls.known) usbDecided = true;
     if (w.valid) {
         const LeverAddress &a = leverAddress[w.lever];
         if (pagani_bm_set(&b, a.opcode, a.property, w.value, w.lever + 1u)) m.ack(-1, clock);
     }
-    keepAwake(!f.stop && !f.inputSuspend && m.online && !m.unpowered(clock) && !m.computerPort(f) && !m.full() && !m.held);
+    keepAwake(!f.stop && !f.inputSuspend && m.online && !m.computerPort(f) && !m.full() && !m.held);
+    if (wasOnline && !m.online) publishLastCharge(m.lastCharge);
     telemetry(clock);
 }
 
@@ -771,17 +805,17 @@ static void feedPump(uint64_t now) {
 // The port for Sm8750Dwc3 (UsbcPresence), after each pass: a committed status stands until a failure, a link change or a change
 // indication invalidates it, so a refresh or a repeated reply leaves the word as it is.
 static void publishPresence() {
-    static uint32_t *word;
-    if (!word) {
-        const uint32_t unknown = 0;
+    static UsbcPort *port;
+    if (!port) {
+        const UsbcPort unknown = {};
         OSData *d = OSData::withBytes(&unknown, sizeof unknown);
         if (!d) return;
-        word = static_cast<uint32_t *>(const_cast<void *>(d->getBytesNoCopy()));
+        port = static_cast<UsbcPort *>(const_cast<void *>(d->getBytesNoCopy()));
         IOService::publishResource(UsbcPresence::kResource, d);
         d->release();
     }
     const Sm8750ChargeContract &c = session.contract;
-    __atomic_store_n(word, UsbcPresence::next(*word, c.status_valid, c.connected), __ATOMIC_RELEASE);
+    port->publish(UsbcPresence::next(port->read(), c.status_valid, c.connected));
 }
 
 static void pumpPen(bool ready, uint64_t now) {
@@ -921,7 +955,7 @@ static void worker(void *, wait_result_t) {
                 uint64_t slept = wokeAt - sleepStart;
                 if (session.deadline) session.deadline += slept;
                 asleep += slept;
-                session.model.wake();
+                session.model.wake(slept);
                 wirelessWake();
                 Sm8750ChargeContract &c = session.contract;
                 if (c.sent_ms) c.sent_ms += slept;

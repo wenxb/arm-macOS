@@ -6,8 +6,8 @@
 //                   channel's read command.
 //   sm8750-torch=2  the survey, then torch control: writes only to that peripheral, only TorchCore.h's allowlisted registers,
 //                   each read back; off on the module's own fault and over-temperature bits, a requested time limit, system
-//                   sleep and shutdown. Control: an administrator's IORegistry property or another driver's callPlatformFunction
-//                   (Sm8750TorchClient.h).
+//                   sleep and shutdown. Control: an IORegistry property set by root or the console user, or another driver's
+//                   callPlatformFunction (Sm8750TorchClient.h).
 // With sm8750-torch omitted or 0 the driver declines in probe() and maps nothing.
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -15,7 +15,7 @@
 #include <IOKit/IOLib.h>
 #include <LogLine.h>
 #include <IOKit/IODeviceMemory.h>
-#include <IOKit/IOUserClient.h>
+#include <IOKit/IOMessage.h>
 #include <libkern/libkern.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -24,6 +24,7 @@
 #include <Sm8750PowerContract.h>
 #include "TorchSpmi.h"
 #include <libkern/c++/OSData.h>
+#include "../../common/privilege/CallerPrivilege.h"
 #include "Sm8750TorchClient.h"
 
 using namespace sm8750torch;
@@ -136,6 +137,7 @@ Torch gTorch;          // under gLock
 bool gReady;           // level 2 control is up (under gLock)
 bool gPowerJoined;
 char gState[128] = "starting";
+unsigned gPublishedMa;   // under gLock
 
 // ------------------------------------------------------------------------------------------------------------ the report
 void reportSurvey(const Survey &s)
@@ -223,7 +225,10 @@ void publishState(IOService *self)
   self->setProperty(kPropertyState, gState);
   self->setProperty(kPropertyLit, gTorch.lit());
   self->setProperty(kPropertyMa, gTorch.ma(), 32);
+  const bool changed = gTorch.ma() != gPublishedMa;
+  gPublishedMa = gTorch.ma();
   IOLockUnlock(gLock);
+  if (changed) self->messageClients(kIOMessageServicePropertyChange, const_cast<char *>(kPropertyMa));
 }
 
 void queueLocked(unsigned ma, unsigned seconds, const char *source)
@@ -490,7 +495,7 @@ void Sm8750Torch::systemWillShutdown(IOOptionBits specifier)
   IOService::systemWillShutdown(specifier);
 }
 
-// An administrator's request (IORegistryEntrySetCFProperties): "sm8750-torch-set" = mA (0 off) or a boolean, "sm8750-torch-seconds"
+// A request of root or the console user (IORegistryEntrySetCFProperties): "sm8750-torch-set" = mA (0 off) or a boolean, "sm8750-torch-seconds"
 // optional. Queued for the thread; the result is in "sm8750-torch-state".
 IOReturn Sm8750Torch::setProperties(OSObject *properties)
 {
@@ -499,7 +504,7 @@ IOReturn Sm8750Torch::setProperties(OSObject *properties)
   OSObject *set = d->getObject(kPropertySet);
   if (!set) return kIOReturnUnsupported;
   if (gArgs.level < 2 || !gLock) return kIOReturnUnsupported;
-  if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess) return kIOReturnNotPrivileged;
+  if (callerPrivilege(current_task()) == CallerPrivilege::None) return kIOReturnNotPrivileged;
   unsigned ma;
   if (OSNumber *n = OSDynamicCast(OSNumber, set)) ma = boundedRequest(n->unsigned64BitValue(), kHardMaxMa);
   else if (OSBoolean *b = OSDynamicCast(OSBoolean, set)) ma = b->isTrue() ? kOnMa : 0;

@@ -366,38 +366,7 @@ static void testHfpScoVscRoutingAndFraming()
   const uint8_t expSt[6] = {0x00, 0x12, 0x00, 0x12, 0x00, 0x12};
   for (size_t i = 0; i < 6u; ++i) assert(toHost[i * 7u + 6u] == expSt[i]);
 
-  // 3. Enhanced_Setup_Synchronous_Connection (0x043d, 59 B) and Enhanced_Accept (0x043e, 63 B):
-  // rewrite Broadcom PCM data path (0x01) -> 0x00 (HCI) and zero PCM/transport-unit bytes while preserving mSBC coding.
-  std::vector<uint8_t> setup(4 + 59, 0x00);
-  setup[0] = 0x01; setup[1] = 0x3d; setup[2] = 0x04; setup[3] = 59;
-  setup[4 + 10] = 0x03;  // tx_coding_format.id = Transparent (mSBC)
-  setup[4 + 15] = 0x03;  // rx_coding_format.id = Transparent (mSBC)
-  setup[4 + 32] = 0x03;  // in_coding_format.id = Transparent
-  setup[4 + 37] = 0x03;  // out_coding_format.id = Transparent
-  setup[4 + 46] = 0x02; setup[4 + 47] = 0x02;  // PCM data format
-  setup[4 + 48] = 0x03; setup[4 + 49] = 0x03;  // PCM MSB pos
-  setup[4 + 50] = 0x01; setup[4 + 51] = 0x01;  // in/out_data_path = PCM -> must become 0x00
-  setup[4 + 52] = 0x10; setup[4 + 53] = 0x10;  // transport unit size -> must become 0x00
-  setup[4 + 54] = 0x0d; setup[4 + 58] = 0x02;  // max_latency=13 ms, retrans_effort=2 (preserved)
-
-  std::vector<uint8_t> accept(4 + 63, 0x00);
-  accept[0] = 0x01; accept[1] = 0x3e; accept[2] = 0x04; accept[3] = 63;
-  accept[4 + 14] = 0x02;  // CVSD
-  accept[4 + 54] = 0x02; accept[4 + 55] = 0xff;  // in=vendor(->0x00), out=0xff Audio Test (preserved)
-  accept[4 + 56] = 0x08; accept[4 + 57] = 0x08;
-
-  txIn.push(setup.data(), setup.size());
-  txIn.push(accept.data(), accept.size());
-  drainAllTx(shim, txIn, toCtrl, toHost);
-  assert(toCtrl.size() == 2);
-  assert(toCtrl[0][4 + 10] == 0x03 && toCtrl[0][4 + 15] == 0x03 && toCtrl[0][4 + 32] == 0x03 && toCtrl[0][4 + 37] == 0x03);
-  assert(toCtrl[0][4 + 46] == 0x00 && toCtrl[0][4 + 47] == 0x00 && toCtrl[0][4 + 48] == 0x00 && toCtrl[0][4 + 49] == 0x00);
-  assert(toCtrl[0][4 + 50] == 0x00 && toCtrl[0][4 + 51] == 0x00 && toCtrl[0][4 + 52] == 0x00 && toCtrl[0][4 + 53] == 0x00);
-  assert(toCtrl[0][4 + 54] == 0x0d && toCtrl[0][4 + 58] == 0x02);
-  assert(toCtrl[1][4 + 14] == 0x02 && toCtrl[1][4 + 54] == 0x00 && toCtrl[1][4 + 56] == 0x00);
-  assert(toCtrl[1][4 + 55] == 0xff && toCtrl[1][4 + 57] == 0x08);
-
-  // 4. Read_Buffer_Size (0x1005) RX learns SCO MTU (60 B); H4 0x03 TX drops empty/oversized frames cleanly,
+  // 3. Read_Buffer_Size (0x1005) RX learns SCO MTU (60 B); H4 0x03 TX drops empty/oversized frames cleanly,
   // forwards valid 60 B eSCO frames intact, and RX 0x03 passes through RxFramer without corruption.
   const uint8_t bufSizeEv[14] = {
       0x04, 0x0e, 0x0b, 0x01, 0x05, 0x10, 0x00,
@@ -436,6 +405,97 @@ static void testHfpScoVscRoutingAndFraming()
   txIn.push({0x01, 0x03, 0x0c, 0x00});
   drainAllTx(shim, txIn, toCtrl, toHost);
   assert(shim.scoMtu == 0u);
+}
+
+// The 0x0428 and 0x0429 macOS sends for a headset's voice link, as the controller gets them, and the answers.
+static void testVoiceLinkCommands()
+{
+  ErhaiBtHciShim shim;
+  shim.resetController();
+  Fifo txIn;
+  std::vector<std::vector<uint8_t>> toCtrl;
+  std::vector<uint8_t> toHost;
+  const auto setup = [](uint8_t handle, uint8_t voice) {
+    return std::vector<uint8_t>{0x01, 0x28, 0x04, 0x11, handle, 0x00, 0x40, 0x1f, 0, 0, 0x40, 0x1f, 0, 0,
+                                0x0d, 0x00, voice, 0x00, 0x02, 0x88, 0x03};
+  };
+  // hci_cp_enhanced_setup_sync_conn: AIR and HOST coding, the host's bandwidth.
+  const auto enhanced = [](uint8_t handle, uint8_t air, uint8_t host, uint16_t bandwidth) {
+    const uint8_t lo = uint8_t(bandwidth & 0xff), hi = uint8_t(bandwidth >> 8);
+    return std::vector<uint8_t>{0x01, 0x3d, 0x04, 0x3b, handle, 0x00,
+                                0x40, 0x1f, 0, 0, 0x40, 0x1f, 0, 0,          // 8000 B/s on the air, both ways
+                                air, 0, 0, 0, 0, air, 0, 0, 0, 0,
+                                60, 0, 60, 0,
+                                lo, hi, 0, 0, lo, hi, 0, 0,
+                                host, 0, 0, 0, 0, host, 0, 0, 0, 0,
+                                16, 0, 16, 0,
+                                2, 2, 0, 0,
+                                0, 0, 0, 0,                                  // HCI data path, no transport unit
+                                0x0d, 0x00, 0x88, 0x03, 0x02};
+  };
+  const auto send = [&](const std::vector<uint8_t> &cmd) {
+    toCtrl.clear();
+    toHost.clear();
+    txIn.push(cmd.data(), cmd.size());
+    drainAllTx(shim, txIn, toCtrl, toHost);
+    return toCtrl.size() == 1u ? toCtrl[0] : std::vector<uint8_t>{};
+  };
+  const auto wbs = [&](uint8_t enable, uint8_t handle) {
+    assert(send({0x01, 0xd0, 0xfd, 0x05, 0x07, 0x04, enable, handle, 0x00}).empty() && toCtrl.empty());
+    assert((toHost == std::vector<uint8_t>{0x04, 0x0e, 0x06, 0x01, 0xd0, 0xfd, 0x00, 0x07, 0x04}));
+  };
+
+  // CVSD until macOS enables wide-band speech on the link; then mSBC there and only there.
+  assert(send(setup(0x03, 0x60)) == enhanced(0x03, 0x02, 0x04, 16000));
+  wbs(1, 0x03);
+  assert(send(setup(0x03, 0x60)) == enhanced(0x03, 0x05, 0x04, 32000));
+  assert(send(setup(0x04, 0x60)) == enhanced(0x04, 0x02, 0x04, 16000));
+  assert(send(setup(0x03, 0x63)) == enhanced(0x03, 0x03, 0x03, 8000));
+  wbs(0, 0x04);
+  assert(send(setup(0x03, 0x60)) == enhanced(0x03, 0x05, 0x04, 32000));
+  // A-law on the air has no enhanced equivalent here; a malformed command is the controller's to refuse.
+  assert(send(setup(0x03, 0x62)) == setup(0x03, 0x62));
+  assert((send({0x01, 0x28, 0x04, 0x02, 0x03, 0x00}) == std::vector<uint8_t>{0x01, 0x28, 0x04, 0x02, 0x03, 0x00}));
+
+  // The headset opens the link: the same fields after its address instead of the handle.
+  std::vector<uint8_t> accept = setup(0x03, 0x60), accepted = enhanced(0x03, 0x05, 0x04, 32000);
+  const std::vector<uint8_t> address = {0x16, 0x15, 0x14, 0x13, 0x12, 0x11};
+  for (std::vector<uint8_t> *cmd : {&accept, &accepted}) {
+    ++(*cmd)[1];
+    (*cmd)[3] = uint8_t((*cmd)[3] + 4u);
+    cmd->erase(cmd->begin() + 4, cmd->begin() + 6);
+    cmd->insert(cmd->begin() + 4, address.begin(), address.end());
+  }
+  assert(send(accept) == accepted);
+
+  // The Command Status comes back under the host's opcode, whole or byte by byte; another opcode's stays.
+  const std::vector<std::vector<uint8_t>> controller = {{0x04, 0x0f, 0x04, 0x00, 0x01, 0x3d, 0x04},
+                                                        {0x04, 0x0f, 0x04, 0x12, 0x01, 0x3e, 0x04},
+                                                        {0x04, 0x0f, 0x04, 0x01, 0x01, 0x3d, 0x20},
+                                                        {0x04, 0x0e, 0x04, 0x01, 0x3d, 0x04, 0x00}};
+  std::vector<uint8_t> stream, expected;
+  for (const auto &ev : controller) stream.insert(stream.end(), ev.begin(), ev.end());
+  expected = stream;
+  expected[5] = 0x28;
+  expected[12] = 0x29;
+  for (size_t step : {stream.size(), size_t(1)}) {
+    std::vector<uint8_t> out, held;   // held: what the shim left in the receive buffer
+    for (size_t at = 0; at < stream.size(); at += step) {
+      held.insert(held.end(), stream.begin() + long(at), stream.begin() + long(at + step));
+      const size_t took = shim.forwardRealRx(held.data(), held.size(), [&](const uint8_t *p, size_t n) {
+        out.insert(out.end(), p, p + n);
+        return n;
+      });
+      held.erase(held.begin(), held.begin() + long(took));
+      assert(held.size() <= 1u);
+    }
+    assert(out == expected && held.empty());
+  }
+
+  // The link ends: its handle, given to another headset, starts at CVSD again.
+  const uint8_t gone[7] = {0x04, 0x05, 0x04, 0x00, 0x03, 0x00, 0x13};
+  shim.forwardRealRx(gone, sizeof(gone), [](const uint8_t *, size_t n) { return n; });
+  assert(send(setup(0x03, 0x60)) == enhanced(0x03, 0x02, 0x04, 16000));
 }
 
 static void testLeAclPacketBoundarySanitization()
@@ -1265,6 +1325,7 @@ int main()
   testLeOwnAddressSanitization();
   testOversizedUnknownDropAndA2dpReassembly();
   testHfpScoVscRoutingAndFraming();
+  testVoiceLinkCommands();
   testLeAclPacketBoundarySanitization();
   testLeEventMaskAndLinkReadySynthesis();
   testPlacementNewAndPassiveBle50();

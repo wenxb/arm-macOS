@@ -15,16 +15,9 @@
 
 static void testTargets()
 {
-    /* The DDR: level 11's 18.6 GB/s held, the display's level 5 floor. */
-    CHECK(A830SuspendDdrKbps(18597656,A830ScanoutRunning,6671875)==6671875);
-    CHECK(A830SuspendDdrKbps(18597656,A830ScanoutUnknown,6671875)==6671875);
-    CHECK(A830SuspendDdrKbps(18597656,A830ScanoutStopped,6671875)==0);
-    CHECK(A830SuspendDdrKbps(5285156,A830ScanoutRunning,6671875)==5285156);   /* below the floor already: kept */
-    CHECK(A830SuspendDdrKbps(18597656,A830ScanoutRunning,0)==18597656);       /* no floor known: kept */
-    /* The rails' vlvl. */
-    CHECK(A830SuspendRailVlvl(0x140,A830ScanoutRunning)==0x140 && A830SuspendRailVlvl(0,A830ScanoutRunning)==0x140);
-    CHECK(A830SuspendRailVlvl(0,A830ScanoutUnknown)==0x140 && A830SuspendRailVlvl(0,A830ScanoutStopped)==0);
-    CHECK(A830SuspendRailVlvl(0x180,A830ScanoutRunning)==0x180 && A830SuspendRailVlvl(0x80,A830ScanoutStopped)==0x80);
+    CHECK(A830SuspendRailVlvl(0x140,A830ScanoutRunning,A830PanelCxVlvl)==0x140 && A830SuspendRailVlvl(0,A830ScanoutRunning,A830PanelCxVlvl)==0x140);
+    CHECK(A830SuspendRailVlvl(0,A830ScanoutUnknown,A830HostMxVlvl)==0x40 && A830SuspendRailVlvl(0,A830ScanoutStopped,A830HostMxVlvl)==0);
+    CHECK(A830SuspendRailVlvl(0x180,A830ScanoutRunning,A830PanelCxVlvl)==0x180 && A830SuspendRailVlvl(0x80,A830ScanoutStopped,A830PanelCxVlvl)==0x80);
     /* The hlvl on a cx-like table. */
     static const uint16_t cx[16]={0,0x10,0x30,0x38,0x40,0x60,0x80,0xc0,0xd0,0x100,0x120,0x140,0x150,0x180,0x1a0,0x1c0};
     CHECK(A830SuspendRailHlvl(cx,16,15,0)==0);              /* the vote gone */

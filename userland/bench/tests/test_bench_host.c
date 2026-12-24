@@ -46,7 +46,7 @@ static void test_pipeline_decomposition(void) {
      * Frame 1 (content 10, fence 100): shown at t=10.0 ms (submit 2.0, gpu 2.5->5.0, prog 3.0, fdone 5.5, flip 6.0->9.8, latch 3800us)
      * Frame 2 (content 11, fence 101): shown at t=18.3 ms (interval 8.3 ms, normal)
      * Frame 3 (content 12, fence 102): shown at t=38.3 ms (interval 20.0 ms, long frame > 16.667 ms)
-     * Frame 4 (content 13, fence 103): shown at t=46.6 ms (interval 8.3 ms, copy fallback shown b=0)
+     * Frame 4 (content 13, fence 103): shown at t=46.6 ms (interval 8.3 ms, copy fallback shown b=2)
      */
     ErhaiTraceEntry gpu[16];
     memset(gpu, 0, sizeof(gpu));
@@ -71,26 +71,26 @@ static void test_pipeline_decomposition(void) {
     disp[di++] = (ErhaiTraceEntry){ms_to_ticks(5.5), kErhaiTraceFenceDone, 10, 100, 7};
     disp[di++] = (ErhaiTraceEntry){ms_to_ticks(6.0), kErhaiTraceFlipRequest, 10, 0, 0};
     disp[di++] = (ErhaiTraceEntry){ms_to_ticks(9.8), kErhaiTraceFlipDone, 10, (1u << 16), 3800};
-    disp[di++] = (ErhaiTraceEntry){ms_to_ticks(10.0), kErhaiTraceShown, 10, 1, 0};
+    disp[di++] = (ErhaiTraceEntry){ms_to_ticks(10.0), kErhaiTraceShown, 10, 3, 0};
     /* Frame 2 */
     disp[di++] = (ErhaiTraceEntry){ms_to_ticks(10.5), kErhaiTraceSwapSubmit, 2, 0, 0};
     disp[di++] = (ErhaiTraceEntry){ms_to_ticks(11.5), kErhaiTraceSwapProgram, 2, 101, 11};
     disp[di++] = (ErhaiTraceEntry){ms_to_ticks(13.5), kErhaiTraceFenceDone, 11, 101, 7};
     disp[di++] = (ErhaiTraceEntry){ms_to_ticks(14.0), kErhaiTraceFlipRequest, 11, 0, 0};
     disp[di++] = (ErhaiTraceEntry){ms_to_ticks(18.0), kErhaiTraceFlipDone, 11, (1u << 16), 4000};
-    disp[di++] = (ErhaiTraceEntry){ms_to_ticks(18.3), kErhaiTraceShown, 11, 1, 0};
+    disp[di++] = (ErhaiTraceEntry){ms_to_ticks(18.3), kErhaiTraceShown, 11, 3, 0};
     /* Frame 3 (long frame, 20 ms interval) */
     disp[di++] = (ErhaiTraceEntry){ms_to_ticks(20.0), kErhaiTraceSwapSubmit, 3, 0, 0};
     disp[di++] = (ErhaiTraceEntry){ms_to_ticks(22.0), kErhaiTraceSwapProgram, 3, 102, 12};
     disp[di++] = (ErhaiTraceEntry){ms_to_ticks(33.5), kErhaiTraceFenceDone, 12, 102, 7};
     disp[di++] = (ErhaiTraceEntry){ms_to_ticks(34.0), kErhaiTraceFlipRequest, 12, 0, 0};
     disp[di++] = (ErhaiTraceEntry){ms_to_ticks(38.0), kErhaiTraceFlipDone, 12, (1u << 16), 4000};
-    disp[di++] = (ErhaiTraceEntry){ms_to_ticks(38.3), kErhaiTraceShown, 12, 1, 0};
+    disp[di++] = (ErhaiTraceEntry){ms_to_ticks(38.3), kErhaiTraceShown, 12, 3, 0};
     /* Frame 4 (copy fallback) */
     disp[di++] = (ErhaiTraceEntry){ms_to_ticks(38.5), kErhaiTraceSwapSubmit, 4, 0, 0};
     disp[di++] = (ErhaiTraceEntry){ms_to_ticks(39.5), kErhaiTraceSwapProgram, 4, 103, 13};
     disp[di++] = (ErhaiTraceEntry){ms_to_ticks(42.0), kErhaiTraceFenceDone, 13, 103, 7};
-    disp[di++] = (ErhaiTraceEntry){ms_to_ticks(46.6), kErhaiTraceShown, 13, 0, 0};
+    disp[di++] = (ErhaiTraceEntry){ms_to_ticks(46.6), kErhaiTraceShown, 13, 2, 0};
 
     size_t glen = 0, dlen = 0;
     uint8_t *gbuf = build_ring_blob(16, gi, gpu, &glen);
@@ -160,9 +160,9 @@ static void test_ring_wrap_and_fence_wrap(void) {
 
     ErhaiTraceEntry disp[4];
     disp[0] = (ErhaiTraceEntry){ms_to_ticks(11.0), kErhaiTraceSwapProgram, 1, 0xfffffffeU, 50};
-    disp[1] = (ErhaiTraceEntry){ms_to_ticks(15.0), kErhaiTraceShown, 50, 1, 0};
+    disp[1] = (ErhaiTraceEntry){ms_to_ticks(15.0), kErhaiTraceShown, 50, 3, 0};
     disp[2] = (ErhaiTraceEntry){ms_to_ticks(21.0), kErhaiTraceSwapProgram, 2, 0x00000002U, 51};
-    disp[3] = (ErhaiTraceEntry){ms_to_ticks(25.0), kErhaiTraceShown, 51, 1, 0};
+    disp[3] = (ErhaiTraceEntry){ms_to_ticks(25.0), kErhaiTraceShown, 51, 3, 0};
 
     ErhaiTraceSummary s;
     assert(erhaiTraceAnalyzeEntries(ge, gn, gw, disp, 4, 0, kNumer, kDenom, 120.0, &s) == 0);
@@ -190,7 +190,7 @@ static void test_fence_known_only_at_fence_done(void) {
     ErhaiTraceEntry disp[3] = {
         {ms_to_ticks(0.5), kErhaiTraceSwapProgram, 1, 0, 10},
         {ms_to_ticks(4.5), kErhaiTraceFenceDone, 10, 100, 7},
-        {ms_to_ticks(11.0), kErhaiTraceShown, 10, 1, 0},
+        {ms_to_ticks(11.0), kErhaiTraceShown, 10, 3, 0},
     };
     ErhaiTraceSummary s;
     assert(erhaiTraceAnalyzeEntries(gpu, 2, 0, disp, 3, 0, kNumer, kDenom, 120.0, &s) == 0);
@@ -213,7 +213,7 @@ static void test_display_fence_intervals(void) {
     ErhaiTraceEntry disp[] = {
         {ms_to_ticks(1), kErhaiTraceSwapProgram, 1, UINT32_MAX, 10},
         {ms_to_ticks(10), kErhaiTraceFenceDone, 10, 1, 7},
-        {ms_to_ticks(11), kErhaiTraceShown, 10, 1, 0},
+        {ms_to_ticks(11), kErhaiTraceShown, 10, 3, 0},
     };
     ErhaiTraceSummary s;
     assert(erhaiTraceAnalyzeEntries(gpu, 4, 0, disp, 3, 0, kNumer, kDenom, 120, &s) == 0);
@@ -255,7 +255,24 @@ static void test_display_fence_intervals(void) {
     assert(s.shown_frames == 1 && !s.gpu_render_ms.n);
 }
 
+/* The pointer moves at every refresh, over frames at every second one. */
+static void test_pointer_moves_are_no_frames(void) {
+    ErhaiTraceEntry disp[2 * 24];
+    size_t n = 0;
+    for (uint32_t i = 0; i < 24; ++i) {
+        const double t = 10.0 + i * 1000.0 / 120.0;
+        disp[n++] = (ErhaiTraceEntry){ms_to_ticks(t - 5.0), kErhaiTraceSwapProgram, i, 0, i + 1};
+        disp[n++] = (ErhaiTraceEntry){ms_to_ticks(t), kErhaiTraceShown, i + 1, i % 2 ? 5 : 7, 0};
+    }
+    ErhaiTraceSummary s;
+    assert(erhaiTraceAnalyzeEntries(NULL, 0, 0, disp, n, 0, kNumer, kDenom, 120.0, &s) == 0);
+    assert(s.shown_frames == 12 && s.flipped_frames == 12 && approx(s.avg_fps, 60.0, 0.1));
+    assert(s.frame_ms.n == 11 && approx(s.frame_ms.min_v, 1000.0 / 60.0, 0.01) && s.program_to_shown_ms.n == 12);
+    assert(s.pointer_updates == 24 && s.pointer_ms.n == 23 && approx(s.pointer_ms.max_v, 1000.0 / 120.0, 0.01));
+}
+
 int main(void) {
+    test_pointer_moves_are_no_frames();
     test_display_fence_intervals();
     test_pipeline_decomposition();
     test_ring_wrap_and_fence_wrap();

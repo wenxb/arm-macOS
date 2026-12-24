@@ -11,7 +11,7 @@ Licences
   kernel/patches (XNU-derived)     APSL-2.0
   IONetworkingFamily headers       APSL-1.1
   Code from Linux and VoodooInput  GPL-2.0-only
-  Mesa and Turnip patches          MIT
+  Mesa patches                     MIT
   Boot picker bitmap font subset   OFL-1.1
   Bundled stock firmware           LicenseRef-OnePlus-C34-Stock and
                                    LicenseRef-LICENSE.qcom
@@ -137,6 +137,10 @@ XNU kernel patch inputs (derived from Apple XNU, APSL-2.0)
   lenzhang/UniXNU-xiaomipad8pro e6b679160c2bb81d7886ca931bb0d906323fd80b.
   The orderly reboot restart-reason policy adapts patches/k27/0080 from
   the same revision.
+  local/vm-preserve-transient-shared-cache-page-faults.patch adapts 绫猫's
+  change to patches/xnu-12377/native-4k-shared-region-slide.patch in
+  GuangYiDing/UniXNU at 67d811218f8a00908b60cd2ec7c14b3cbdbcc68e
+  (APSL-2.0, as changes to XNU).
   The DEVELOPMENT sanitizer/debug-tracking strip and 4 KiB macOS free-page
   reserve scaling follow UniXNU/UniXNU 4e9ef649 and 4a4dbb03 (APSL-2.0).
   local/sched-keep-the-compositor-s-thread-groups-critical-and-fix-c,
@@ -204,61 +208,19 @@ Native build inputs
   Copyright (c) 1998-2008, 2021 Apple Inc.; section 7 of that licence also
   permits use under APSL-2.0).
 
-  The Metal patch metal-render-state-dedup ports UniXNU/AdrenoMetal (MIT)
-  1ec39241a3648ed18024d6434dc8797c32e93d82.
-
-  The host builds the Metal frontend and bridge using Droid-VM/NativeMetal
-  7e5c5210c5b17d9f41bf0063b7ec5f4cb71d42f5 and steelbrain/metal2vulkan
-  46e7cc96a284150bdf19b4a6a7890b0a8bc0ef71 (pinned in
-  pins/metal2vulkan.lock.toml). The translator's patch series,
-  userland/metal/patches (MIT), begins with AdrenoMetal's translator from
-  that NativeMetal revision (bridge/patches/0063; NativeMetal contributors)
-  and the eight metal2vulkan patches of Droid-VM/macOS-DroidVM
-  854aac22da246ae8ddacf253e19ad9b04c37d2dd (patches/metal2vulkan-macos;
-  lateautumn233). userland/metal/NativeMetal holds the frontend and bridge
-  sources of that NativeMetal revision (MIT, NativeMetal contributors) and
-  userland/metal/macOS-DroidVM the plugin source
-  overlay/metal/NativeAdrenoMetalPlugin.mm of that macOS-DroidVM revision
-  (BSD-2-Clause-Patent), each at its upstream path and named in its
-  ORIGIN.toml; the Metal patches named here that changed them were
-  applied there and remain in the repository history. The Metal patches
-  metal-command-buffer-monitor-deadlock, metal-compositor-worker-scheduling
-  and metal-runtime-worker-start port UniXNU/AdrenoMetal (MIT)
-  545f65bf3395ad80407faffc13aec7bf98e458d9 and
-  bfb49d4e7230e03898a51dea0d51c2ba79e69645; metal-compositor-worker-adapt
-  fits them to the pinned metal2vulkan. The Metal patch
-  metallib-format-2-2 takes the format 2.2 metallib reader of
-  steelbrain/metal2vulkan (MIT, Anees Iqbal) 4bcb58dbb1899aaefed8e301a68e3e16e5547036,
-  86a813dc0, ca4759d43 and 9df5c5a8a, adapted to the pinned revision. The Metal patch
-  metal-purgeable-placement-arc ports UniXNU/AdrenoMetal (MIT)
-  b077ca6e4ea58119f12c3a5ace4075f52132b988. The Metal patch
-  metal-device-query-abi ports EnglandLobster's UniXNU/AdrenoMetal change
-  c50c839a17cfb0c6a003210a14772f7d54c27a14 (MIT). The native Turnip tree is
-  Mesa (MIT) 5595ee94083734fd7d065b17fe5495110f9cbfe1 from
-  https://gitlab.freedesktop.org/mesa/mesa with the series in
-  userland/turnip/patches (MIT, as the Mesa files). The series imports the
-  Turnip darwin backend and its fixes from Droid-VM/UniXNU
-  527b8b7a31192df14b96d10a70c339845ed2cd12 (patches/mesa; bluseliu50, rpone,
-  HuJK), Droid-VM/macOS-DroidVM 854aac22da246ae8ddacf253e19ad9b04c37d2dd
-  (patches/mesa-macos; lateautumn233) and lenzhang/UniXNU-xiaomipad8pro
-  2438556c77c90c22c7b76e57eb8b40c44b35f1af (tooling/metal/turnip-a830/mesa;
-  Leo Zhang), rebased onto that Mesa commit, followed by this project's own
-  patches, then four later darwin fixes from Droid-VM/UniXNU
-  8789b8d36e85a3fe543446b911ef338598319ebf (patches/mesa; HuJK), the
-  autotune attachment-key fix from Thxsry/unixnu-elden
-  07f558214c57ed651e75227e763ea5b6a12387c5 (turnip-r40; Thxsry), and the
-  timeline wait-many watcher and fence-watcher QoS from UniXNU/UniXNU
-  2fb08828e6dcc0d1a5ac95dae74bc5cea7f61a7e and
-  9051705b8d56da1faedb04f16baf6c4b7cfc8223 (patches/mesa; Jelly10086,
-  allenwdk), and capacity recovery, fence rollover preservation, transport
-  error handling, VA tree teardown and tu_cs_add_bo guards from
-  lenzhang/UniXNU-xiaomipad8pro 1bcbbfaa, e6b67916 and f51637c9
-  (tooling/metal/turnip-a830/mesa). Each patch names its origin, authors
-  and what the rebase changed.
-  The render-area tile culling patch 0053 uses the T1 design from
-  Thxsry/unixnu-elden f1609a8417ad34aabbedb9244040832be232663d
-  (turnip-r41-p4-tile-cull-load-store-pred; MIT; Thxsry) as a reference
-  for reusing Mesa's geometric visibility test.
+  The Metal driver's backend and shader compiler build Mesa (MIT)
+  410402205e4a54f6b596f30afbfa48903b2a574b from
+  https://gitlab.freedesktop.org/mesa/mesa (pins/mesa.lock.toml) with the
+  series in userland/metal/mesa (MIT, as the Mesa files). Three of its
+  patches take changes, each with an Origin: line naming its source: 0006
+  from lenzhang/UniXNU-xiaomipad8pro
+  2438556c77c90c22c7b76e57eb8b40c44b35f1af (Leo Zhang), 0007 and 0010 from
+  Droid-VM/UniXNU 527b8b7a31192df14b96d10a70c339845ed2cd12 (HuJK), and 0007
+  also from Thxsry/unixnu-elden 07f558214c57ed651e75227e763ea5b6a12387c5
+  (Thxsry).
+  The shader compiler contains the bitcode reader of LLVM 21.1.8
+  (Apache-2.0 WITH LLVM-exception), built unchanged from the release
+  archives in pins/metal-compiler.lock.toml.
 
   Graphics and userland arm64e linking runs natively on Linux inside the
   container using cctools-port ld64-957.1 and apple-libtapi 1600.0.11.8.
@@ -267,33 +229,7 @@ Native build inputs
   lists the licences of the bundled crates).
   Desktop trust cache assembly inventories the final APFS files using
   image/macho_inventory.c and image/trust_gate.py.
-  The Metal patches metal-encode-thread-handshake, metal-compiler-arguments,
-  and metal-function-reflection (with AirSignature.h)
-  port frontend patches 0008-0011 of lenzhang/UniXNU-xiaomipad8pro
-  5ba8df86d8957842d5f6e7a26b22b492b1e2746e (tooling/metal/turnip-a830/frontend;
-  MIT, Copyright (c) 2026, Leo Zhang) to this frontend.
-  The Metal patch metal-oop-compiler-xpc (with OopCompilerHelpers.h)
-  ports frontend patch 0021 of lenzhang/UniXNU-xiaomipad8pro
-  223b22cc92e5acff648c715b906cb41df5c450a1 (tooling/metal/turnip-a830/frontend,
-  commits 5fb214a6 and 5c12fd4b; MIT, Copyright (c) 2026, Leo Zhang) so shader
-  compilation goes over com.apple.MTLCompilerService XPC out of process.
-  The Metal patch metal-app-compat (with AppCompatHelpers.h) ports
-  frontend patches 0013, 0016 and 0019 of lenzhang/UniXNU-xiaomipad8pro
-  223b22cc92e5acff648c715b906cb41df5c450a1 (tooling/metal/turnip-a830/frontend,
-  commits a3cd6e5a, f5c5de0f and 1175c1ee; MIT, Copyright (c) 2026, Leo Zhang)
-  for SPI device answers,
-  MTLTargetDeviceArchitecture and 0xCAFEBABE fat AIR slice loading.
-  The Metal patches metal-failed-cb-runtime and metal-failed-cb-frontend
-  (with CommandBufferContract.h) port drawable presentation completion gating
-  and failed command-buffer signal and callback completion from
-  lenzhang/UniXNU-xiaomipad8pro e6b67916 and 1bcbbfaa
-  (tooling/metal/turnip-a830; MIT, Copyright (c) 2026, Leo Zhang).
-  The Metal patch metal-device-startup updates
-  NativeAdrenoMetalPlugin.mm (with MetalCacheDir.h) to probe
-  com.apple.metal/<owner>/m2v at m2v/v1 depth, following
-  lenzhang/UniXNU-xiaomipad8pro 8095f0469ac073656d3fe86055a37d5a7a3373e3.
-  The Metal bundle metadata follows the pinned macOS-DroidVM
-  scripts/build-metal-plugin.sh. Model-wide stock GPU firmware is bundled under firmware/soc/sm8750.
+  Model-wide stock GPU firmware is bundled under firmware/soc/sm8750.
 
 Native storage, input and thermal adaptations
   UniXNU-xiaomipad8pro (Leo Zhang), 2438556c77c90c22c7b76e57eb8b40c44b35f1af,

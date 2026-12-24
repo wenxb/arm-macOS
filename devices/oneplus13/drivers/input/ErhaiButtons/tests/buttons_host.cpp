@@ -151,95 +151,58 @@ static void testDebounce()
   }
 }
 
-// The adaptive poll loop (PollPlan + Debounce) over a press of `length` ms starting at `start`: whether it was reported, when
-// (ms after the press began), the samples in total, and the samples in the idle second before it.
+// The key thread's waits (nextSampleMs + Debounce) over a press of `length` ms starting at `start`: whether it was reported, when (ms
+// after the press began), and the samples in the ten quiet seconds before it. With interrupts the thread wakes at both edges.
 struct PressRun {
   bool reported = false, released = false;
   uint64_t reportedAfter = 0;
-  unsigned samples = 0, idleSecondSamples = 0;
+  unsigned quietSamples = 0;
 };
-static PressRun runPress(uint32_t idleMs, uint64_t start, uint64_t length, uint8_t key = kKeyVolumeUp)
+static PressRun runPress(bool interrupt, uint64_t start, uint64_t length, uint8_t key = kKeyVolumeUp)
 {
-  PollPlan plan(idleMs);
   Debounce d;
   PressRun r;
-  for (uint64_t t = 0; t < start + length + 3000;) {
-    const uint8_t keys = t >= start && t < start + length ? key : 0;
-    const uint8_t down = d.update(true, keys, t);
-    ++r.samples;
-    if (t >= start - 1000 && t < start) ++r.idleSecondSamples;
+  const uint64_t end = start + length + 3000;
+  for (uint64_t t = 0; t < end;) {
+    const uint8_t down = d.update(true, t >= start && t < start + length ? key : 0, t);
+    if (t >= start - 10000 && t < start) ++r.quietSamples;
     if ((down & key) && !r.reported) {
       r.reported = true;
       r.reportedAfter = t - start;
     }
     if (r.reported && !(down & key)) r.released = true;
-    t += plan.next(d, t);
+    uint64_t next = t + nextSampleMs(d.busy(), false, interrupt);
+    if (interrupt)
+      for (uint64_t edge : {start, start + length})
+        if (t < edge && edge < next) next = edge;
+    t = next;
   }
   return r;
 }
 
-// The driver polls at the fixed idle period: a press of the period plus the debounce plus one fast sample is always reported,
-// whatever its phase against the polls, and an idle second costs about 1000 / kIdlePollMs samples.
-static void testIdlePeriod()
+static void testWaits()
 {
-  CHECK(PollPlan(kIdlePollMs).adaptive() && PollPlan(kIdlePollMs).backoff.idleMs == kIdlePollMs);
-  CHECK(PollPlan::clampIdle(kIdlePollMs) == kIdlePollMs);
-  for (uint64_t phase = 0; phase < kIdlePollMs; phase += 3) {
-    const PressRun r = runPress(kIdlePollMs, 10000 + phase, kIdlePollMs + kDebounceMs + kPollMs, kKeyPower);
-    CHECK(r.reported && r.released);
-    CHECK(r.reportedAfter <= kIdlePollMs + kDebounceMs + kPollMs);
-    CHECK(r.idleSecondSamples >= 1000 / kIdlePollMs - 1 && r.idleSecondSamples <= 1000 / kIdlePollMs + 1);
-  }
-  CHECK(kIdlePollMs + kDebounceMs + kPollMs < 100);   // a deliberate press of 100 ms is never missed
-}
-
-static void testAdaptivePolling()
-{
-  CHECK(!PollPlan(0).adaptive() && !PollPlan(10).adaptive() && PollPlan(40).adaptive());
-  CHECK(PollPlan(5000).backoff.idleMs == kIdlePollMaxMs);
-  {   // idle 0: the old 10 ms everywhere
-    const PressRun r = runPress(0, 10000, 60);
-    CHECK(r.reported && r.released && r.idleSecondSamples == 100);
-  }
-  // Idle 40 ms: 25 samples in an idle second instead of 100; every press of 82 ms or more is reported, at every phase of the
-  // idle period, and released; at most one idle period plus the debounce late.
+  // Interrupts: nothing at all while the keys are quiet, and a press is reported one debounce after it began, whatever its length
+  // above that and wherever it falls.
+  for (uint64_t phase = 0; phase < 40; phase += 3)
+    for (uint64_t length : {45ull, 82ull, 400ull, 2000ull}) {
+      const PressRun r = runPress(true, 20000 + phase, length, kKeyPower);
+      CHECK(r.reported && r.released && r.quietSamples == 0);
+      CHECK(r.reportedAfter <= kDebounceMs + kPollMs);
+    }
+  CHECK(!runPress(true, 20000, 30).reported);   // below the debounce
+  // Without a working interrupt: every deliberate press still arrives.
   for (uint64_t phase = 0; phase < 40; ++phase) {
-    for (uint64_t length : {82ull, 100ull, 150ull, 400ull, 2000ull}) {
-      const PressRun r = runPress(kIdlePollMs, 10000 + phase, length);
-      CHECK(r.reported && r.released);
-      CHECK(r.reportedAfter <= kIdlePollMs + kDebounceMs + kPollMs);
-      CHECK(r.idleSecondSamples >= 24 && r.idleSecondSamples <= 26);
-    }
-    const PressRun power = runPress(kIdlePollMs, 20000 + phase, 120, kKeyPower);
-    CHECK(power.reported && power.released);
+    const PressRun r = runPress(false, 20000 + phase, 100);
+    CHECK(r.reported && r.released && r.reportedAfter <= kIdlePollMs + kDebounceMs + kPollMs);
   }
-  {   // a 30 ms tap is below the debounce: not reported at 10 ms polling either
-    CHECK(!runPress(0, 10000, 30).reported);
-    CHECK(!runPress(kIdlePollMs, 10003, 30).reported);
-  }
-  {   // after a press: 10 ms polling for kActiveHoldMs after the release (repeated presses stay fast), then idle again
-    PollPlan plan(kIdlePollMs);
-    Debounce d;
-    uint64_t t = 0;
-    for (; t < 3000; t += plan.next(d, t)) d.update(true, 0, t);
-    CHECK(!plan.fast(t));
-    for (; t < 3200; t += plan.next(d, t)) d.update(true, kKeyVolumeDown, t);
-    CHECK(plan.fast(t));
-    const uint64_t released = t;
-    uint64_t lastFast = t;
-    for (; t < 6000; t += plan.next(d, t)) {
-      d.update(true, 0, t);
-      if (plan.fast(t)) lastFast = t;
-    }
-    CHECK(lastFast + 2 * kPollMs >= released + kDebounceMs + kActiveHoldMs && lastFast <= released + kDebounceMs + kActiveHoldMs + 2 * kPollMs);
-    CHECK(!plan.fast(t));
-  }
-  {   // a key held at start (never up yet) keeps the polling fast: it is busy
-    PollPlan plan(kIdlePollMs);
-    Debounce d;
-    unsigned samples = 0;
-    for (uint64_t t = 0; t < 2000; t += plan.next(d, t), ++samples) CHECK(d.update(true, kKeyPower, t) == 0);
-    CHECK(samples >= 199);
+  // A failed read or report is tried again soon, whatever the keys say.
+  CHECK(nextSampleMs(false, true, true) == kPollMs && nextSampleMs(true, false, true) == kPollMs);
+  // A key held at start (never up yet) is sampled until it is released, and never reported.
+  Debounce d;
+  for (uint64_t t = 0; t < 2000; t += kPollMs) {
+    CHECK(d.update(true, kKeyPower, t) == 0);
+    CHECK(nextSampleMs(d.busy(), false, true) == kPollMs);
   }
 }
 
@@ -424,8 +387,7 @@ int main()
   testSpmi();
   testDecode();
   testDebounce();
-  testIdlePeriod();
-  testAdaptivePolling();
+  testWaits();
   testPowerKey();
   testDescriptor();
   if (failures) {

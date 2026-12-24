@@ -66,7 +66,7 @@ Apple 设备树的主体在构建时由 `boot/adt/` 从板级参数生成，随 
 
 ### XNU
 
-原厂的 Gunyah 虚拟化层占着 EL2，替换不了，XNU 只能跑在 EL1。Gunyah 下的 CPU 在 EL1 不提供 16 KiB 页（`TGran16` 为 0），而 Apple 发布的内核是 16 KiB 页的，所以内核是从 Apple 公开的 XNU 源码自编的 4 KiB 页 arm64e 内核，补丁在 `kernel/patches/`。用户态的地址分配仍按 16 KiB 对齐，原版的 macOS 程序照常运行。
+原厂的 Gunyah 虚拟化层占着 EL2，替换不了，XNU 只能跑在 EL1。Apple 发布的内核用 16 KiB 页，而 SM8750 的 CPU 硬件不支持 16 KiB 页粒度（`ID_AA64MMFR0_EL1` 的 `TGran16` 为 0），所以内核是从 Apple 公开的 XNU 源码自编的 4 KiB 页 arm64e 内核，补丁在 `kernel/patches/`。用户态的地址分配仍按 16 KiB 对齐，原版的 macOS 程序照常运行。
 
 ### 启动守卫与回退
 
@@ -90,7 +90,7 @@ Apple 设备树的主体在构建时由 `boot/adt/` 从板级参数生成，随 
 
 macOS 的内核和内核扩展装在一个内核集合（kernel collection）里。这里的内核集合以 Apple 26C62 的 `kernelcache.release.mac17j` 为底本：
 
-- 保留 APFS、AMFI、sandbox、IOHIDFamily、IOUSBHostFamily 等闭源的 Apple 内核扩展，留在原来的位置，清单在 `kernel/config/desktop-kc-keep.txt`；代码只改一处：`AppleUSBXHCI` 让传输完成事件走 1、2 号中断器，SM8750 只把 0 号中断器接到中断控制器，构建时把这些中断器号改成 0（`drivers/soc/usb/host/tooling/k27/xhci-abi.py route-ir0`）；
+- 保留 APFS、AMFI、sandbox、IOHIDFamily、IOUSBHostFamily 等闭源的 Apple 内核扩展，留在原来的位置，清单在 `kernel/config/desktop-kc-keep.txt`；代码只改一处：`AppleUSBXHCI` 让传输完成事件走 1、2 号中断器，SM8750 只把 0 号中断器接到中断控制器，构建时把这些中断器号改成 0（`drivers/soc/usb/host/tooling/k27/xhci-abi.py route-ir0`）；声卡、摄像头这类等时传输的完成因此也由 0 号中断器的处理函数交还给应用（`Sm8750XhciHost`）；
 - Apple 的内核换成自编的 XNU，底本里的其余部分丢掉；
 - 本项目的驱动由 `tools/build-support/kc/` 的链接器在主机上链接进去，模块清单在 `tools/build-support/collection.py` 的 `MODULES`。
 
@@ -139,6 +139,34 @@ macOS 的 AMFI 按信任缓存认定哪些程序属于系统。Mac 上，信任�
 
 这样做的原因：`update` 只换 ESP 上的文件，不写系统盘；组件都在 `BOOT.BIN` 里，换 `BOOT.BIN` 就把它们连同对应的信任缓存一起换了，系统盘上的用户数据不受影响。
 
+## 图形
+
+应用经系统的 Metal.framework 画图，它需要的设备驱动由本项目提供，叫 TurnipMetal。这里只说结构；为什么这样设计、和其他做法的比较以及实测数据，见[TurnipMetal：设计与实现](METAL.md)。驱动分四个模块：
+
+| 模块 | 位置 | 负责 |
+| --- | --- | --- |
+| 驱动 | `userland/metal/driver/` | Metal 的规则：资源、编码器、屏障。对象继承 Metal.framework 自己的基类，命令缓冲的状态、函数库、反射和着色器缓存都用系统的 |
+| 后端 | `userland/metal/backend/` | 把要画的内容变成 Adreno 命令：Mesa 的 Turnip 当作库链接进来，改动在 `userland/metal/mesa/` |
+| 编译器 | `userland/metal/compiler/` | 把着色器的 AIR 翻译成 GPU 机器码。它是插件，由系统的 Metal 编译服务在自己的进程里加载 |
+| 内核 | `drivers/soc/gpu/` | 内存归谁、任务做完没有、谁先运行 |
+
+驱动和后端链接成 `TurnipMetal.bundle` 的可执行文件，编译器是包里的 `libAdrenoCompiler.dylib`。模块之间只通过三个头文件往来：
+
+- `userland/metal/backend/adreno.h`（驱动和后端）：画图命令直接用 Vulkan 函数，头文件只写 Vulkan 没有的部分；
+- `drivers/soc/gpu/Sm8750Gpu/gpu_abi.h`（后端和内核）：十个方法，三种对象，即内存、时间线和队列；
+- `userland/metal/shader_abi.h`（编译器和驱动）：哪些管线状态影响机器码，着色器怎样找到资源。两边编译的是同一份文件，它和编译器一起算出着色器缓存的标识，换了版本就不会用到旧的机器码。
+
+创建管线时，Metal.framework 先查系统的着色器缓存，没有命中才让编译服务运行编译器，结果存回缓存。
+
+一帧这样走：
+
+1. 应用编码时，驱动直接录下 GPU 命令，只在后面的读写和前面冲突的地方加屏障；
+2. 提交时附上用到的 IOSurface 和读写方式，内核据此让读的任务排在写的后面，不同进程之间也一样；
+3. GPU 做完后，内核把进度写进各进程只读映射的共享页，等待的线程看到就自己收尾，没有线程在等时由队列的后台线程收尾；
+4. WindowServer 用同样的方式合成整屏画面，显示驱动等 GPU 写完这个画面再把它送上屏幕。
+
+内存什么时候能收回只由内核判断：进程释放时 GPU 还在用的，等用完再收回。
+
 ## 预构建包
 
 构建里能分发的部分和不能分发的部分在这里分开：凡是只用本项目源码和公开工具链就能做出来的（启动固件、XNU 内核、驱动的未链接目标文件、用户态组件、APFS 工具），在 Release 里作为预构建包提供；凡是要用到 Apple 文件或要把 Apple 的内核扩展和 GPL 代码链接起来的（内核集合、系统盘、信任缓存、`BOOT.BIN`、安装包），始终在用户自己的平板或电脑上做。安装环境 `installer.img` 也是预构建的，它内嵌本版其余预构建包的 SHA-256 清单。
@@ -157,7 +185,7 @@ macOS 的 AMFI 按信任缓存认定哪些程序属于系统。Mac 上，信任�
 | 写 APFS 卷 | 本机加载 `apfs.ko`、挂 loop 设备（`apfs_vm.Local`） | 一次性的辅助虚拟机（`apfs_vm.Tools`） |
 | 系统盘 | 在 `macos` 分区上就地组装 | 组装成映像文件，打成 sparse 安装包 |
 
-两种后端走 `tools/installer/main.py` 的同一套检查、分区计划和写盘步骤，组装走 `tools/build` 和 `image/` 的同一套步骤（平板入口是 `tools/build-support/tablet.py`）。平板只装 Release 的预构建包，不做源码构建；自定账户和分区大小、换 macOS 版本并保留数据、源码构建只在主机后端提供。
+两种后端走 `tools/installer/main.py` 的同一套检查、分区计划和写盘步骤，组装走 `tools/build` 和 `image/` 的同一套步骤（平板入口是 `tools/build-support/tablet.py`）。平板只装 Release 的预构建包，不做源码构建；自定分区大小、预置额外文件、换 macOS 版本并保留数据、源码构建只在主机后端提供。
 
 ### 就地组装系统盘
 
@@ -183,7 +211,9 @@ macOS 的 AMFI 按信任缓存认定哪些程序属于系统。Mac 上，信任�
 
 后端 `erhai-setup` 和界面之间一行一个 JSON：界面里有全部中英文字，后端只发编号和数字。`erhai-net` 连 Wi‑Fi，国家码取所选地区。
 
-ESP 上放一份同样的安装环境（`EFI/erhai-installer/` 下的 `Image`、`initramfs.img`、`erhai.dtb`、`cmdline`，由 `erhai-self-image` 下载 `installer.img` 并逐段核对它就是正在运行的这一个后写出），启动菜单有一项“安装与更新”启动它。启动守卫暂停 macOS 时，菜单默认改选这一项，空闲后自动启动；这一项本身不计数、不暂停。
+ESP 上放一份同样的安装环境（`EFI/erhai-installer/` 下的 `Image`、`initramfs.img`、`erhai.dtb`、`cmdline`，来自本版的 `installer.img`，由 `erhai-self-image` 逐段核对它就是正在运行的这一个后写出），启动菜单有一项“安装与更新”启动它。启动守卫暂停 macOS 时，菜单默认改选这一项，空闲后自动启动；这一项本身不计数、不暂停。
+
+`installer.img` 在格式化 ESP 之后、下载系统文件之前就取好，ESP 上已有这一份时不再下载。组装完系统盘，下载区就并入了系统盘，这之后的步骤只读写本机的盘，断网不会让 13 GiB 白下。它和预构建包先写到 `.part` 文件，连接断开时自动重试并从断开处接着下，重试用尽后留下的部分给下一次用。
 
 ## 安装器的安全设计
 
@@ -197,11 +227,13 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/` 下的 `Image`、
 
 **不再先写安装环境、不再试启动**：`boot_a` 在最后一步才写，写完整分区读回核对。在那之前复位，平板启动 `boot_a` 里原来的内容，再运行一次 `fastboot boot installer.img` 就能接着装。
 
-**AVB 属性继承**：最终的 `boot_a` 封装时，`os_version` 和 `security_patch` 取自写之前的 `boot_a`（`tools/boot-hook.py` 的 `seal_boot_version`）。ABL 是否接受启动镜像只看这些字段，所以不用再试启动一次。剩下的失败只有 ABL 拒绝或 Stage 0 本身坏了，两种都停在 fastboot，再运行同一条 `fastboot boot` 就能修。
+**AVB 属性继承**：最终的 `boot_a` 封装时，`os_version` 和 `security_patch` 取自写之前的 `boot_a`（`tools/boot-hook.py` 的 `seal_boot_version`）。ABL 是否接受启动镜像只看这些字段，所以不用再试启动一次。剩下的失败有三种：ABL 拒绝、Stage 0 本身坏了、写 `boot_a` 时断电。处理办法相同：进 fastboot，再运行同一条 `fastboot boot`。写了一半的 `boot_a` 不能用来继承属性，这时布局从 ESP 上的记录读出，属性取自 ESP 备份里的原厂 `boot_a`；ESP 上没有这份备份时安装器拒绝写，要改走电脑路线并加 `--android-backup`。
+
+**标记 A 槽**：两条路线的安装和更新，最后都在 `boot_a` 所在磁盘的 GPT 里把它标记为“启动成功”，这次没有写 `boot_a` 也一样；没有这个标记，ABL 只启动 A 槽 7 次，之后停在 fastboot。只改 `boot_a` 这一项的 8 个 A/B 属性位和两处 CRC（`tools/installer/boot_slot.py`）。动手前核对两份分区表完整且一致、`boot_a` 的位置和内核看到的相同、A 槽是活动槽，并把要改的扇区存进 ESP 的 `EFI/erhai-installer/backup/lun4-gpt/`；两份一前一后写，前一份读回无误才写后一份。核对不通过就不写，安装照样算完成，并提示怎样处理。
 
 **写系统盘**：就地组装，存储的头块最后写，见[就地组装系统盘](#就地组装系统盘)。
 
-**可以续跑**：做完的每一步记在 ESP 的 `EFI/erhai-installer/state.json`，日志同步到 `install.log`。重新启动安装环境后，欢迎屏把中断的操作放在第一项；续跑要求平板的分区表和保存的计划完全一致，只做没做完的步骤，最后删掉状态文件。
+**可以续跑**：做完的每一步记在 ESP 的 `EFI/erhai-installer/state.json`，日志同步到 `install.log`。重新启动安装环境后，欢迎屏把中断的操作放在第一项。分区表和保存的计划一致、布局没有改选时，只做没做完的步骤，否则从头计划；改选了地区，或上次、这次填了自己的账户，会重新组装系统盘。最后删掉状态文件。
 
 **更新**：ESP 上的文件先写成 `.NEW`、同步，再改名替换；旧的 `BOOT.BIN` 和 `UniXNU.efi` 留作 `.PREV`。要换 `boot_a` 时同样继承 AVB 属性、写入后读回，失败就还原原来的 `boot_a` 和 ESP 文件。
 
@@ -219,10 +251,10 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/` 下的 `Image`、
 | XNU 内核（EL1，4 KiB 页） | `kernel/patches/<xnu 版本>/` | 每个改动一个按主题命名的补丁，顺序只看 `series` |
 | 芯片通用驱动与共用设施 | `drivers/soc/`、`drivers/common/` | `drivers/soc/` 只依赖 SM8750 芯片；跨驱动共用的基础设施在 `drivers/common/` |
 | 板级器件驱动 | `drivers/board/<板>/` | 只在这块板子上出现的器件驱动 |
-| macOS 用户态与系统盘 | `userland/`、`image/` | 用户态工具、图形栈补丁、系统盘组装和项目映像 |
+| macOS 用户态与系统盘 | `userland/`、`image/` | 用户态工具、Metal 驱动、系统盘组装和项目映像 |
 | 外部输入与主机工具 | `pins/`、`tools/` | 外部输入在 `pins/` 写明 URL、版本与 SHA-256；构建、安装与检查工具在 `tools/` |
 
-驱动都是仓内直接维护的源码。从上游整树导入的目录在树根用 `ORIGIN.toml` 写明来源提交，可以用 `tools/upstream-diff` 对比上游的变化；metal2vulkan 和 Mesa 不收进仓库，本项目对它们的改动是 `userland/metal/patches/` 和 `userland/turnip/patches/` 下的补丁序列。硬件地址、时序与上电顺序以本机型的主线 Linux 驱动和设备树为参照。
+驱动都是仓内直接维护的源码。从上游整树导入的目录在树根用 `ORIGIN.toml` 写明来源提交，可以用 `tools/upstream-diff` 对比上游的变化；Mesa 和 LLVM 不收进仓库，构建时按 `pins/` 取得，对 Mesa 的改动是 `userland/metal/mesa/` 下的补丁序列。硬件地址、时序与上电顺序以本机型的主线 Linux 驱动和设备树为参照。
 
 ## 各子系统的实现
 
@@ -230,7 +262,7 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/` 下的 `Image`、
 | --- | --- | --- | --- |
 | CPU、内存与温度 | macOS: XNU、`IOPlatformExpert`；Linux: `scmi-cpufreq`、`tsens-v2`、`qcom-spmi-adc5-gen3` | 八个 CPU 核心启用；可用内存按开机时算出的内存表，16 GB 机型约 14.8 GiB（见[开机时生成内存表](#开机时生成内存表)）；Sm8750Thermal 读取硬件温度并按负载调频，保留温度保护 | `kernel/`、`boot/darwin/`、`drivers/soc/thermal/` |
 | 系统根卷 | macOS: `IOBlockStorageDevice`；Linux: `ufs-qcom` | 从内部 UFS 读取 macOS 系统 | `drivers/soc/ufs/`、`drivers/common/ramblock/` |
-| 显示与图形 | macOS: Metal；Linux: `drm/msm`、Turnip | Adreno 830 GPU 渲染（Turnip，跟随上游 Mesa，提交见 `pins/kernel-build.lock.toml` 的 `[mesa]`；含持久化 `ir3` 磁盘着色器缓存与预编译内置着色器包），原生四路混合 DPU 零拷贝翻转、`DMA4+DMA5` 硬件光标平面与中性色彩矩阵（PCC）；面板扫描频率实测约 119.876 Hz | `drivers/soc/gpu/`、`drivers/soc/display/`、`userland/turnip/`、`userland/metal/` |
+| 显示与图形 | macOS: Metal；Linux: `drm/msm`、Turnip | Adreno 830 GPU 渲染，见[图形](#图形)；原生四路混合 DPU 零拷贝翻转、`DMA4+DMA5` 硬件光标平面与中性色彩矩阵（PCC）；面板扫描频率实测约 119.876 Hz | `drivers/soc/gpu/`、`drivers/soc/display/`、`userland/metal/` |
 | 应用 | macOS: XNU、AppKit | arm64 命令行程序与 AppKit 图形应用，包括 ad-hoc 签名应用 | `kernel/`、`image/` |
 | 触屏 | macOS: `IOHIDDevice`；Linux: `nt36536` | 控制器初始化、固件通信、原生多点触控 HID 输入及 `erhai-osk` 自动屏幕键盘 | `devices/oneplus13/drivers/touch/`、`userland/osk/` |
 | 主动笔 | macOS: `IOHIDDevice`；Linux: `nt36536` | HID 笔输入、压感、倾斜与扫描开关 | `devices/oneplus13/drivers/touch/`、`userland/stylus/` |
@@ -242,12 +274,13 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/` 下的 `Image`、
 | 背光 | Linux: `ktz8866` | 系统亮度调节、两颗 KTZ8868 双背光同步与显示熄屏/唤醒 | `devices/oneplus13/drivers/backlight/` |
 | 传感器（自动亮度与自动旋屏） | macOS: `IOHIDEventService` | 环境光传感器作为原生 HID 事件服务交给 CoreBrightness 自动调节亮度；加速度计驱动四方向自动旋转与触控坐标同步映射 | `drivers/soc/sensors/`、`drivers/soc/adsp/` |
 | 低电量模式 | macOS: 低电量模式；Linux: 同机 Ubuntu 的 power-saver 档 | 系统设置里打开低电量模式后，Sm8750Policy 切到省电档：Sm8750Thermal 把两个 CPU 簇限到约 2.4 GHz（超大核按频点取约 2.25 GHz），Sm8750Gpu 把 GPU 限到 342 MHz，与同机 Ubuntu 的 power-saver 档相同 | `drivers/common/policy/`、`drivers/soc/thermal/`、`drivers/soc/gpu/` |
+| 内存带宽 | Linux: `drivers/interconnect/qcom`、`dpu_core_perf.c`、`icc-bwmon.c`；原厂设备树的 `qcom,memlat` | 谁用内存谁报需要多少：显示按刷新率，两个 CPU 簇按各自的频率。Sm8750Gpu 把平均值相加、峰值取最大，作为对内存控制器的一票；显示的需要变多立刻升，CPU 的要持续 8 ms 才算数，变少等 64 ms 再降。GPU 的带宽由它的 GMU 自己投。`sysctl machdep.sm8750_bandwidth` 显示各方的需要和当前的票 | `drivers/common/include/Sm8750Bandwidth.h`、`drivers/soc/gpu/`、`drivers/soc/thermal/`、`drivers/soc/display/` |
 | 睡眠与唤醒 | macOS: `IOPMrootDomain`；Linux: `pm8941-pwrkey` | `s2idle` 系统深度睡眠（核心电源域断电），电源键唤醒、合上键盘盖熄屏、唤醒后 Wi‑Fi 自动重连；系统安排的定时唤醒暂不生效 | `kernel/`、`devices/oneplus13/drivers/input/`、`drivers/soc/power/` |
 | USB-C | macOS: `IOUSBHostFamily`；Linux: `ucsi_glink`、`dwc3` | Type-C UCSI 角色感知与 xHCI 主机控制器借还切换；默认含 CDC-NCM 网络与内核日志，USB 调试 shell、输入注入与 `erhai-bt-probe` 仅 `--development` 启用，见[安全说明](../SECURITY.md) | `drivers/soc/usb/`、`drivers/soc/power/`、`userland/usb-shell/` |
 | 视频编解码 | macOS: VideoToolbox；Linux: `qcom/iris` | Iris VPU 3.5 驱动默认接入 VideoToolbox，支持 H.264、HEVC（8/10 位）、VP9、AV1 硬件解码与 H.264、HEVC（8/10 位）硬件编码；Chrome 158 及更早版本由软件解码 | `drivers/soc/video/`, `userland/video-service/` |
 | 外接显示器 | Linux: `drm/msm/dp`、`phy-qcom-qmp-combo` | 已接入 USB-C 端口状态；尚无实际 DP 链路训练和外屏输出 | `drivers/soc/dp/` |
-| 相机 | macOS: CoreMediaIO、AVFoundation；Linux: `qcom/camss`、`sc1300cs`、`sc820cs` | 前摄以 CoreMediaIO 扩展（`ErhaiCameraExtension`）注册为系统摄像头，任何应用可用，30 fps，抗 50/60 Hz 频闪；`ErhaiCamera.app` / `erhai-camera` 前后摄固定焦点 PNG 抓帧；后摄不进系统，不含自动对焦 | `drivers/soc/camera/`、`userland/camera/`、`userland/camera-extension/` |
-| 手电筒 | Linux: `leds-qcom-flash` | 后置闪光灯第一组 LED 以额定的 500 mA 常亮（本机第二组 LED 硬件开路），开灯时按模块温度降额；`erhai-torch` 命令行控制 | `drivers/soc/torch/`、`userland/torch/` |
+| 相机 | macOS: CoreMediaIO、AVFoundation；Linux: `qcom/camss`、`sc1300cs`、`sc820cs` | 前后摄以 CoreMediaIO 扩展（`ErhaiCameraExtension`）注册为系统摄像头（默认 `Front Camera`，另提供 `Back Camera`，同一时刻单路取流，另一路繁忙时立即报错），任何应用可用，30 fps，抗 50/60 Hz 频闪；`ErhaiCamera.app` / `erhai-camera` 前后摄固定焦点 PNG 抓帧；不含双摄并发与自动对焦 | `drivers/soc/camera/`、`userland/camera/`、`userland/camera-extension/` |
+| 手电筒 | Linux: `leds-qcom-flash` | 后置闪光灯的两组 LED 各以额定的 500 mA 常亮（维护者的平板上第二组读出开路，只有第一组发光），开灯时按模块温度降额；状态栏面板和 `erhai-torch` 控制，root 和控制台用户可用 | `drivers/soc/torch/`、`userland/torch/` |
 
 ## 名字
 

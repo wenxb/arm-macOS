@@ -153,6 +153,11 @@ public:
             if (detached()) return output();
             attachment_ = in.want.attachment;
         }
+        // The source's own reset ends the attachment too, still online: its retries count on.
+        if (!in.want.online) {
+            reservoCount_ = 0;
+            lowers_ = true;
+        }
         // sc8547a_probe_status: a wired source starts the connector monitor.
         if (in.want.online && !btb_.online) {
             btb_.online = true;
@@ -276,7 +281,7 @@ private:
     static constexpr unsigned kChangeCurPolls = 5, kRequestMarginMa = 400, kOverRequestSamples = 10;
     static constexpr int kBtbHotMc = 80000;
     static constexpr unsigned kBtbRunMs = 800, kBtbTripMs = 10000, kBtbEntryMs = 10;
-    static constexpr int kTempRangeHyst = 10, kTempRangeHigh = 20;
+    static constexpr int kTempRangeHyst = 10, kTempRangeHigh = 20, kColdTemp = 120, kWarmTemp = 440;
 
     // The PPS profile: sc8547a.c (SC8547_PPS_WATCHDOG_REG, SC8547_PPS_WATCHDOG_MS), the start, ramp and hold of the
     // stock oplus_chg_pps.c, and the erhai_pps.c parameters.
@@ -415,7 +420,10 @@ private:
     bool started_ = false, enable_ = false, deliver_ = false, curveSent_ = false, allowSent_ = false;
     bool buckReady_ = false, cpEnabled_ = false, hwProfileSet_ = false, armed_ = false;
     uint64_t allowDeadline_ = 0;
-    uint8_t firstRequest_ = 0;
+    // The source takes a session's first request as its ceiling. One that then stayed above a lower request gets no
+    // ceiling above what the cell may draw at once.
+    bool ceilingAsked_ = false, lowers_ = true;
+    unsigned ceilingCode_ = 0;
     unsigned currCode_ = 1;               // SC8547_CURR_CODE_MIN
     Vbus vbusStatus_ = VbusLow;
     Adapter adapter_ = AdapterUnknown;
@@ -434,13 +442,15 @@ private:
     State state_ = Off;
     uint64_t identifyDeadline_ = 0;
     const erhaipower::envelope::Curve *curve_ = nullptr;
-    int curveTemp_ = 0, curveEntryTemp_ = 0, curveEntrySoc_ = 0;
+    int curveTemp_ = 0, curveSoc_ = 0;
+    bool curveTight_ = false;             // cold or warm
     uint64_t curveNextSample_ = 0;
     unsigned curveFullCount_ = 0;
     bool curveSampled_ = false;
     erhaipower::envelope::SvoocLcf lcf_;
     int curveTempBounds_[6] = {};
-    unsigned thermalMa_ = 0, curveMa_ = 0;
+    unsigned tempMa_ = 0;                 // the most at this temperature, at any voltage
+    unsigned capMa_ = 0;                  // what a trouble of this session left
     unsigned curveIdx_ = 0;
     bool protection_ = false, responded_ = false, quiesced_ = false;
     unsigned adcOverCount_ = 0, legOverCount_ = 0;
@@ -558,7 +568,6 @@ private:
         identRetries_ = 0;
         serialClearSample();
         modelReceived_ = false;
-        reservoCount_ = 0;
         slaveLowCount_ = 0;
         tail_ = false;
         started_ = true;
@@ -1005,9 +1014,10 @@ private:
             cpEnabled_ = true;
         }
     }
+    uint8_t requestNow() const { return !deliver_ ? 0 : uint8_t(ceilingAsked_ ? currCode_ : ceilingCode_); }
     // The 7-bit current code, most significant bit first.
     void handleAskCurrentLevel() {
-        const uint8_t cur = deliver_ ? uint8_t(currCode_) : 0;
+        const uint8_t cur = requestNow();
         writeMesgMask(kTx0Bit3, tx_[0], (cur >> 6) & 1);
         writeMesgMask(kTx0Bit4, tx_[0], (cur >> 5) & 1);
         writeMesgMask(kTx0Bit5, tx_[0], (cur >> 4) & 1);
@@ -1091,7 +1101,7 @@ private:
             write16(chip_[0], sc8547a::kPredata, kIsVbusOkPredataSvooc);
         }
         if (cmd == kAskCurrentLevel) {
-            pendingRequest_ = deliver_ ? uint8_t(currCode_) : 0;
+            pendingRequest_ = requestNow();
             requestPending_ = true;
         }
         return valid;
@@ -1119,7 +1129,7 @@ private:
             }
         } else if (requestPending_ && (flag_ & (kTxDataDone | kRxDataDone))) {
             if (serialRequest_ != pendingRequest_) aboveRequestCount_ = 0;
-            if (!firstRequest_ && pendingRequest_) firstRequest_ = pendingRequest_;
+            if (pendingRequest_) ceilingAsked_ = true;
             serialRequest_ = pendingRequest_;
             requestPending_ = retryCurrent_ = false;
             adjustFailures_ = changePolls_ = 0;
@@ -1197,7 +1207,7 @@ private:
     }
     // oplus_chg_vooc temperature ranges: hysteresis only on the reverse transition, kept across a re-arm.
     int curveTemperature(int temp, int soc, bool entering) {
-        static const int bounds[6] = {50, 120, 160, 210, 350, 440};
+        static const int bounds[6] = {50, kColdTemp, 160, 210, 350, kWarmTemp};
         auto reset = [&] { for (unsigned i = 0; i < 6; i++) curveTempBounds_[i] = bounds[i]; };
         unsigned region;
         if (!curveTempBounds_[0]) reset();
@@ -1222,36 +1232,32 @@ private:
         high = region < 6 ? bounds[region] - 1 : 509;
         return imin(imax(temp, low), high);
     }
-    // Below 90 % the low-temperature transitions renegotiate; crossing warm renegotiates at any SOC.
-    static bool newTemperatureSession(int old, int next, int soc) {
-        if (next == old || next < 0 || next >= 510) return false;
-        if ((old < 440) != (next < 440)) return true;
-        if (soc > 90) return false;
-        if (next < old) return old >= 120 && next < 120;
-        return (old < 120 && next >= 120) || (old < 160 && next >= 160) || (old < 210 && next >= 210);
-    }
-    // The SOC/temperature table is chosen once per handshake; rows descend after four 500 ms observations.
+    // The temperature's table applies within the session, with no new handshake: the current itself moves the reading, by
+    // up to 4 C, and a handshake takes it away. The SOC row is the handshake's, taken again as the cell turns cold or
+    // warm. Rows descend after four 500 ms observations.
     bool autoUpdateCurve(int soc, int temp, int mv, int ibus, bool entering) {
         using namespace erhaipower::envelope;
         curveSampled_ = false;
-        if (entering || !curve_) curveEntrySoc_ = soc;
-        const Curve *raw = select(curveEntrySoc_, temp);
-        curveTemp_ = curveTemperature(temp, soc, entering || !curve_);
-        if (entering || !curve_) curveEntryTemp_ = curveTemp_;
-        // current_max follows the handshake's curve; temperature votes must not replace it.
-        const Curve *curve = select(curveEntrySoc_, curveEntryTemp_);
-        const Curve *thermal = select(curveEntrySoc_, curveTemp_);
-        if (!raw || !curve || !thermal || mv <= kCellMinValidMv ||
+        entering = entering || !curve_;
+        const bool tight = temp < kColdTemp || temp >= kWarmTemp;
+        if (entering || (tight && !curveTight_)) curveSoc_ = soc;
+        curveTight_ = tight;
+        const Curve *raw = select(curveSoc_, temp);
+        curveTemp_ = curveTemperature(temp, soc, entering);
+        const Curve *curve = select(curveSoc_, curveTemp_);
+        if (!raw || !curve || mv <= kCellMinValidMv ||
             (entering && mv >= imin(cellCv(temp), cellCv(curveTemp_))))
             return false;
-        const bool newTable = entering || !curve_ || curve_->steps != curve->steps;
-        if (newTable) {
+        if (entering) {
+            lcf_.start(temp, now_);
+            curveFullCount_ = 0;
+            capMa_ = kCodeCeiling * 100;
+        }
+        if (entering || curve_->steps != curve->steps) {
             curve_ = curve;
             curveIdx_ = start(curve, mv);
             stepCount_ = 0;
-            curveFullCount_ = 0;
             curveNextSample_ = now_ + kCurveSampleMs;
-            lcf_.start(temp, now_);
         } else if (now_ >= curveNextSample_) {
             curveSampled_ = true;
             curveNextSample_ = now_ + kCurveSampleMs;
@@ -1265,14 +1271,13 @@ private:
                 stepCount_ = 0;
             }
         }
-        unsigned limit = curve->steps[curveIdx_].ma;
-        curveMa_ = entering ? limit : umin(curveMa_, limit);
-        thermalMa_ = thermal->steps != curve->steps ? thermal->steps[start(thermal, mv)].ma : curve->steps[0].ma;
-        if (raw->steps != curve->steps) thermalMa_ = umin(thermalMa_, raw->steps[start(raw, mv)].ma);
-        limit = umin(umin(curveMa_, thermalMa_) / 100, adapterCap_);
-        // A source can keep the first ASK_CURRENT as the session ceiling.
-        if (firstRequest_ && !entering) limit = umin(limit, firstRequest_);
-        currCode_ = limit;
+        // The reading itself holds at once, ahead of its range's hysteresis.
+        tempMa_ = umin(curve->steps[0].ma, raw->steps[0].ma);
+        unsigned limit = umin(curve->steps[curveIdx_].ma, capMa_);
+        if (raw->steps != curve->steps) limit = umin(limit, raw->steps[start(raw, mv)].ma);
+        limit = umin(limit / 100, adapterCap_);
+        if (entering) ceilingCode_ = lowers_ ? umin(mostMa(curveSoc_, mv) / 100, adapterCap_) : limit;
+        currCode_ = umin(limit, ceilingCode_);
         return true;
     }
 
@@ -1282,7 +1287,8 @@ private:
         frameSeen_ = declined_ = false;
         rx_ = flag_ = 0;
         masterEnabled_ = slaveEnabled_ = serialReg06_ = -1;
-        firstRequest_ = serialRequest_ = pendingRequest_ = 0;
+        serialRequest_ = pendingRequest_ = 0;
+        ceilingAsked_ = false;
         requestPending_ = askedCurrent_ = retryCurrent_ = false;
         adjustFailures_ = aboveRequestCount_ = 0;
         nextCurrentSample_ = now_;
@@ -1337,7 +1343,7 @@ private:
             resetVoocphy(m);
             slaveReset();
             hw_.routeDpdm(hw_.ctx, false);
-            state_ = Declined;
+            state_ = Done;   // says nothing about the source
             serialEnd("phy-arm-failed");
             return;
         }
@@ -1379,6 +1385,7 @@ private:
             return;
         }
         if (reservoCount_ >= kReservoMax) {
+            reservoCount_ = 0;   // the model waits before the next session
             autoFinish("retry-exhausted");
             return;
         }
@@ -1387,7 +1394,7 @@ private:
         rehandshakes++;
         enable_ = deliver_ = false;
         voocArmHw();
-        if (state_ == Declined) return;
+        if (state_ == Done) return;
         state_ = Identify;
         identifyDeadline_ = now_ + kIdentifyMs;
     }
@@ -1397,7 +1404,7 @@ private:
         if (!responded_ && !sawAny_) return false;
         identRetries_++;
         voocArmHw();
-        if (state_ == Declined) return false;
+        if (state_ == Done) return false;
         state_ = Identify;
         identifyDeadline_ = now_ + kIdentifyMs;
         return true;
@@ -1451,16 +1458,17 @@ private:
             return;
         }
         if (++legOverCount_ == 3) {
-            curveMa_ = umin(curveMa_, 3000);
+            capMa_ = umin(capMa_, 3000);
             currCode_ = umin(currCode_, 30);
         }
     }
-    // copycat_vooc_support: half the charge current against the confirmed request, once a second.
+    // copycat_vooc_support: half the charge current against the confirmed request, once a second. Also against the most
+    // at this temperature, which a source that keeps its session's first current exceeds.
     bool currentInRange(int ibat) {
-        const int busMa = ibat / 2;
+        const int busMa = ibat / 2, limitMa = imin(serialRequest_ * 100, int(tempMa_)) + int(kRequestMarginMa);
         if (now_ < nextCurrentSample_) return true;
         nextCurrentSample_ = now_ + 1000;
-        if (!cpEnabled_ || !serialRequest_ || busMa <= 1500 || busMa <= int(serialRequest_ * 100 + kRequestMarginMa)) {
+        if (!cpEnabled_ || !serialRequest_ || busMa <= 1500 || busMa <= limitMa) {
             aboveRequestCount_ = 0;
             return true;
         }
@@ -1526,7 +1534,6 @@ private:
         Chip &m = chip_[0], &s = chip_[1];
         const int cpbat = getVbat(m);   // cell plus the delivery IR drop
         const int cibus = getIbus(m);
-        const int previousTemp = curveTemp_;
         // Under dual pumps REG13 is only the primary's half of the bus.
         const int slaveMa = getIbus(s);
         const int cibusTotal = cibus + slaveMa;
@@ -1571,20 +1578,12 @@ private:
             return;
         }
         // Six 500 ms observations of the pump's Vbat over CV, or the low-current full.
-        const int fullMv = imin(cellCv(curveEntryTemp_), imin(cellCv(gtemp), cellCv(curveTemp_)));
+        const int fullMv = imin(cellCv(gtemp), cellCv(curveTemp_));
         if (cpEnabled_ && curveSampled_) curveFullCount_ = cpbat > fullMv ? curveFullCount_ + 1 : 0;
         const bool lowFull = cpEnabled_ && lcf_.update(gtemp, gvbat, ibat, now_);
         if (curveFullCount_ > 5 || lowFull) {
             tail_ = true;   // erhai_charge_tail_complete
             autoFinish(lowFull ? "low-current-full" : "cp-voltage-full");
-            return;
-        }
-        if (newTemperatureSession(previousTemp, curveTemp_, gsoc)) {
-            autoReservo("temperature-range");
-            return;
-        }
-        if (firstRequest_ && umin(umin(curveMa_, thermalMa_) / 100, adapterCap_) > firstRequest_) {
-            autoReservo("temperature-ceiling");
             return;
         }
         // A pending interrupt may be a frame that arrived before the deadline.
@@ -1594,9 +1593,10 @@ private:
         }
         if (adcOverCount_) {
             currCode_ = unsigned(imax(1, int(currCode_) - 1));
-            curveMa_ = umin(curveMa_, currCode_ * 100);
+            capMa_ = umin(capMa_, currCode_ * 100);
         }
         if (!currentInRange(ibat)) {
+            lowers_ = false;
             autoReservo("above-request");
             return;
         }
@@ -1657,7 +1657,7 @@ private:
             }
         }
         if (slaveTrouble_) {
-            curveMa_ = umin(curveMa_, 3000);
+            capMa_ = umin(capMa_, 3000);
             currCode_ = umin(currCode_, 30);
             slaveCheckPending_ = false;
             if (slaveOn && slaveCpEnable(false)) autoReservo("slave-stop-io");

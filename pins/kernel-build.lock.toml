@@ -62,7 +62,3 @@ __PLK_DATA_CONST = 0x5b1c000
 __PLK_LLVM_COV = 0x5b20000
 __PLK_LINKEDIT = 0x5b24000
 __LINKINFO = 0x5d48000
-
-[mesa]
-url = "https://gitlab.freedesktop.org/mesa/mesa.git"
-commit = "5595ee94083734fd7d065b17fe5495110f9cbfe1"

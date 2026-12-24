@@ -1126,10 +1126,15 @@ void Sm8750Bluetooth::linkEvent(const uint8_t *ev, size_t bytes)
     status = ev[2];
     handle = le16(ev + 3) & 0xfffu;
     extra = ev[5];   // reason
+  } else if (bytes >= 19 && ev[0] == 0x2c) {
+    what = "voice link complete";
+    status = ev[2];
+    handle = le16(ev + 3) & 0xfffu;
+    extra = ev[18];   // Air_Mode: 2 CVSD, 3 transparent, which is what mSBC is on the air
   }
-  if (what && ++fLinkEventsLogged <= 32)
+  if (what && (ev[0] == 0x2c || ++fLinkEventsLogged <= 32))
     note("bt-lemask1: %s status=%02x handle=%03x %s=%u", what, status, handle,
-         ev[0] == 0x05 ? "reason" : ev[2] == 0x07 ? "tx-octets" : ev[2] == 0x0c ? "tx-phy" : "role", extra);
+         ev[0] == 0x2c ? "air-mode" : ev[0] == 0x05 ? "reason" : ev[2] == 0x07 ? "tx-octets" : ev[2] == 0x0c ? "tx-phy" : "role", extra);
 }
 
 void Sm8750Bluetooth::pump()

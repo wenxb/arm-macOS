@@ -20,9 +20,7 @@
         }                                                                           \
     } while (0)
 
-/* The touch side as SOC kits/Sm8750Platform/Rpmh.h is to add it (ARCHITECTURE 4.3.4): its own
- * weak definition of the same word. The link must merge it with the one in Sm8750Rpmh.c. */
-__attribute__((weak)) volatile uint32_t sm8750_rpmh_drv2_owner;
+volatile uint32_t sm8750_rpmh_drv2_owner;
 enum { TouchTag = 0x54434831 };
 
 static int touch_try_exchange(void)
@@ -419,6 +417,28 @@ static Rsc *rsc_new(unsigned major, unsigned ncmd)
     return m;
 }
 
+/* The kernel's RPMh transport, which every vote goes through; complete_ms < 0: no answer. */
+static Rsc *platform;
+struct sm8750_rpmh_cmd {
+    uint32_t addr, data, wait;
+};
+int sm8750_rpmh_write_batch(uint32_t state, const struct sm8750_rpmh_cmd *cmds, unsigned count);
+int sm8750_rpmh_write_batch(uint32_t state, const struct sm8750_rpmh_cmd *cmds, unsigned count)
+{
+    CHECK(state == 0 && platform->nsent < 32);
+    Sent *t = &platform->sent[platform->nsent++];
+    *t = (Sent){0};
+    t->n = count;
+    t->enable = (1u << count) - 1;
+    for (unsigned i = 0; i < count; i++) {
+        t->msgid[i] = 0x10108;
+        t->addr[i] = cmds[i].addr;
+        t->data[i] = cmds[i].data;
+        t->wait |= cmds[i].wait << i;
+    }
+    return platform->complete_ms < 0 ? 49 : 0;
+}
+
 static uint32_t reg_of(const Rsc *m, uint32_t reg)
 {
     return m->regs[reg / 4];
@@ -426,6 +446,7 @@ static uint32_t reg_of(const Rsc *m, uint32_t reg)
 
 static Sm8750RpmhIo rsc_io(Rsc *m)
 {
+    platform = m;
     Sm8750RpmhIo io = {m, rsc_read, rsc_write, rsc_delay};
     return io;
 }
@@ -746,7 +767,7 @@ static void test_encoding(void)
         CHECK(r.cmd[0].data == gmu[i].sh0 && r.cmd[1].data == gmu[i].mc0 && r.cmd[2].data == gmu[i].acv);
     }
     for (unsigned i = 0; i < sizeof(host) / sizeof(host[0]); i++) {
-        CHECK(Sm8750RpmhHostDdrRequest(&res, host[i].kbps, &r) == Sm8750RpmhOk);
+        CHECK(Sm8750RpmhHostDdrRequest(&res, 4 * host[i].kbps, host[i].kbps, &r) == Sm8750RpmhOk);
         CHECK(r.count == 3 && r.wait_mask == 5);
         CHECK(r.cmd[0].addr == 0x50008 && r.cmd[1].addr == 0x50004 && r.cmd[2].addr == 0x50000);
         CHECK(r.cmd[0].data == host[i].sh0 && r.cmd[1].data == host[i].mc0 && r.cmd[2].data == host[i].acv);
@@ -755,7 +776,7 @@ static void test_encoding(void)
     for (uint32_t i = 0; i < 12 + 4; i++) {
         uint32_t kbps = i < 12 ? DdrKbps[i] : (uint32_t)Sm8750RpmhAcvPerfmodeKbps - 2 + (i - 12);
         Sm8750RpmhRequest g;
-        CHECK(!Sm8750RpmhGmuBwRequest(&res, kbps, &g) && !Sm8750RpmhHostDdrRequest(&res, kbps, &r));
+        CHECK(!Sm8750RpmhGmuBwRequest(&res, kbps, &g) && !Sm8750RpmhHostDdrRequest(&res, 4 * kbps, kbps, &r));
         for (unsigned b = 0; b < 2; b++) {
             CHECK((r.cmd[b].data & 1u << 29) && ((r.cmd[b].data >> 14) & 0x3fff) && (r.cmd[b].data & 0x3fff));
             CHECK(kbps ? g.cmd[b].data == r.cmd[b].data : !(g.cmd[b].data & 1u << 29));
@@ -777,7 +798,7 @@ static void test_encoding(void)
     };
     for (unsigned level = 0; level < 12; level++) {
         Sm8750RpmhRequest g;
-        CHECK(!Sm8750RpmhGmuBwRequest(&res, DdrKbps[level], &g) && !Sm8750RpmhHostDdrRequest(&res, DdrKbps[level], &r));
+        CHECK(!Sm8750RpmhGmuBwRequest(&res, DdrKbps[level], &g) && !Sm8750RpmhHostDdrRequest(&res, 4 * DdrKbps[level], DdrKbps[level], &r));
         if (!level) {
             CHECK(g.cmd[0].data == 0x40000000 && g.cmd[1].data == 0 && g.cmd[2].data == 0x40000000);
             CHECK(r.cmd[0].data == 0x60004001 && r.cmd[1].data == 0x20004001 && r.cmd[2].data == 0x40000000);
@@ -788,18 +809,24 @@ static void test_encoding(void)
         CHECK(g.cmd[2].data == (level >= 7 ? 0x60000004u : 0x60000000u) && r.cmd[2].data == 0x60000001);
     }
 
+    /* Average and peak apart: this tablet's panel at 120 Hz as Linux votes it, and 547 MHz in each channel. */
+    CHECK(!Sm8750RpmhHostDdrRequest(&res, 5193179, 547 * 4000, &r));
+    CHECK(r.cmd[0].data == (0x60000000u | 1081u << 14 | 1823) && r.cmd[1].data == (0x20000000u | 1081u << 14 | 1823));
+    CHECK(!Sm8750RpmhHostDdrRequest(&res, 0, 547 * 4000, &r) && r.cmd[1].data == (0x20000000u | 1823) && r.cmd[2].data == 0x60000001);
+    CHECK(!Sm8750RpmhHostDdrRequest(&res, 1, 0, &r) && r.cmd[1].data == (0x20000000u | 1u << 14) && r.cmd[2].data == 0x60000001);
+
     Spec s = Default;                                       /* one VCD: only the last BCM commits */
     s.vcd[0] = 0;
     load(&s);
     CHECK(!Sm8750RpmhResourcesParse(&db, &res));
     CHECK(!Sm8750RpmhGmuBwRequest(&res, 2136718, &r) && r.wait_mask == 4 && r.cmd[0].data == 0x242c50b1);
-    CHECK(!Sm8750RpmhHostDdrRequest(&res, 0, &r) && r.wait_mask == 4 && r.cmd[0].data == 0x20004001);
+    CHECK(!Sm8750RpmhHostDdrRequest(&res, 0, 0, &r) && r.wait_mask == 4 && r.cmd[0].data == 0x20004001);
     s.vcd[1] = 1;                                           /* all different: everything commits */
     s.vcd[2] = 2;
     load(&s);
     CHECK(!Sm8750RpmhResourcesParse(&db, &res));
     CHECK(!Sm8750RpmhGmuBwRequest(&res, 2136718, &r) && r.wait_mask == 7 && r.cmd[1].data == 0x62160858);
-    CHECK(!Sm8750RpmhHostDdrRequest(&res, 2136718, &r) && r.wait_mask == 7 && r.cmd[1].data == 0x62160858);
+    CHECK(!Sm8750RpmhHostDdrRequest(&res, 4 * 2136718, 2136718, &r) && r.wait_mask == 7 && r.cmd[1].data == 0x62160858);
 
     load(&Default);
     CHECK(!Sm8750RpmhResourcesParse(&db, &res));
@@ -813,7 +840,7 @@ static void test_encoding(void)
     Sm8750RpmhResources broken = res;
     broken.mc0.unit = 0;
     CHECK(Sm8750RpmhGmuBwRequest(&broken, 2136718, &r) == Sm8750RpmhArgument);
-    CHECK(Sm8750RpmhHostDdrRequest(&broken, 2136718, &r) == Sm8750RpmhArgument);
+    CHECK(Sm8750RpmhHostDdrRequest(&broken, 4 * 2136718, 2136718, &r) == Sm8750RpmhArgument);
     broken = res;
     broken.cn0.present = 0;
     CHECK(Sm8750RpmhHostCn0Request(&broken, &r) == Sm8750RpmhArgument);
@@ -827,41 +854,9 @@ static void test_encoding(void)
     CHECK(Sm8750RpmhRailRequest(NULL, 3, 4, 1, &r) == Sm8750RpmhArgument);
     CHECK(Sm8750RpmhRailRequest(&res, 3, 4, 1, NULL) == Sm8750RpmhArgument);
     CHECK(Sm8750RpmhGmuBwRequest(NULL, 0, &r) == Sm8750RpmhArgument);
-    CHECK(Sm8750RpmhHostDdrRequest(&res, 0, NULL) == Sm8750RpmhArgument);
+    CHECK(Sm8750RpmhHostDdrRequest(&res, 0, 0, NULL) == Sm8750RpmhArgument);
     CHECK(Sm8750RpmhHostCn0Request(NULL, &r) == Sm8750RpmhArgument);
     CHECK(Sm8750RpmhHostCn0Request(&res, NULL) == Sm8750RpmhArgument);
-}
-
-/* The PKX110-tested sequence of SOC Rpmh.h, for 2 commands on TCS 0. */
-static void test_tcs_sequence(unsigned major)
-{
-    Rsc *m = rsc_new(major, 16);
-    Sm8750RpmhIo io = rsc_io(m);
-    Sm8750RpmhResult r;
-    const Sm8750RpmhCmd cmds[2] = {{0x30010, 3}, {0x30000, 4}};
-    CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhOk);
-    CHECK(r.tcs == 0 && r.status == 1 && r.command[0] == 0x10100 && r.command[1] == 0x10100 && r.busy == 0);
-    CHECK(r.polls == 1 && r.step == Sm8750RpmhStepDone && r.irq_enable == 0x87 && (r.irq_status & 1));
-    CHECK(r.hardware >> 16 == major && ((r.config >> 12) & 63) == 8 && r.lock_waits == 0);
-    const uint32_t b = tcs(0), c0 = b + m->msg, c1 = c0 + m->stride;
-    const struct {
-        uint32_t reg, value;
-    } want[] = {
-        {0xd00, 0x87},
-        {c0, 0x10108}, {c0 + 4, 0x30010}, {c0 + 8, 3},
-        {c1, 0x10108}, {c1 + 4, 0x30000}, {c1 + 8, 4},
-        {b + m->wait, 3}, {b + m->enable, 3},
-        {b + m->control, 0x10000}, {b + m->control, 0x01010000},
-        {b + m->control, 0x10000}, {b + m->control, 0}, {b + m->enable, 0}, {b + m->wait, 0},
-        {0xd08, 1},
-    };
-    CHECK(m->nlog == sizeof(want) / sizeof(want[0]));
-    for (unsigned i = 0; i < m->nlog; i++)
-        CHECK(m->log[i].reg == want[i].reg && m->log[i].value == want[i].value);
-    CHECK(m->nsent == 1 && m->sent[0].n == 2 && m->sent[0].msgid[1] == 0x10108);
-    CHECK(!(reg_of(m, 0xd04) & 1) && reg_of(m, 0xd00) == 0x87 && Sm8750RpmhDrv2Owner() == 0);
-    CHECK(m->now == 1000);
-    free(m);
 }
 
 static void test_tcs_read(unsigned major)
@@ -892,249 +887,18 @@ static void test_tcs_read(unsigned major)
     free(m);
 }
 
-static void test_tcs_busy(void)
+static void test_write_refusals(void)
 {
     Rsc *m = rsc_new(3, 16);
     Sm8750RpmhIo io = rsc_io(m);
     Sm8750RpmhResult r;
-    const Sm8750RpmhCmd cn0 = {0x5000c, 0x60000001};
-    m->regs[(tcs(0) + m->control) / 4] = 0x10000;           /* TCS 0 in use */
-    m->regs[0xd04 / 4] = 0x2;                               /* TCS 1 completion not yet acknowledged */
-    m->regs[(tcs(2) + m->status) / 4] = 0;                  /* TCS 2 not idle */
-    CHECK(Sm8750RpmhWriteActive(&io, &cn0, 1, 1, &r) == Sm8750RpmhBusy);
-    CHECK(r.busy == 7 && r.tcs == 0xffffffffu && r.step == Sm8750RpmhStepSelect && m->writes == 0);
-    CHECK(Sm8750RpmhDrv2Owner() == 0);
-
-    m->regs[(tcs(2) + m->status) / 4] = 1;
-    CHECK(Sm8750RpmhWriteActive(&io, &cn0, 1, 1, &r) == Sm8750RpmhOk && r.tcs == 2 && r.busy == 3);
-    for (unsigned i = 0; i < m->nlog; i++)
-        CHECK(m->log[i].reg < Sm8750RpmhTcsBase + 0x10 ||
-              (m->log[i].reg >= tcs(2) && m->log[i].reg < tcs(2) + Sm8750RpmhTcsStride));
-    CHECK(reg_of(m, 0xd04) == 0x2 && reg_of(m, 0xd00) == 0x87);    /* other TCS's IRQ state untouched */
-    CHECK(reg_of(m, tcs(0) + m->control) == 0x10000);
-
-    m->regs[(tcs(0) + m->enable) / 4] = 1;                  /* CMD_ENABLE or WAIT left set also mean busy */
-    m->regs[(tcs(0) + m->control) / 4] = 0;
-    m->regs[0xd04 / 4] = 0;
-    m->regs[(tcs(1) + m->wait) / 4] = 1;
-    CHECK(Sm8750RpmhWriteActive(&io, &cn0, 1, 1, &r) == Sm8750RpmhOk && r.tcs == 2 && r.busy == 3);
-    free(m);
-}
-
-static void test_tcs_refusals(void)
-{
-    Sm8750RpmhResult r;
-    const Sm8750RpmhCmd four[4] = {{0x30000, 1}, {0x30010, 1}, {0x40800, 1800}, {0x5000c, 0x60000001}};
-
-    Rsc *m = rsc_new(4, 16);                                /* unknown layout */
-    Sm8750RpmhIo io = rsc_io(m);
-    CHECK(Sm8750RpmhWriteActive(&io, four, 4, 0xf, &r) == Sm8750RpmhUnsupported && m->writes == 0);
-    CHECK(r.step == Sm8750RpmhStepHardware && Sm8750RpmhDrv2Owner() == 0);
-    free(m);
-
-    m = rsc_new(3, 3);                                      /* 3 commands per TCS */
-    io = rsc_io(m);
-    CHECK(Sm8750RpmhWriteActive(&io, four, 4, 0xf, &r) == Sm8750RpmhUnsupported && m->writes == 0);
-    CHECK(Sm8750RpmhWriteActive(&io, four, 3, 0x7, &r) == Sm8750RpmhOk);
-    m->regs[0x0c / 4] = 2u | 3u << 6 | 2u << 12 | 16u << 27;    /* DRV2 with 2 TCSes */
-    m->writes = 0;
-    CHECK(Sm8750RpmhWriteActive(&io, four, 1, 1, &r) == Sm8750RpmhUnsupported && m->writes == 0);
-    m->regs[0x0c / 4] = 2u | 3u << 6 | 8u << 12 | 17u << 27;
-    CHECK(Sm8750RpmhWriteActive(&io, four, 1, 1, &r) == Sm8750RpmhUnsupported && m->writes == 0);
-    free(m);
-
-    /* Argument checks happen before the lock or any register access. */
-    m = rsc_new(3, 16);
-    io = rsc_io(m);
-    Sm8750RpmhCmd bad = {0x30000, 1};
-    CHECK(Sm8750RpmhWriteActive(&io, four, 0, 1, &r) == Sm8750RpmhArgument);
-    CHECK(Sm8750RpmhWriteActive(&io, four, 17, 1, &r) == Sm8750RpmhArgument);
-    CHECK(Sm8750RpmhWriteActive(&io, four, 4, 0, &r) == Sm8750RpmhArgument);
-    CHECK(Sm8750RpmhWriteActive(&io, four, 2, 4, &r) == Sm8750RpmhArgument);
-    CHECK(Sm8750RpmhWriteActive(&io, four, 4, 0xf, NULL) == Sm8750RpmhArgument);
-    CHECK(Sm8750RpmhWriteActive(NULL, four, 4, 0xf, &r) == Sm8750RpmhArgument && r.tcs == 0xffffffffu);
-    CHECK(Sm8750RpmhSend(&io, NULL, &r) == Sm8750RpmhArgument);
-    const Sm8750RpmhCmd refused[] = {
-        {0x60000, 1},                                       /* slave 6 */
-        {0x30002, 1},                                       /* unaligned */
-        {0, 0},
-        {0x30000, 0x100},                                   /* ARC level above 0xff */
-        {0x40800, 0x2000},                                  /* VRM value above 8191 */
-        {0x5000c, 0x80000000u},                             /* BCM bit 31 */
-        {0x5000c, 0x10000000},                              /* BCM bit 28 */
-        {0x130000, 1},                                      /* bits above the slave field */
-    };
-    for (unsigned i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
-        bad = refused[i];
-        CHECK(Sm8750RpmhWriteActive(&io, &bad, 1, 1, &r) == Sm8750RpmhArgument);
-    }
-    CHECK(m->reads == 0 && m->writes == 0 && Sm8750RpmhDrv2Owner() == 0);
-    free(m);
-}
-
-static void test_tcs_lost_write(void)
-{
-    Rsc *m = rsc_new(3, 16);
-    Sm8750RpmhIo io = rsc_io(m);
-    Sm8750RpmhResult r;
-    const Sm8750RpmhCmd cmds[2] = {{0x30010, 3}, {0x30000, 4}};
-    m->ignored = tcs(0) + m->msg + m->stride + 8;           /* command 1 DATA never sticks */
-    CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhIoError);
-    CHECK(r.step == Sm8750RpmhStepProgram && r.reg == m->ignored && r.expect == 4 && r.value == 0 && r.tcs == 0);
-    CHECK(m->nsent == 0 && m->now == 100);                  /* never triggered; 100 x 1 us read-back */
-    CHECK(!reg_of(m, tcs(0) + m->control) && !reg_of(m, tcs(0) + m->enable) && !reg_of(m, tcs(0) + m->wait));
-    CHECK(reg_of(m, 0xd00) == 0x87 && Sm8750RpmhDrv2Owner() == 0);
-    m->ignored = 0;
-    CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhOk && r.tcs == 0);  /* cleaned TCS is reused */
-
-    m->regs[0xd00 / 4] &= ~1u;
-    m->ignored = 0xd00;                                     /* IRQ enable does not stick: nothing else is written */
-    m->nlog = 0;
-    CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhIoError && r.step == Sm8750RpmhStepIrqMask);
-    CHECK(m->nlog == 1 && m->nsent == 1);
-    free(m);
-}
-
-/* Writes that stop sticking once the TCS ran: the vote completed, but the TCS cannot be given back.
- * The failure is reported with the register, and a TCS left busy is never picked again. */
-static void test_tcs_cleanup(void)
-{
-    Sm8750RpmhResult r;
-    const Sm8750RpmhCmd cmds[2] = {{0x30010, 3}, {0x30000, 4}};
-
-    Rsc *m = rsc_new(3, 16);
-    Sm8750RpmhIo io = rsc_io(m);
-    m->regs[0xd00 / 4] = 0x86;                              /* restore the original bit even on cleanup failure */
-    m->lost_after_trigger = tcs(0) + m->control;            /* CONTROL keeps 0x01010000 */
-    CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhIoError && r.tcs == 0 && m->nsent == 1);
-    CHECK(r.step == Sm8750RpmhStepCleanup && r.status == 1 && r.command[1] == 0x10100);
-    CHECK(r.reg == tcs(0) + m->control && r.value == 0x01010000 && r.expect == 0x10000);
-    CHECK(reg_of(m, 0xd00) == 0x86 && (reg_of(m, 0xd04) & 1) && Sm8750RpmhDrv2Owner() == 0);
-    m->lost_after_trigger = 0;
-    CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhOk && r.tcs == 1 && r.busy == 1);
-    free(m);
-
-    m = rsc_new(3, 16);
-    io = rsc_io(m);
-    m->lost_after_trigger = tcs(0) + m->control;            /* AMC mode stays enabled: CONTROL 0x10000, busy */
-    m->lost_value = 0;
-    CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhIoError && r.step == Sm8750RpmhStepCleanup);
-    CHECK(r.reg == tcs(0) + m->control && r.value == 0x10000 && r.expect == 0 && reg_of(m, tcs(0) + m->enable) == 3);
-    m->lost_after_trigger = 0;
-    CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhOk && r.tcs == 1 && r.busy == 1);
-    free(m);
-
-    m = rsc_new(3, 16);
-    io = rsc_io(m);
-    m->lost_after_trigger = tcs(0) + m->enable;             /* CONTROL cleared, CMD_ENABLE stays: busy */
-    CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhIoError && r.step == Sm8750RpmhStepCleanup);
-    CHECK(r.reg == tcs(0) + m->enable && r.value == 3 && r.expect == 0);
-    CHECK(!reg_of(m, tcs(0) + m->control) && reg_of(m, tcs(0) + m->wait) == 3);
-    m->lost_after_trigger = 0;
-    CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhOk && r.tcs == 1 && r.busy == 1);
-    free(m);
-
-    m = rsc_new(3, 16);
-    io = rsc_io(m);
-    m->regs[0xd00 / 4] = 0x86;
-    m->lost_after_trigger = 0xd00;                          /* the IRQ_ENABLE bit cannot be put back */
-    CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhIoError && r.step == Sm8750RpmhStepCleanup);
-    CHECK(r.reg == 0xd00 && r.value == 0x87 && r.expect == 0x86 && r.tcs == 0);
-    CHECK(!reg_of(m, tcs(0) + m->control) && !reg_of(m, tcs(0) + m->enable) && !(reg_of(m, 0xd04) & 1));
-    m->lost_after_trigger = 0;                              /* the TCS itself is idle again; its IRQ stays on */
-    CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhOk && r.tcs == 0 && r.irq_enable == 0x87);
-    CHECK(reg_of(m, 0xd00) == 0x87);
-    free(m);
-
-    /* Never triggered, and the cleanup fails too: the cleanup failure is the one reported, and the
-     * half-programmed TCS (CMD_ENABLE, WAIT set) is not picked again. */
-    m = rsc_new(3, 16);
-    io = rsc_io(m);
-    m->ignored = tcs(0) + m->control;
-    CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhIoError && m->nsent == 0);
-    CHECK(r.step == Sm8750RpmhStepCleanup && r.reg == tcs(0) + m->control && r.value == 0 && r.expect == 0x10000);
-    CHECK(reg_of(m, tcs(0) + m->enable) == 3 && reg_of(m, tcs(0) + m->wait) == 3 && Sm8750RpmhDrv2Owner() == 0);
-    m->ignored = 0;
-    CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhOk && r.tcs == 1 && r.busy == 1);
-    free(m);
-}
-
-/* CMD_STATUS completes before this request's completion IRQ. */
-static void test_tcs_status_lag(void)
-{
-    Rsc *m = rsc_new(3, 16);
-    Sm8750RpmhIo io = rsc_io(m);
-    Sm8750RpmhResult r;
-    const Sm8750RpmhCmd cn0 = {0x5000c, 0x60000001};
-    m->status_lag_ms = 4;                                   /* commands done at 1 ms, TCS idle at 5 ms */
-    CHECK(Sm8750RpmhWriteActive(&io, &cn0, 1, 1, &r) == Sm8750RpmhOk && r.polls == 5 && r.status == 1);
-    CHECK(r.step == Sm8750RpmhStepDone && !reg_of(m, tcs(0) + m->control));
-    free(m);
-}
-
-static void test_tcs_timeout(void)
-{
-    Rsc *m = rsc_new(3, 16);
-    Sm8750RpmhIo io = rsc_io(m);
-    Sm8750RpmhResult r;
-    const Sm8750RpmhCmd ddr[3] = {{0x50008, 0x642c50b1}, {0x50004, 0x22160858}, {0x50000, 0x60000000}};
-    m->regs[0xd00 / 4] = 0x86;                              /* disabled before the timed-out request */
-    m->complete_ms = -1;
-    CHECK(Sm8750RpmhWriteActive(&io, ddr, 3, 5, &r) == Sm8750RpmhTimeout);
-    CHECK(r.tcs == 0 && r.polls == 2000 && r.step == Sm8750RpmhStepPoll && m->now == 2000000);
-    CHECK(r.status == 0 && r.command[0] == 0 && Sm8750RpmhDrv2Owner() == 0);
-    /* Retained as evidence and never reused: still triggered, commands enabled, IRQ masked. */
-    CHECK(reg_of(m, tcs(0) + m->control) == 0x01010000 && reg_of(m, tcs(0) + m->enable) == 7);
-    CHECK(reg_of(m, tcs(0) + m->wait) == 5 && reg_of(m, 0xd00) == 0x86);
-    m->complete_ms = 3;
-    CHECK(Sm8750RpmhWriteActive(&io, ddr, 3, 5, &r) == Sm8750RpmhOk && r.tcs == 1 && r.busy == 1 && r.polls == 3);
-    CHECK(reg_of(m, 0xd00) == 0x86 && reg_of(m, tcs(0) + m->control) == 0x01010000);
-
-    m->suppress_irq = 1;                                    /* idle and stale completed commands do not identify this request */
-    m->regs[0xd04 / 4] = 0x80;                             /* another slot has a real IRQ */
-    CHECK(Sm8750RpmhWriteActive(&io, ddr, 3, 5, &r) == Sm8750RpmhTimeout && r.tcs == 1);
-    CHECK(r.status == 1 && r.command[0] == 0x10100 && r.command[2] == 0x10100);
-    CHECK(reg_of(m, tcs(1) + m->control) == 0x01010000 && reg_of(m, 0xd04) == 0x80);
-    m->suppress_irq = 0;
-    m->partial = 1;                                         /* the new IRQ identifies our WRITE despite an old CMD_STATUS */
-    CHECK(Sm8750RpmhWriteActive(&io, ddr, 3, 5, &r) == Sm8750RpmhOk && r.tcs == 2);
-    CHECK(r.command[2] == 0x100 && reg_of(m, 0xd04) == 0x80 && reg_of(m, 0xd00) == 0x86);
-    free(m);
-}
-
-static void test_tcs_wide(void)
-{
-    Rsc *m = rsc_new(2, 16);
-    Sm8750RpmhIo io = rsc_io(m);
-    Sm8750RpmhResult r;
-    Sm8750RpmhCmd cmds[16];
-    for (unsigned i = 0; i < 16; i++) {
-        static const uint32_t base[3] = {0x30000, 0x40800, 0x50000};
-        cmds[i].addr = base[i % 3] + 4 * (i / 3) * (i % 3 == 1 ? 4 : 1);
-        cmds[i].data = i % 3 == 1 ? 1200 + i : i;
-    }
-    CHECK(Sm8750RpmhWriteActive(&io, cmds, 16, 0x8001, &r) == Sm8750RpmhOk);
-    CHECK(m->nsent == 1 && m->sent[0].n == 16 && m->sent[0].enable == 0xffff && m->sent[0].wait == 0x8001);
-    for (unsigned i = 0; i < 16; i++)
-        CHECK(m->sent[0].addr[i] == cmds[i].addr && m->sent[0].data[i] == cmds[i].data && r.command[i] == 0x10100);
-    CHECK(m->log[1 + 3 * 15].reg == tcs(0) + 0x30 + 15 * 20);   /* v2: MSGID 0x30, 20-byte stride */
-    free(m);
-}
-
-static void test_tcs_irq_bits(void)
-{
-    Rsc *m = rsc_new(3, 16);
-    Sm8750RpmhIo io = rsc_io(m);
-    Sm8750RpmhResult r;
-    const Sm8750RpmhCmd cn0 = {0x5000c, 0x60000001};
-    m->irq_poke = 0x20;                                     /* some other bit enabled meanwhile */
-    m->regs[0xd04 / 4] = 0x80;                              /* a non-ACTIVE TCS has a pending IRQ */
-    CHECK(Sm8750RpmhWriteActive(&io, &cn0, 1, 1, &r) == Sm8750RpmhOk && r.tcs == 0);
-    CHECK(reg_of(m, 0xd00) == 0xa7 && reg_of(m, 0xd04) == 0x80);
-
-    m->regs[0xd00 / 4] = 0x06;                              /* TCS 0 IRQ was off: it stays off */
-    CHECK(Sm8750RpmhWriteActive(&io, &cn0, 1, 1, &r) == Sm8750RpmhOk && r.tcs == 0 && r.irq_enable == 0x06);
-    CHECK(reg_of(m, 0xd00) == 0x06);
+    const Sm8750RpmhCmd good = {0x5000c, 0x60000001}, slave = {0x6000c, 1}, unaligned = {0x5000e, 1};
+    CHECK(Sm8750RpmhWriteActive(&io, &good, 1, 1, &r) == Sm8750RpmhOk && m->nsent == 1);
+    CHECK(Sm8750RpmhWriteActive(&io, &good, 1, 0, &r) == Sm8750RpmhArgument);
+    CHECK(Sm8750RpmhWriteActive(&io, &good, 1, 2, &r) == Sm8750RpmhArgument);
+    CHECK(Sm8750RpmhWriteActive(&io, &good, 0, 1, &r) == Sm8750RpmhArgument);
+    CHECK(Sm8750RpmhWriteActive(&io, &slave, 1, 1, &r) == Sm8750RpmhArgument);
+    CHECK(Sm8750RpmhWriteActive(&io, &unaligned, 1, 1, &r) == Sm8750RpmhArgument && m->nsent == 1);
     free(m);
 }
 
@@ -1143,10 +907,8 @@ static void test_lock(void)
     Rsc *m = rsc_new(3, 16);
     Sm8750RpmhIo io = rsc_io(m);
     Sm8750RpmhResult r;
-    const Sm8750RpmhCmd cn0 = {0x5000c, 0x60000001};
     uint32_t waits = 0;
 
-    /* The two weak definitions are one word. */
     CHECK(Sm8750RpmhDrv2Acquire(&io, 0x1234, &waits) == Sm8750RpmhOk && waits == 0);
     CHECK(sm8750_rpmh_drv2_owner == 0x1234 && Sm8750RpmhDrv2Owner() == 0x1234);
     Sm8750RpmhDrv2Release();
@@ -1154,18 +916,18 @@ static void test_lock(void)
     CHECK(Sm8750RpmhDrv2Acquire(&io, 0, &waits) == Sm8750RpmhArgument);
     CHECK(Sm8750RpmhDrv2Acquire(NULL, 1, &waits) == Sm8750RpmhArgument);
 
-    /* Touch holds the lock for 5 ms: the GPU vote waits, then runs. The model fails any DRV-2
-     * access made while the lock is not the GPU's. */
+    /* Touch holds the lock for 5 ms: the read waits, then runs. The model fails any DRV-2 access made while the lock is not the GPU's. */
+    uint32_t data;
     CHECK(touch_try_exchange());
     m->touch_release_at = 5000;
-    CHECK(Sm8750RpmhWriteActive(&io, &cn0, 1, 1, &r) == Sm8750RpmhOk && r.lock_waits == 500 && m->nsent == 1);
+    CHECK(Sm8750RpmhReadActive(&io, 0x5000c, &data, &r) == Sm8750RpmhOk && r.lock_waits == 500 && m->nsent == 1);
     CHECK(Sm8750RpmhDrv2Owner() == 0);
 
     /* Touch never lets go: give up after 2 s without touching DRV-2 or the owner word. */
     CHECK(touch_try_cas());
     m->now = 0;
     m->reads = m->writes = 0;
-    CHECK(Sm8750RpmhWriteActive(&io, &cn0, 1, 1, &r) == Sm8750RpmhBusy);
+    CHECK(Sm8750RpmhReadActive(&io, 0x5000c, &data, &r) == Sm8750RpmhBusy);
     CHECK(r.step == Sm8750RpmhStepLock && r.lock_waits == Sm8750RpmhLockSteps && m->now == 2000000);
     CHECK(m->reads == 0 && m->writes == 0 && Sm8750RpmhDrv2Owner() == TouchTag);
     touch_release();
@@ -1275,18 +1037,15 @@ static void test_host_policy(void)
     Sm8750RpmhHostInit(&host, &io, &res);
     CHECK(Sm8750RpmhHostRails(&host, 1) == Sm8750RpmhOk && host.held == Sm8750RpmhHeldRails);
     check_sent(&m->sent[0], 2, 3, rails_up, (const uint32_t[]){9, 15});
-    CHECK(host.mx_hlvl == 9 && host.cx_hlvl == 15 && host.last.tcs == 0 && host.last.step == Sm8750RpmhStepDone);
+    CHECK(host.mx_hlvl == 9 && host.cx_hlvl == 15 && host.last.step == Sm8750RpmhStepDone);
     CHECK(Sm8750RpmhHostCn0(&host) == Sm8750RpmhOk);
     check_sent(&m->sent[1], 1, 1, cn0, (const uint32_t[]){0x60000001});
-    CHECK(Sm8750RpmhHostDdr(&host, DdrKbps[Sm8750RpmhDdrDefaultLevel]) == Sm8750RpmhOk);
+    CHECK(Sm8750RpmhHostDdr(&host, 4 * DdrKbps[Sm8750RpmhDdrDefaultLevel], DdrKbps[Sm8750RpmhDdrDefaultLevel]) == Sm8750RpmhOk);
     check_sent(&m->sent[2], 3, 5, ddr, (const uint32_t[]){0x6fffffff, 0x2fffffff, 0x60000001});
-    CHECK(host.held == (Sm8750RpmhHeldRails | Sm8750RpmhHeldCn0 | Sm8750RpmhHeldDdr) && host.ddr_kbps == 18597656);
-    CHECK(Sm8750RpmhHostDdr(&host, DdrKbps[Sm8750RpmhDdrDefaultLevel]) == Sm8750RpmhOk);    /* S5 floor */
+    CHECK(host.held == (Sm8750RpmhHeldRails | Sm8750RpmhHeldCn0 | Sm8750RpmhHeldDdr) && host.ddr_peak == 18597656);
+    CHECK(Sm8750RpmhHostDdr(&host, 4 * DdrKbps[Sm8750RpmhDdrDefaultLevel], DdrKbps[Sm8750RpmhDdrDefaultLevel]) == Sm8750RpmhOk);    /* S5 floor */
     CHECK(Sm8750RpmhHostCn0(&host) == Sm8750RpmhOk && Sm8750RpmhHostRails(&host, 1) == Sm8750RpmhOk);
     CHECK(m->nsent == 3 && host.sent == 3);                 /* none of the repeats reached the hardware */
-    for (unsigned i = 0; i < m->nsent; i++)
-        CHECK(m->sent[i].slot == 0);                        /* every TCS came back to the pool */
-    CHECK(reg_of(m, 0xd00) == 0x87 && reg_of(m, 0xd04) == 0);
     check_host_rules(m, &res);
 
     /* M11 single-variable experiments: rails=0 (LOW_SVS), ddr=2, floor 3, floor 0 (keepalive
@@ -1296,14 +1055,14 @@ static void test_host_policy(void)
     CHECK(Sm8750RpmhHostRails(&host, 0) == Sm8750RpmhOk && host.mx_hlvl == 3 && host.cx_hlvl == 4);
     check_sent(&m->sent[0], 2, 3, rails_up, (const uint32_t[]){3, 4});
     CHECK(Sm8750RpmhHostCn0(&host) == Sm8750RpmhOk);
-    CHECK(Sm8750RpmhHostDdr(&host, DdrKbps[2]) == Sm8750RpmhOk);
+    CHECK(Sm8750RpmhHostDdr(&host, 4 * DdrKbps[2], DdrKbps[2]) == Sm8750RpmhOk);
     check_sent(&m->sent[2], 3, 5, ddr, (const uint32_t[]){0x642c50b1, 0x22160858, 0x60000001});
-    CHECK(Sm8750RpmhHostDdr(&host, DdrKbps[3]) == Sm8750RpmhOk);
+    CHECK(Sm8750RpmhHostDdr(&host, 4 * DdrKbps[3], DdrKbps[3]) == Sm8750RpmhOk);
     check_sent(&m->sent[3], 3, 5, ddr, (const uint32_t[]){0x6a52a94a, 0x252954a5, 0x60000001});
-    CHECK(Sm8750RpmhHostDdr(&host, DdrKbps[0]) == Sm8750RpmhOk);
+    CHECK(Sm8750RpmhHostDdr(&host, 4 * DdrKbps[0], DdrKbps[0]) == Sm8750RpmhOk);
     check_sent(&m->sent[4], 3, 5, ddr, (const uint32_t[]){0x60004001, 0x20004001, 0x40000000});
-    CHECK((host.held & Sm8750RpmhHeldDdr) && host.ddr_kbps == 0);
-    CHECK(Sm8750RpmhHostDdr(&host, 0) == Sm8750RpmhOk && m->nsent == 5);
+    CHECK((host.held & Sm8750RpmhHeldDdr) && host.ddr_peak == 0);
+    CHECK(Sm8750RpmhHostDdr(&host, 0, 0) == Sm8750RpmhOk && m->nsent == 5);
     CHECK(Sm8750RpmhHostRails(&host, 1) == Sm8750RpmhOk);
     check_sent(&m->sent[5], 2, 3, rails_up, (const uint32_t[]){9, 15});
     CHECK(Sm8750RpmhHostRails(&host, 0) == Sm8750RpmhOk);    /* lowering: cx first */
@@ -1314,21 +1073,16 @@ static void test_host_policy(void)
     /* A failed vote leaves the held state as it was, and the next call retries it. */
     m->nsent = 0;
     Sm8750RpmhHostInit(&host, &io, &res);
-    CHECK(!Sm8750RpmhHostRails(&host, 1) && !Sm8750RpmhHostDdr(&host, DdrKbps[11]));
+    CHECK(!Sm8750RpmhHostRails(&host, 1) && !Sm8750RpmhHostDdr(&host, 4 * DdrKbps[11], DdrKbps[11]));
     m->complete_ms = -1;
-    CHECK(Sm8750RpmhHostCn0(&host) == Sm8750RpmhTimeout && host.last.tcs == 0);
-    CHECK(Sm8750RpmhHostDdr(&host, DdrKbps[3]) == Sm8750RpmhTimeout && host.last.tcs == 1);
-    CHECK(host.held == (Sm8750RpmhHeldRails | Sm8750RpmhHeldDdr) && host.ddr_kbps == 18597656);
-    m->complete_ms = 1;                                     /* TCS 0 and 1 stay retained */
-    CHECK(Sm8750RpmhHostCn0(&host) == Sm8750RpmhOk && host.last.tcs == 2 && (host.held & Sm8750RpmhHeldCn0));
-    CHECK(Sm8750RpmhHostDdr(&host, DdrKbps[3]) == Sm8750RpmhOk && host.last.tcs == 2 && host.ddr_kbps == 5285156);
+    CHECK(Sm8750RpmhHostCn0(&host) == Sm8750RpmhTimeout);
+    CHECK(Sm8750RpmhHostDdr(&host, 4 * DdrKbps[3], DdrKbps[3]) == Sm8750RpmhTimeout);
+    CHECK(host.held == (Sm8750RpmhHeldRails | Sm8750RpmhHeldDdr) && host.ddr_peak == 18597656);
+    m->complete_ms = 1;
+    CHECK(Sm8750RpmhHostCn0(&host) == Sm8750RpmhOk && (host.held & Sm8750RpmhHeldCn0));
+    CHECK(Sm8750RpmhHostDdr(&host, 4 * DdrKbps[3], DdrKbps[3]) == Sm8750RpmhOk && host.ddr_peak == 5285156);
     CHECK(host.sent == 6 && m->nsent == 6);
     check_host_rules(m, &res);
-    m->complete_ms = -1;                                    /* the last idle TCS retained too: Busy, no write */
-    CHECK(Sm8750RpmhHostDdr(&host, DdrKbps[11]) == Sm8750RpmhTimeout);
-    m->writes = 0;
-    CHECK(Sm8750RpmhHostDdr(&host, DdrKbps[11]) == Sm8750RpmhBusy && m->writes == 0 && host.last.busy == 7);
-    CHECK(host.ddr_kbps == 5285156);
     free(m);
 
     /* M11 floor adjustment: every DT level as the floor, down and back up. Each change is one
@@ -1336,11 +1090,11 @@ static void test_host_policy(void)
     m = rsc_new(3, 16);
     io = rsc_io(m);
     Sm8750RpmhHostInit(&host, &io, &res);
-    CHECK(!Sm8750RpmhHostRails(&host, 1) && !Sm8750RpmhHostCn0(&host) && !Sm8750RpmhHostDdr(&host, DdrKbps[11]));
+    CHECK(!Sm8750RpmhHostRails(&host, 1) && !Sm8750RpmhHostCn0(&host) && !Sm8750RpmhHostDdr(&host, 4 * DdrKbps[11], DdrKbps[11]));
     for (int level = 10; level >= 0; level--)
-        CHECK(Sm8750RpmhHostDdr(&host, DdrKbps[level]) == Sm8750RpmhOk && host.ddr_kbps == DdrKbps[level]);
+        CHECK(Sm8750RpmhHostDdr(&host, 4 * DdrKbps[level], DdrKbps[level]) == Sm8750RpmhOk && host.ddr_peak == DdrKbps[level]);
     for (int level = 1; level <= 11; level++)
-        CHECK(Sm8750RpmhHostDdr(&host, DdrKbps[level]) == Sm8750RpmhOk);
+        CHECK(Sm8750RpmhHostDdr(&host, 4 * DdrKbps[level], DdrKbps[level]) == Sm8750RpmhOk);
     CHECK(m->nsent == 3 + 11 + 11 && host.sent == m->nsent);
     check_host_rules(m, &res);
     CHECK(m->sent[13].data[2] == 0x40000000 && m->sent[12].data[2] == 0x60000001);  /* ACV off only at 0 */
@@ -1359,11 +1113,11 @@ static void test_host_policy(void)
     CHECK(Sm8750RpmhHostRails(&host, 1) == Sm8750RpmhOk);
     check_sent(&m->sent[0], 2, 3, rails_up, (const uint32_t[]){9, 3});
     CHECK(Sm8750RpmhHostRails(NULL, 1) == Sm8750RpmhArgument && Sm8750RpmhHostCn0(NULL) == Sm8750RpmhArgument);
-    CHECK(Sm8750RpmhHostDdr(NULL, 0) == Sm8750RpmhArgument);
+    CHECK(Sm8750RpmhHostDdr(NULL, 0, 0) == Sm8750RpmhArgument);
     Sm8750RpmhHostInit(NULL, &io, &res);                    /* tolerated, does nothing */
     Sm8750RpmhHostInit(&host, &io, NULL);
-    CHECK(Sm8750RpmhHostRails(&host, 1) == Sm8750RpmhArgument && Sm8750RpmhHostDdr(&host, 0) == Sm8750RpmhArgument);
-    CHECK(Sm8750RpmhHostCn0(&host) == Sm8750RpmhArgument && host.sent == 0 && host.last.tcs == 0xffffffffu);
+    CHECK(Sm8750RpmhHostRails(&host, 1) == Sm8750RpmhArgument && Sm8750RpmhHostDdr(&host, 0, 0) == Sm8750RpmhArgument);
+    CHECK(Sm8750RpmhHostCn0(&host) == Sm8750RpmhArgument && host.sent == 0);
     free(m);
 
     /* A cmd-db whose CN0 has no aux still gives the host CN0 vote, to CN0's address. */
@@ -1378,9 +1132,8 @@ static void test_host_policy(void)
     free(m);
 }
 
-#ifdef ADRENO830_MACOS
 /* UniXNU-piano (A830Idle.h, sm8750-gpu-idle=2): the idle rails. From the top (mx 9, cx 15) to NOM (0x100: mx 6, cx 11), cx first, one
- * TCS waiting on both, under the DRV-2 lock (the model fails any DRV-2 access without it, and a touch holding it delays the vote);
+ * TCS waiting on both;
  * never above what is held (LOW_SVS stays), nothing at vlvl 0, while the rails are not held or when nothing changes; a failed send
  * keeps the held levels; Sm8750RpmhHostRails puts the top back (mx first). */
 static void test_host_idle(void)
@@ -1393,40 +1146,38 @@ static void test_host_idle(void)
     Sm8750RpmhHost host;
     static const uint32_t rails_up[2] = {0x30010, 0x30000}, rails_down[2] = {0x30000, 0x30010};
     Sm8750RpmhHostInit(&host, &io, &res);
-    CHECK(Sm8750RpmhHostRailsIdle(&host, 0x100) == Sm8750RpmhOk && m->nsent == 0 && host.held == 0);
+    CHECK(Sm8750RpmhHostRailsIdle(&host, 0x100, 0x100) == Sm8750RpmhOk && m->nsent == 0 && host.held == 0);
     CHECK(Sm8750RpmhHostRails(&host, 1) == Sm8750RpmhOk && host.mx_hlvl == 9 && host.cx_hlvl == 15);
-    CHECK(Sm8750RpmhHostRailsIdle(&host, 0) == Sm8750RpmhOk && m->nsent == 1);
-    CHECK(touch_try_exchange());
-    m->touch_release_at = m->now + 5000;
-    CHECK(Sm8750RpmhHostRailsIdle(&host, 0x100) == Sm8750RpmhOk && host.last.lock_waits == 500);
+    CHECK(Sm8750RpmhHostRailsIdle(&host, 0x1c0, 0x1c0) == Sm8750RpmhOk && m->nsent == 1);
+    CHECK(Sm8750RpmhHostRailsIdle(&host, 0x100, 0x100) == Sm8750RpmhOk);
     check_sent(&m->sent[1], 2, 3, rails_down, (const uint32_t[]){11, 6});
     CHECK(host.mx_hlvl == 6 && host.cx_hlvl == 11 && host.held == Sm8750RpmhHeldRails && Sm8750RpmhDrv2Owner() == 0);
-    CHECK(Sm8750RpmhHostRailsIdle(&host, 0x100) == Sm8750RpmhOk && m->nsent == 2);
-    CHECK(Sm8750RpmhHostRailsIdle(&host, 0x180) == Sm8750RpmhOk && m->nsent == 2);     /* never raised */
-    CHECK(Sm8750RpmhHostRailsIdle(&host, 0x1c0) == Sm8750RpmhOk && m->nsent == 2);     /* no such level: kept */
+    CHECK(Sm8750RpmhHostRailsIdle(&host, 0x100, 0x100) == Sm8750RpmhOk && m->nsent == 2);
+    CHECK(Sm8750RpmhHostRailsIdle(&host, 0x180, 0x180) == Sm8750RpmhOk && m->nsent == 2);     /* never raised */
+    CHECK(Sm8750RpmhHostRailsIdle(&host, 0x1c0, 0x1c0) == Sm8750RpmhOk && m->nsent == 2);     /* no such level: kept */
     CHECK(Sm8750RpmhHostRails(&host, 1) == Sm8750RpmhOk);
     check_sent(&m->sent[2], 2, 3, rails_up, (const uint32_t[]){9, 15});
-    CHECK(Sm8750RpmhHostRailsIdle(&host, 0x80) == Sm8750RpmhOk);
+    CHECK(Sm8750RpmhHostRailsIdle(&host, 0x80, 0x80) == Sm8750RpmhOk);
     check_sent(&m->sent[3], 2, 3, rails_down, (const uint32_t[]){7, 4});
     /* A failed send: the levels held stay, and the next call tries again. */
     CHECK(Sm8750RpmhHostRails(&host, 1) == Sm8750RpmhOk && m->nsent == 5);
     m->complete_ms = -1;
-    CHECK(Sm8750RpmhHostRailsIdle(&host, 0x100) == Sm8750RpmhTimeout && host.mx_hlvl == 9 && host.cx_hlvl == 15);
+    CHECK(Sm8750RpmhHostRailsIdle(&host, 0x100, 0x100) == Sm8750RpmhTimeout && host.mx_hlvl == 9 && host.cx_hlvl == 15);
     m->complete_ms = 1;
-    CHECK(Sm8750RpmhHostRailsIdle(&host, 0x100) == Sm8750RpmhOk && host.mx_hlvl == 6 && host.cx_hlvl == 11);
+    CHECK(Sm8750RpmhHostRailsIdle(&host, 0x100, 0x100) == Sm8750RpmhOk && host.mx_hlvl == 6 && host.cx_hlvl == 11);
     check_sent(&m->sent[m->nsent - 1], 2, 3, rails_down, (const uint32_t[]){11, 6});
     /* LOW_SVS held (pagani-gpu-rails=0): NOM is above it, nothing goes up. */
     m->nsent = 0;
     Sm8750RpmhHostInit(&host, &io, &res);
-    CHECK(Sm8750RpmhHostRails(&host, 0) == Sm8750RpmhOk && Sm8750RpmhHostRailsIdle(&host, 0x100) == Sm8750RpmhOk);
+    CHECK(Sm8750RpmhHostRails(&host, 0) == Sm8750RpmhOk && Sm8750RpmhHostRailsIdle(&host, 0x100, 0x100) == Sm8750RpmhOk);
     CHECK(m->nsent == 1 && host.mx_hlvl == 3 && host.cx_hlvl == 4);
-    CHECK(Sm8750RpmhHostRailsIdle(NULL, 0x100) == Sm8750RpmhArgument);
+    CHECK(Sm8750RpmhHostRailsIdle(NULL, 0x100, 0x100) == Sm8750RpmhArgument);
     check_host_rules(m, &res);
     free(m);
 }
 
 /* UniXNU-piano (A830Suspend.h, sm8750-gpu-suspend=1): the suspend's rails. From the top to hlvl 0 (the votes gone) cx first, back to
- * the levels found mx first, one TCS waiting on both under the DRV-2 lock; nothing while the rails are not held or unchanged; a
+ * the levels found mx first, one TCS waiting on both; nothing while the rails are not held or unchanged; a
  * level past the table is refused without a TCS; a failed send keeps the levels held; a mixed change goes in the raise order. */
 static void test_host_suspend(void)
 {
@@ -1443,9 +1194,7 @@ static void test_host_suspend(void)
     CHECK(Sm8750RpmhHostRailsSet(&host, 9, 15) == Sm8750RpmhOk && m->nsent == 1);                      /* unchanged */
     CHECK(Sm8750RpmhHostRailsSet(&host, 10, 0) == Sm8750RpmhArgument && Sm8750RpmhHostRailsSet(&host, 0, 16) == Sm8750RpmhArgument);
     CHECK(m->nsent == 1 && host.mx_hlvl == 9 && host.cx_hlvl == 15);
-    CHECK(touch_try_exchange());
-    m->touch_release_at = m->now + 5000;
-    CHECK(Sm8750RpmhHostRailsSet(&host, 0, 0) == Sm8750RpmhOk && host.last.lock_waits == 500);
+    CHECK(Sm8750RpmhHostRailsSet(&host, 0, 0) == Sm8750RpmhOk);
     check_sent(&m->sent[1], 2, 3, rails_down, (const uint32_t[]){0, 0});
     CHECK(host.mx_hlvl == 0 && host.cx_hlvl == 0 && host.held == Sm8750RpmhHeldRails && Sm8750RpmhDrv2Owner() == 0);
     CHECK(Sm8750RpmhHostRailsSet(&host, 9, 15) == Sm8750RpmhOk);
@@ -1465,7 +1214,6 @@ static void test_host_suspend(void)
     check_host_rules(m, &res);
     free(m);
 }
-#endif
 
 /* The CX GDSC's other supplies (Linux's hierarchy: gxclkctl takes GFX and GMXC): gfx and gmxc at the first level that is neither
  * 0 nor RETENTION (rpmhpd enable_corner), one TCS waiting on both, sent only on a change, and back to 0; gfx alone without gmxc. */
@@ -1519,26 +1267,15 @@ int main(void)
     test_resources();
     test_levels();
     test_encoding();
-    test_tcs_sequence(2);
-    test_tcs_sequence(3);
     test_tcs_read(2);
     test_tcs_read(3);
-    test_tcs_busy();
-    test_tcs_refusals();
-    test_tcs_lost_write();
-    test_tcs_cleanup();
-    test_tcs_status_lag();
-    test_tcs_timeout();
-    test_tcs_wide();
-    test_tcs_irq_bits();
+    test_write_refusals();
     test_lock();
     test_lock_threads();
     test_host_policy();
     test_host_gx();
-#ifdef ADRENO830_MACOS
     test_host_idle();   /* UniXNU-piano */
     test_host_suspend();
-#endif
-    puts("PASS: SM8750 RPMh cmd-db lookups, DRV-2 ACTIVE TCS protocol, DRV-2 lock and host vote policy");
+    puts("PASS: SM8750 RPMh cmd-db lookups, DRV-2 reads, DRV-2 lock and host vote policy");
     return 0;
 }

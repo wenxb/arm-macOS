@@ -31,6 +31,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import urllib.error
 import urllib.request
 
 REPO = Path(__file__).resolve().parents[2]
@@ -156,16 +157,77 @@ def mount_scratch(device, directory, key):
 
 def _get(url, destination, progress, sha256=None):
     """URL (or a local path) into DESTINATION, checked against SHA256."""
-    digest = hashlib.sha256()
-    with (open(url, 'rb') if not re.match(r'https?://', str(url)) else urllib.request.urlopen(url, timeout=120)) as stream, \
-            open(destination, 'wb') as out:
+    if re.match(r'https?://', str(url)):
+        return download(url, destination, progress, lambda part: _check(url, part, sha256))
+    with open(url, 'rb') as stream, open(destination, 'wb') as out:
         while block := stream.read(READ):
             out.write(block)
-            digest.update(block)
             progress.add(len(block))
-    if sha256 and digest.hexdigest() != sha256:
-        Path(destination).unlink()
-        raise ValueError(f'{url}: SHA-256 {digest.hexdigest()}, expected {sha256}')
+    _check(url, destination, sha256)
+    return destination
+
+
+def _check(url, path, sha256):
+    if sha256 and (digest := _sha256(path)) != sha256:
+        Path(path).unlink()
+        raise ValueError(f'{url}: SHA-256 {digest}, expected {sha256}')
+
+
+def download(url, destination, progress, check):
+    """URL into DESTINATION once CHECK(file) raises nothing. It arrives in DESTINATION.part, which a lost connection, a failed
+    attempt or a reset leaves for the next request to take up. A part that was taken up and fails CHECK is another file's:
+    it is fetched once more, whole."""
+    destination = Path(destination)
+    part = destination.with_name(destination.name + '.part')
+    persistent = _fetch_inputs()['apple_aea'].persistent
+    done = start = part.stat().st_size if part.is_file() else 0
+    progress.add(done)
+
+    def take():
+        nonlocal done
+        progress.add(0)   # still at it: the session ends after a while without a sign
+        request = urllib.request.Request(str(url), headers={'Range': f'bytes={done}-'} if done else {})
+        try:
+            stream = urllib.request.urlopen(request, timeout=120)
+        except urllib.error.HTTPError as error:
+            if done and error.code == 416:   # nothing after what is here
+                return
+            raise
+        with stream, open(part, 'ab', buffering=0) as out:
+            if done and stream.status != 206:   # a server without ranges sends the whole file again
+                out.truncate(0)
+                progress.add(-done)
+                done = 0
+            size = stream.length and done + stream.length
+            while block := stream.read(READ):
+                try:
+                    if out.write(block) != len(block):
+                        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+                except OSError as error:
+                    raise RuntimeError(f'{destination.name}: {error}') from error   # asking again would not help
+                done += len(block)
+                progress.add(len(block))
+            if size and done < size:
+                raise ConnectionError(f'the connection closed after {done} of {size} bytes')
+
+    while True:
+        before = done
+        try:
+            persistent(take)
+            break
+        except OSError as error:
+            if isinstance(error, urllib.error.HTTPError) or done <= before:
+                raise OSError(f'{destination.name}: the download keeps failing ({error}); check the network and try again, what '
+                              f'has arrived is kept') from error
+    try:
+        check(part)
+    except (ValueError, RuntimeError):
+        part.unlink(missing_ok=True)
+        progress.add(-done)
+        if not start:
+            raise
+        return download(url, destination, progress, check)
+    os.replace(part, destination)
     return destination
 
 
@@ -252,16 +314,28 @@ def download_member(source, member, directory, progress, mirror=None):
     return final
 
 
-def decrypt(member, archive, target, offset=0, mirror=None):
-    """An Apple Encrypted Archive member into TARGET at OFFSET (a file, or the system disk itself), checked against its pin."""
+def decryption_key(member, archive, mirror=None):
+    """The key of an Apple Encrypted Archive member, through the FCS key Apple's server (or MIRROR) holds for it."""
     aea = runpy.run_path(str(REPO / 'tools/apple_aea.py'))
     _, _, values = aea['metadata'](archive)
     key_file = Path(mirror or '/nonexistent') / 'keys' / (member['file'] + '.fcs.pem')
     pem = key_file.read_bytes() if key_file.is_file() else aea['fcs_key_pem'](values)
     if hashlib.sha256(pem).hexdigest() != member['fcs_key_sha256']:
         raise ValueError(f'{member["file"]}: the FCS key is not the pinned one')
-    size, digest = aea['decrypt'](archive, target, aea['archive_key'](values, pem), offset=offset,
-                                  workers=min(4, os.cpu_count() or 1))
+    return aea['archive_key'](values, pem)
+
+
+def decrypt(member, archive, key, target, offset, progress):
+    """An Apple Encrypted Archive member into TARGET at OFFSET (a file, or the system disk itself), checked against its pin."""
+    aea = runpy.run_path(str(REPO / 'tools/apple_aea.py'))
+    reported = 0
+
+    def report(done, total):
+        nonlocal reported
+        progress.add(done - reported)
+        reported = done
+
+    size, digest = aea['decrypt'](archive, target, key, offset=offset, progress=report, workers=min(4, os.cpu_count() or 1))
     if (size, digest) != (member['plain_bytes'], member['plain_sha256']):
         raise ValueError(f'{member["plain"]}: {size} bytes, SHA-256 {digest}; pinned {member["plain_bytes"]}, '
                          f'{member["plain_sha256"]}')
@@ -349,6 +423,14 @@ def boot_a(output, boot, out):
     shutil.copyfile(boot, out / 'uefi-esp.img')
     shutil.copyfile(output / 'stage0.bin', out / 'stage0.bin')
     return {'uefi_esp': out / 'uefi-esp.img', 'stage0': out / 'stage0.bin'}
+
+
+def region_recipe(recipe, path):
+    """The part of RECIPE an update reads, at PATH: the region. The ESP keeps this one, without the account's password."""
+    settings = tomllib.loads(Path(recipe).read_text())['settings']
+    lines = [f'{k} = {json.dumps(settings[k])}' for k in ('language', 'locale', 'time_zone') if k in settings]
+    path.write_text('[settings]\n' + '\n'.join(lines) + '\n')
+    return path
 
 
 def esp_tree(esp, layout_name, output, payload, version, scan):
@@ -444,7 +526,7 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, mode
         fetched = Progress(progress, 'download', prebuilt_bytes + sum(m['compressed'] for m in members.values()))
         prebuilt(source, sums, downloads / 'prebuilt', output, fetched)
         runpy.run_path(str(SUPPORT / 'wifi.py'))['place_firmware'](output / 'wifi/install', model)
-        images = {}
+        images, encrypted = {}, []
         for component in ('OS', 'Cryptex1,SystemOS', 'Cryptex1,AppOS', 'StaticTrustCache', 'Cryptex1,SystemTrustCache',
                           'Cryptex1,AppTrustCache', 'KernelCache'):
             member = members[component]
@@ -454,28 +536,30 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, mode
                 images[component] = plain
                 continue
             archive = download_member(ipsw, member, cache, fetched, apple_mirror)
-            if component == 'OS':
-                decrypt(member, archive, disk, main[0], apple_mirror)
-                images[component] = None
-            elif plain:
-                decrypt(member, archive, plain, 0, apple_mirror)
-                archive.unlink()
+            if component == 'OS' or plain:
+                encrypted.append((member, archive, decryption_key(member, archive, apple_mirror), plain))
                 images[component] = plain
             else:
                 images[component] = archive
         stats['downloaded'] = fetched.done
         stats['download_s'] = round(time.monotonic() - began)
-        # The assembly's stages begin once the downloads are in: the step shown moves on only now.
-        steps = Progress(progress, 'assemble', 8)
-        steps.add(1)
-        # 3. The system disk: the desktop's recipe, the volumes (tools/build desktop), Apple's trust cache.
+        # The assembly's eight stages, the first of them the decryption, counted in its bytes.
         assembling = time.monotonic()
+        stage = sum(member['plain_bytes'] for member, *_ in encrypted)
+        steps = Progress(progress, 'assemble', 8 * stage)
+        for member, archive, key, plain in encrypted:
+            if plain:
+                decrypt(member, archive, key, plain, 0, steps)
+                archive.unlink()
+            else:
+                decrypt(member, archive, key, disk, main[0], steps)
+        # 3. The system disk: the desktop's recipe, the volumes (tools/build desktop), Apple's trust cache.
         profile = runpy.run_path(str(SUPPORT / 'desktop.py'))['desktop_recipe'](output, recipe, desktop_dir(output))
         recipe_data = tomllib.loads(profile.read_text())
         recipe_data['base'] = profile.parent
         layout_record = build_volumes.system(tools, Path(disk), logical, images.get, recipe_data, False, tmp=work,
                                              grown=grown)
-        steps.add(1)
+        steps.add(stage)
         anchor = work / 'disk.json'
         anchor.write_text(json.dumps(layout_record, indent=2) + '\n')
         seed = work / 'scratch-disk.img'
@@ -484,7 +568,7 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, mode
             cache, [m for m in members.values() if m['component'] in APPLE])
         (work / 'apple.trustcache').write_bytes(apple)
         project = project_image(tools, profile, work)
-        steps.add(1)
+        steps.add(stage)
         # 4. The trust scan of the final volumes, bound to disk.json (it stands for the disk), the trust cache.
         scanner = Path(programs) / 'macho-inventory'
         inventory = trust_gate.scan(disk, seed, work, scanner, project_image=project, tools=tools, layout=layout_record)
@@ -493,18 +577,18 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, mode
         trust = work / 'graphics.trustcache'
         trust.write_bytes(trust_gate.make_trust(inventory['records'], apple))
         stats['scan_s'] = round(time.monotonic() - assembling)
-        steps.add(1)
+        steps.add(stage)
         # 5. The kernel collection and BOOT.BIN.
         base_collection(images['KernelCache'], output)
         collection(output)
         payload, boot = boot_files(build, output, anchor, work / 'inventory.json', seed, trust, project, layout_record, work)
-        steps.add(1)
+        steps.add(stage)
         roots = json.loads((work / 'root-inventory.json').read_text())['records']
         record = version_record(roots, logical, project)
         scan = {'root-inventory.json': work / 'root-inventory.json', 'apple.trustcache': work / 'apple.trustcache',
                 'disk.json': anchor}
         if recipe:
-            scan['recipe.toml'] = Path(recipe)
+            scan['recipe.toml'] = region_recipe(recipe, work / 'region.toml')
         esp_tree(out / 'esp', layout, output, payload, record, scan)
         files = boot_a(output, boot, out)
         stats['assemble_s'] = round(time.monotonic() - assembling)
@@ -514,7 +598,7 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, mode
         mounted = False
         detach(scratch)
         scratch = None
-        steps.add(1)
+        steps.add(stage)
         # 6. The container grows to its partition; apfsck over the final disk; the bitmap, then the header.
         written = system_disk.finish(disk, tools.mkapfs())
         final = system_disk.volumes(disk, tools.mkapfs())
@@ -522,11 +606,11 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, mode
         stats['finish_pages'] = len(written)
         with tempfile.TemporaryDirectory() as folder:   # the jobs' directory went with the scratch filesystem
             build_volumes.check(apfs_vm.Local(folder, module, programs), disk, final, Path(folder))
-        steps.add(1)
+        steps.add(stage)
         detach(disk)
         disk = None
         stats['present'] = store_commit(partition, pages, (workspace, {p for p in written if p >= workspace}))
-        steps.add(1)
+        steps.add(stage)
     finally:
         if mounted:
             subprocess.run(['umount', '-l', downloads], check=False)

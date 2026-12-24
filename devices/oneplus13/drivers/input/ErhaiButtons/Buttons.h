@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The three physical keys, read from the PMICs (the board's PON and PM8550 GPIO registers: devices/oneplus13/board.toml [input]).
-// INT_RT_STS (0x10) holds the live level: reading it neither clears a latch nor needs an interrupt. Polled and debounced here; no
-// PMIC register is written.
+// INT_RT_STS (0x10) holds the live level. The peripherals' interrupts say when to look (Sm8750PmicIrq.h); while a key is down or
+// settling the level is sampled and debounced here.
 #ifndef ERHAI_BUTTONS_BUTTONS_H
 #define ERHAI_BUTTONS_BUTTONS_H
 #include <stdint.h>
@@ -13,15 +13,13 @@ namespace erhaibuttons {
 
 constexpr uint16_t kPonPpid = ERHAI_INPUT_PON_PPID, kGpioPpid = ERHAI_INPUT_GPIO_PPID;
 constexpr uint8_t kRegType = 0x04, kRegSubtype = 0x05, kRegRtStatus = 0x10, kRegGpioMode = 0x40, kRegGpioEnable = 0x46;
-// The peripherals' interrupt block (read once at start, for the interrupt path's facts; never written): SET_TYPE, POLARITY_HIGH,
-// POLARITY_LOW, EN_SET (reads back the enables), LATCHED_STS, PENDING_STS.
-constexpr uint8_t kRegIntSetType = 0x11, kRegIntPolarityHigh = 0x12, kRegIntPolarityLow = 0x13, kRegIntEnable = 0x15,
-                  kRegIntLatched = 0x18, kRegIntPending = 0x19;
+// The interrupts of the keys: the bits of the PON and the GPIO peripheral.
+constexpr uint8_t kPonKeys = ERHAI_INPUT_PON_POWER_BIT | ERHAI_INPUT_PON_VOL_UP_BIT | ERHAI_INPUT_PON_VOL_DOWN_BIT,
+                  kGpioKeys = ERHAI_INPUT_GPIO_VOL_UP_BIT | ERHAI_INPUT_GPIO_VOL_DOWN_BIT;
 constexpr uint32_t kPollMs = 10, kDebounceMs = 32;
-// Adaptive polling: the idle period's default, and how long after the last key activity the 10 ms polling continues. A press is
-// seen when it lasts at least the idle period plus the debounce (40 + 32 + one 10 ms sample: ~82 ms; a deliberate press is
-// 100 ms or more); the first sample of a press is at most one idle period late.
-constexpr uint32_t kIdlePollMs = 40, kActiveHoldMs = 1000, kIdlePollMaxMs = 200;
+// Without a working interrupt: a press is seen when it lasts at least this plus the debounce (~82 ms with one 10 ms sample; a
+// deliberate press is 100 ms or more).
+constexpr uint32_t kIdlePollMs = 40;
 
 // The keys held in one sample, as the bits of the buttons report.
 inline uint8_t decodeKeys(uint8_t pon, uint8_t gpio)
@@ -61,28 +59,15 @@ struct Debounce {
     if (settled) armed |= uint8_t(~stable & kKeysAll);
     return uint8_t(stable & armed);
   }
-  // A key reads down, is held down, or a change is being debounced: poll fast.
+  // A key reads down, is held down, or a change is being debounced: sample every kPollMs.
   bool busy() const { return candidate || stable || !settled; }
 };
 
-// The poll loop's period: kPollMs while the keys are busy and kActiveHoldMs after, then idleMs (not above kPollMs: kPollMs
-// always; capped at kIdlePollMaxMs). Internal linkage, like the sm8750irq::Backoff it holds.
-namespace {
-struct PollPlan {
-  sm8750irq::Backoff backoff;
-  explicit PollPlan(uint32_t idleMs)
-    : backoff(sm8750irq::backoff(kPollMs, clampIdle(idleMs), clampIdle(idleMs), kActiveHoldMs, 0)) {}
-  static uint32_t clampIdle(uint32_t ms) { return ms <= kPollMs ? kPollMs : ms > kIdlePollMaxMs ? kIdlePollMaxMs : ms; }
-  bool adaptive() const { return backoff.idleMs > kPollMs; }
-  // After a sample at nowMs: the sleep before the next one.
-  uint32_t next(const Debounce &f, uint64_t nowMs)
-  {
-    if (f.busy()) backoff.activity(nowMs);
-    return backoff.periodMs(nowMs);
-  }
-  bool fast(uint64_t nowMs) const { return backoff.tier(nowMs) == 0; }
-};
-}  // namespace
+// After a sample: how long to wait for the next one, unless an interrupt ends it. again: a report is still to be delivered.
+constexpr uint32_t nextSampleMs(bool busy, bool again, bool interrupt)
+{
+  return busy || again ? kPollMs : interrupt ? sm8750irq::kLongestWaitMs : kIdlePollMs;
+}
 
 }  // namespace erhaibuttons
 #endif

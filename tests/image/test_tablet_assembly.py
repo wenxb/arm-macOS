@@ -1,16 +1,20 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """The parts of the tablet's in-place assembly that run without root: the store's commit, the partition table's end, the
 volume job's script, the local backend's device names, and the downloads a failed attempt leaves for the next."""
+import errno
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import sys
 import tempfile
 import time
+import tomllib
 import types
 import unittest
 from unittest import mock
+import urllib.error
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'image'))
@@ -20,6 +24,16 @@ import system_disk  # noqa: E402
 TABLET = runpy.run_path(str(REPO / 'tools/build-support/tablet.py'))
 FETCH = runpy.run_path(str(REPO / 'tools/fetch-inputs.py'))
 PAGE = 4096
+
+
+class UpdateRecipe(unittest.TestCase):
+    def test_the_esp_keeps_the_region_without_the_account(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            recipe = work / 'recipe.toml'
+            recipe.write_text('[settings]\nuser = "local"\npassword = "private"\nlocale = "en_US"\n')
+            kept = TABLET['region_recipe'](recipe, work / 'region.toml')
+            self.assertEqual(tomllib.loads(kept.read_text()), {'settings': {'locale': 'en_US'}})
 
 
 class StoreCommit(unittest.TestCase):
@@ -160,7 +174,7 @@ class Response:
 
 class MemberDownload(unittest.TestCase):
     """download_member over fetch-inputs' chunked download, against an IPSW served from memory."""
-    CHUNK, CHUNKS = 4096, 10
+    CHUNK, CHUNKS, RETRIES = 4096, 10, 3
     clock = types.SimpleNamespace(monotonic=time.monotonic, sleep=lambda seconds: time.sleep(0.01))   # no retry back-off
 
     def setUp(self):
@@ -173,7 +187,8 @@ class MemberDownload(unittest.TestCase):
                            bytes=len(self.content), crc32=f'{crc:08x}', sha256=hashlib.sha256(self.content).hexdigest())
         self.source = dict(url='test.ipsw', bytes=len(self.ipsw))
         self.data_at = len(header) + len(name)
-        self.requested, self.fail_from = [], None
+        self.requested, self.failed, self.fail_from = [], [], None
+        self.failure, self.failures = OSError('connection reset'), self.RETRIES
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.directory = Path(folder.name)
@@ -182,7 +197,9 @@ class MemberDownload(unittest.TestCase):
         if start >= self.data_at:
             chunk = (start - self.data_at) // self.CHUNK
             if self.fail_from is not None and chunk >= self.fail_from:
-                raise OSError('connection reset')
+                self.failed.append(chunk)
+                if self.failed.count(chunk) <= self.failures:
+                    raise self.failure
             self.requested.append(chunk)
         return Response(self.ipsw, start, end, len(self.ipsw))
 
@@ -190,8 +207,9 @@ class MemberDownload(unittest.TestCase):
         progress = TABLET['Progress'](None, 'download', self.member['compressed'])
         # run_path returns a copy of the module's globals: patch the ones its functions see.
         with mock.patch.dict(TABLET['download_member'].__globals__, {'_fetch_inputs': lambda: FETCH}), \
-                mock.patch.dict(FETCH['download'].__globals__, {'request': self.request, 'CHUNK': self.CHUNK, 'RETRIES': 1,
-                                                                 'time': self.clock}):
+                mock.patch.dict(FETCH['download'].__globals__, {'request': self.request, 'CHUNK': self.CHUNK,
+                                                                 'time': self.clock}), \
+                mock.patch.multiple(FETCH['apple_aea'], RETRIES=self.RETRIES, time=self.clock):
             final = TABLET['download_member'](self.source, self.member, self.directory, progress)
         self.assertEqual(progress.done, self.member['compressed'])
         return final
@@ -206,6 +224,22 @@ class MemberDownload(unittest.TestCase):
         self.assertEqual(self.download().read_bytes(), self.content)
         self.assertEqual(sorted(self.requested), sorted(set(range(self.CHUNKS)) - done))
         self.assertEqual(sorted(p.name for p in self.directory.iterdir()), ['m.bin'])
+
+    def test_a_lost_chunk_is_asked_for_again_and_a_refused_one_is_not(self):
+        self.fail_from, self.failures = 6, self.RETRIES - 1
+        self.assertEqual(self.download().read_bytes(), self.content)
+        (self.directory / 'm.bin').unlink()
+        self.fail_from, self.failed = 0, []
+        self.failure = urllib.error.HTTPError(self.source['url'], 403, 'Forbidden', {}, None)
+        with self.assertRaisesRegex(FETCH['Failed'], 'Forbidden'):
+            self.download()
+        self.assertEqual(len(self.failed), len(set(self.failed)))
+
+    def test_a_full_disk_is_reported_as_such(self):
+        full = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        with mock.patch.object(os, 'pwrite', side_effect=full), self.assertRaisesRegex(FETCH['Failed'], 'No space left'):
+            self.download()
+        self.assertEqual(len(self.requested), len(set(self.requested)))
 
     def test_a_finished_member_is_kept_and_a_damaged_one_fetched_again(self):
         final = self.directory / 'm.bin'

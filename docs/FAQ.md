@@ -9,13 +9,15 @@
 
 OPPO Pad 4 Pro（OPD2409）和 OnePlus Pad 3（OPD2415）是社区适配的型号，维护者没有实机验证。它们和一加平板 2 Pro 是同一块主板，平板上的安装器自动认出型号；电脑路线构建时分别加 `--model opd2409`、`--model opd2415`。
 
-安装器怎么认型号：项目号跟着刷入的 Android 版本走（刷了海外版 OxygenOS 的 OPD2413 也报 24976），不能用来区分型号；原厂分区表里 `super` 分区的结束位置各型号不同，刷系统也不会改，安装器按它认型号，再核对项目号是不是这个型号的。平板上安装时，欢迎屏的“型号”一行就是认出的型号。电脑路线的安装包按型号构建，型号不符时安装器拒绝并提示该加的 `--model`。
+安装器怎么认型号：项目号跟着刷入的 Android 版本走（刷了海外版 OxygenOS 的 OPD2413 也报 24976），不能用来区分型号；原厂分区表里 `super` 分区的结束位置各型号不同，在系统里更新不会改它，安装器按它认型号，再核对项目号是不是这个型号的。平板上安装时，欢迎屏的“型号”一行就是认出的型号。电脑路线的安装包按型号构建，型号不符时安装器拒绝并提示该加的 `--model`。
 
 | 型号 | 项目号 | `super` 结束扇区 |
 | --- | --- | --- |
 | 一加平板 2 Pro（OPD2413） | 24926、24976 | 3617585 |
 | OPPO Pad 4 Pro（OPD2409） | 24924 | 3643623 |
 | OnePlus Pad 3（OPD2415） | 24976、24926 | 3228633 |
+
+例外是从电脑刷过另一型号整包的平板：有一台 OPD2415 刷过国行 OPD2413 的系统，再刷回 OxygenOS，分区表仍是 OPD2413 的（#572）。安装器会把它认成 OPD2413。分区按实际的分区表处理，不会写错位置；差别是 Wi‑Fi 会用 OPD2413 的射频板级文件，信号可能受影响。
 
 安装器只认这几种机型和它们的原厂分区表，别的设备都会被拒绝。别的 SM8750 设备也不能直接装：代码把芯片通用的部分和每块板子的部分分开了，移植到别的设备要写这块板子的参数和驱动，见[架构](ARCHITECTURE.md)和[参与贡献](../CONTRIBUTING.md)。
 
@@ -40,7 +42,7 @@ Release 的预构建包不含 Apple 文件，也没有和 Apple 内核扩展链�
 
 能。安装在平板上完成，电脑只运行一次 `fastboot boot installer.img`，Windows、macOS 和 Linux 上 Google 的 platform-tools 都可以，之后下载、组装和写盘都由平板自己做，见[安装](INSTALL.md#安装)。平板要连能上网的 Wi‑Fi。
 
-只有电脑路线（自定账户和分区、换 macOS 版本并保留数据、源码构建）要 x86_64 Linux，见[构建](BUILD.md)。
+只有电脑路线（自定分区大小、换 macOS 版本并保留数据、源码构建）要 x86_64 Linux，见[构建](BUILD.md)。
 
 ## 平板连不上 GitHub 或下载很慢怎么办
 
@@ -59,15 +61,39 @@ Release 的预构建包不含 Apple 文件，也没有和 Apple 内核扩展链�
 
 应用可以从开发者的网站下载 arm64 版本安装，包括只有 ad-hoc 签名的应用。x86 应用不能运行。
 
+## 能用时间机器备份吗
+
+时间机器是系统自带的功能，本项目没有改动它，也没有停用它要用的服务，但没有做过完整的备份和恢复测试。先用不重要的数据备份、恢复一次，再决定要不要依赖它。
+
+- **备份到哪里**：局域网里的 SMB 共享（Mac 或 NAS），或者接在 USB-C 口的硬盘。USB 目前只有 USB 2 的速度，首次备份会很久；部分扩展坞可能触发硬件复位，见[已知限制](#哪些不能用有哪些限制)。
+- **能恢复什么**：和 Apple 芯片的 Mac 一样，时间机器不恢复系统本身。系统用本项目的安装器重装，账户、应用和文件再用“迁移助理”从备份里取回。
+- **什么时候需要**：在平板上选“更新”会保留 macOS 的用户数据；“重装 macOS”和“全新安装”会清空，之前先备份。
+
 ## 默认账户和密码是什么
 
-账户 `erhai`，密码 `yzddmr6`，是管理员。开机跳过设置助理，自动登录进桌面。
+安装时可以设置自己的管理员账户；选“使用默认账户”时，账户是 `erhai`，密码 `yzddmr6`，也是管理员。开机跳过设置助理，自动登录进桌面。
 
-装好以后请在“终端”里运行 `passwd` 改掉密码。电脑路线可以在构建时用 `--recipe` 换成自己的账户设置，见[构建说明](BUILD.md#自定义账户与文件)。构建输出和安装包里有账户数据，请留在自己的电脑上。
+用了默认账户的，装好以后请在“终端”里运行 `passwd` 改掉密码。电脑路线可以在构建时用 `--recipe` 换成自己的账户设置，见[构建说明](BUILD.md#自定义账户与文件)。构建输出和安装包里有账户数据，请留在自己的电脑上。
 
 ## 装坏了怎么救
 
 安装器出错就停下，写盘之前已经把分区表和启动分区备份到 ESP 上。原厂引导程序不会被改动，平板总能进 fastboot，总能再运行一次 `fastboot boot installer.img`，中断的安装从停下的地方接着做。按平板现在的状态，在[恢复](INSTALL.md#恢复)里找对应的一节；出错屏怎么看见[出错时](INSTALL.md#出错时)。自己解决不了时，带上出错屏的原因和 `EFI/erhai-installer/install.log` 提 Issue，见[怎么取日志](#怎么取日志)。
+
+## 开机停在 fastboot，或者没有启动菜单、直接进了 Android
+
+启动菜单在 A 槽的 `boot_a` 里，引导程序不启动 A 槽时就看不到它。[进入 fastboot](INSTALL.md#进入-fastboot)，运行 `fastboot getvar current-slot` 和 `fastboot getvar slot-unbootable:a`：
+
+- **当前是 `a`，`slot-unbootable:a` 是 `yes`**：平板停在 fastboot，`fastboot boot installer.img` 也报 `Load Error`。从电脑写 `boot_a` 会清掉 A 槽“启动成功”的标记，没有这个标记时引导程序只启动 A 槽 7 次。从 0.15.0 起安装器会处理：安装和更新的最后一步写上这个标记，写不上时会提示。
+- **当前是 `b`**：每次开机直接进原厂 Android。有用户从启动菜单进过一次 Android 之后，活动槽就变成了 B。
+
+已经装好 macOS 的平板，两种情况都这样恢复，数据和 `boot_a` 不受影响：
+
+```sh
+fastboot --set-active=a
+fastboot reboot
+```
+
+第一种情况恢复后又能启动 7 次。布局里有 Android 的，从启动菜单进一次 Android 的桌面，它会写上“启动成功”的标记，之后不再计数；没有 Android 的，用 0.15.0 或更新的版本更新一次，它会写上这个标记，数据保留。从电脑安装的平板，欢迎屏上没有“更新”，要用电脑上的 `tools/install update`，见[构建：从电脑升级](BUILD.md#从电脑升级)；欢迎屏上有“更新”的，在平板上更新。
 
 ## 哪些不能用，有哪些限制
 
@@ -85,8 +111,15 @@ Release 的预构建包不含 Apple 文件，也没有和 Apple 内核扩展链�
 - 接入部分 USB-C 扩展坞或有线键鼠可能触发硬件复位（#13）。
 - 8 GB 内存的版本不支持。
 - 没有 Ubuntu 的多系统布局，装好后不能改启动菜单的默认系统和倒计时，见[启动菜单](INSTALL.md#启动菜单)。
+- 应用不能创建每次使用都要确认密码或生物识别的 `SecureEnclave` 密钥，创建时会报错；不带这类条件的可以创建，由软件保护，见[安全说明](../SECURITY.md)。
 
 计划中的，按大致先后排列，不承诺具体版本：定时唤醒；外接显示器。
+
+## 为什么同一 Apple 账户的设备之间无法使用隔空投送
+
+登录同一个 Apple 账户的设备之间，macOS 27.3 的隔空投送要求本机先向 Apple 的服务器注册为该账户的设备。注册需要安全隔区出具的出厂硬件证明，这台平板没有安全隔区，服务器会拒绝（`ServerRegistrationUnsupported`，状态 `6001`），本机的设置改变不了这个结果。
+
+对方登录的是另一个 Apple 账户，或者平板退出了 Apple 账户时，不需要这项注册，以“所有人”模式经 6 位配对码可以互传。要在自己的设备之间传文件又不想退出账户，请使用文件共享（SMB）或 LocalSend。
 
 ## 装完和原生 macOS 有哪些设置不同
 
@@ -95,10 +128,10 @@ Release 的预构建包不含 Apple 文件，也没有和 Apple 内核扩展链�
 | 设置 | 这里 | 原因 |
 | --- | --- | --- |
 | 开机设置向导、键盘设置助理 | 跳过 | 装完开机就能直接用 |
-| 界面语言、输入法 | 简体中文，另开简体拼音（默认仍是 ABC） | 跳过了本该选语言的设置助理，所以默认用中文；可在“系统设置 → 通用 → 语言与地区”和“键盘 → 输入法”里改 |
-| 自动登录 `erhai`，管理员 | 开 | 同上 |
+| 界面语言、输入法 | 安装时选的语言（默认简体中文）；选简体中文时另开简体拼音（默认仍是 ABC） | 跳过了设置助理，语言改在安装时选（电脑路线由 recipe 的 `language` 决定，见[构建说明](BUILD.md#自定义账户与文件)）；选其他语言时不另加输入法。都可在“系统设置 → 通用 → 语言与地区”和“键盘 → 输入法”里改 |
+| 自动登录安装时设置的账户，管理员 | 开 | 同上 |
 | Wi‑Fi 监管国家码 | 中国（CN） | 由安装时选的语言与地区决定（电脑路线由 recipe 的 `locale` 决定，见[构建说明](BUILD.md#自定义账户与文件)），装好后在系统设置里改地区不影响它。在别的国家使用时，安装时选对应的地区 |
-| 账户的 SecureToken | 不启用 | 默认账户只用密码校验登录；在“用户与群组”里新建的账户使用纯软件的 SecureToken（没有安全芯片保护，见 [SECURITY](../SECURITY.md)） |
+| 账户的 SecureToken | 纯软件实现 | 默认账户与在“用户与群组”里新建的账户均使用纯软件的 SecureToken（无安全芯片保护，见 [SECURITY](../SECURITY.md)），以便“查找我的 Mac”等 LocalAuthentication 策略校验本机密码。从 0.14.1 或更早的版本更新上来的系统，安装时预置的账户没有它，通不过这类验证：在“用户与群组”里新建一个管理员账户来用，或者重装 macOS（会清空 macOS 上的数据） |
 | 锁屏延时 | 多了一项系统配置 | 没有安全芯片时系统会一熄屏就锁屏；有了这一项，锁屏按原生的延时 |
 | 蓝牙 GATT MTU | 512（原生 527） | 官方键盘取下后走蓝牙时，它的 HID 报告描述符有 567 字节，超过 ATT 属性 512 字节的上限；MTU 为 517 时系统只读到前 516 字节，键盘和触控板都用不了。每次开机检查一遍 |
 | 后台服务：watchdogd、mobileactivationd、prngseedd、xprotectd、endpointsecurityd，以及下载 Apple 智能模型的 modelcatalogd 和 ModelCatalogAgent | 关闭 | 前五个在这台平板上跑起来有害：反复重启、让调用它们的程序一直等待，或者退出时让内核出错。macOS 把所有不是虚拟机的 Mac 都算作支持 Apple 智能，会给这里没有的神经网络引擎下载几 GB 的模型，所以不下载模型，Apple 智能的功能显示为模型不可用；Spotlight 和 Siri 照常可用。触控 ID、NFC、蜂窝等服务照常运行，自己发现没有硬件，和没有这些硬件的 Mac 一样。清单和每项的原因见 `image/disabled-jobs`。升级时也会在开机时关闭；新版本不再关闭的服务，升级后开机时重新打开 |
@@ -135,9 +168,22 @@ hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[
 hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[]}'
 ```
 
+## 手写笔写不出来怎么办
+
+触控芯片开机时不扫描手写笔，每次开机后要在终端里打开一次，不用 `sudo`：
+
+```sh
+erhai-pen on 3
+```
+
+`erhai-pen status` 查看现在的状态，`erhai-pen off` 关闭。数字是笔的类型，从 1 到 6，不确定时逐个试。用户报告的结果：
+
+- OnePlus Pencil Pro 和 OPPO Pencil 2 用类型 3 可以书写；
+- OnePlus Pencil（非 Pro）、OnePlus Stylo 2 和 OPPO Pencil 2 Pro 写不了，或者不稳定。实测其中几支要先经蓝牙收到专用指令才向屏幕发信号，macOS 上还没有这一步（#245）。
+
 ## 怎么看版本
 
-- 终端运行 `ioreg -p IODeviceTree -n chosen -r -l`：`system-firmware-version` 是项目版本和 12 位提交号，`firmware-version` 是 DarwinBoot 和 UEFI 的钉住提交。
+- 终端运行 `ioreg -p IODeviceTree -n chosen -r -l | grep firmware-version`：`system-firmware-version` 是项目版本和 12 位提交号，`firmware-version` 是 DarwinBoot 和 UEFI 的钉住提交。
 - `uname -v` 显示内核的项目版本和作者。项目的 kext 和相机应用的 Info.plist 也带项目版本和版权。
 - `/Library/Application Support/onepluspad-2pro-macos/` 里的 `VERSION` 记着项目版本、提交号和 UTC 构建日期；同一目录还有项目和各组件的声明与许可（`NOTICE`、`LICENSE`、`LICENSES`、`components`）。这个目录和项目的应用、工具一样在 `BOOT.BIN` 里，随升级一起换；要确认当前载入的内核，看上面两条。
 
@@ -147,12 +193,13 @@ hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[]}'
 
 提 Issue 时请附上版本、安装形态（`--layout`）、复现步骤和相关的日志：
 
-- **版本**：在终端运行 `ioreg -p IODeviceTree -n chosen -r -l`，复制 `system-firmware-version` 一行；或者附上 `/Library/Application Support/onepluspad-2pro-macos/VERSION` 的内容。
+- **版本**：在终端运行 `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version`，复制输出；或者附上 `/Library/Application Support/onepluspad-2pro-macos/VERSION` 的内容。
 - **系统日志**：问题出现后尽快运行 `log show --last 10m --style compact > ~/Desktop/system-log.txt`，附上这个文件。
 - **应用崩溃**：崩溃报告在 `/Library/Logs/DiagnosticReports` 和 `~/Library/Logs/DiagnosticReports`。
 - **内核日志**：`sudo dmesg > ~/Desktop/kernel-log.txt`。
 - **平板自己重启了**：重启后尽快运行 `sudo sysctl -n machdep.sm8750_last_reset machdep.sm8750_last_panic > ~/Desktop/last-reset.txt` 和 `sudo sysctl -n machdep.sm8750_last_console > ~/Desktop/last-console.txt`，附上这两个文件：前者写明上一次是怎么结束的（正常重启、内核 panic、看门狗或启动守卫的复位），后者是重启前的内核日志。
-- **桌面突然退回登录界面**：这是窗口服务器退出，不是重启。附上 `/Library/Logs/DiagnosticReports` 里时间对得上的 `WindowServer` 报告和这时段的系统日志。
+- **充电慢或充不进**：拔下充电器后、重启之前，运行 `ioreg -r -c ErhaiPower -d 1 | grep LastCharge > ~/Desktop/last-charge.txt`，附上这个文件，写明充电器的型号。它记着最近一次充电走的通路、最高功率、时长和充电器报告的档位。
+- **桌面突然退回登录界面**：这是窗口服务器退出，不是重启。0.14.1 及更早版本的图形驱动会引起它，先更新到 0.15.0 或更新的版本。更新后仍然出现的，附上 `/Library/Logs/DiagnosticReports` 里时间对得上的 `WindowServer` 报告和这时段的系统日志。
 - **安装或升级出错**：附上出错屏的“停在”和原因，以及 ESP 上的 `EFI/erhai-installer/install.log`（取法见[提 Issue](INSTALL.md#提-issue)）；电脑路线附上 `tools/install` 在终端里的完整输出。不要附上备份文件。
 
 附上之前去掉序列号、Wi‑Fi 名称、账户等个人信息。安全问题不要公开提 Issue，见[安全说明](../SECURITY.md)。

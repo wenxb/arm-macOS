@@ -455,15 +455,14 @@ def native(work):
         f'SDAM_OF_SUFFIX={stage0["sdam_of_suffix"]}\nSDAM_HEADER_OFFSET={stage0["sdam_header_offset"]}\n'
         f'SDAM_HEADER_B64={sdam_header_b64}\nSDAM_OFFSET={stage0["sdam_offset"]}\nSESSION_SECONDS={seconds}\n')
     kernel = (work / 'Image').read_bytes()
-    dtb = (work / 'linux.dtb').read_bytes()
+    dtb = hook['list_socs']((work / 'linux.dtb').read_bytes())
     # Deterministic gzip: ABL inflates a gzip kernel, and the 66 MB Image would leave no room in boot_a.
     kernel_gz = gzip.compress(kernel, 9, mtime=0)
     version = (REPO / 'VERSION').read_text().strip()
     (root / 'etc/erhai-installer.json').write_text(json.dumps(dict(
         version=version, url=f'{options["release_base"]}/v{version}/installer.img',
-        kernel_sha256=hashlib.sha256(kernel).hexdigest(), kernel_gz_sha256=hashlib.sha256(kernel_gz).hexdigest(),
-        dtb_sha256=hashlib.sha256(dtb).hexdigest(), kernel_release=(work / 'modules/release').read_text().strip()),
-        indent=2) + '\n')
+        kernel_sha256=hashlib.sha256(kernel).hexdigest(), dtb_sha256=hashlib.sha256(dtb).hexdigest(),
+        kernel_release=(work / 'modules/release').read_text().strip()), indent=2) + '\n')
     runnable(root)
     smoke(root, work / 'tools/usr/bin/qemu-aarch64-static', work / 'smoke-pycache', options['jobs'])
     newc(root, work / 'initramfs.cpio')
@@ -531,6 +530,7 @@ def installer_version(session_seconds, prebuilt_sums=None, release_base=None, mo
         'apfs': tools['linux-apfs-rw'],
         'installer': board['installer'],
         'stage0': board['boot']['stage0'],
+        'socs': board['boot']['socs'],
         'prebuilt': hashlib.sha256(Path(prebuilt_sums).read_bytes()).hexdigest() if prebuilt_sums else None,
         'apfsprogs': tools['apfsprogs'],
         'release_base': release_base,

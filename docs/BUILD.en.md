@@ -20,7 +20,7 @@ Only the `bundle` target accepts `--prebuilt` and `--from-source`; every other t
 
 ## Preparing the computer route
 
-The computer route runs the same flow code as the installer on the tablet: `tools/build` on the computer assembles a bundle, and `tools/install` drives `installer.img`, booted temporarily on the tablet, over the USB serial port, writing the same partitions as an installation on the tablet. It also does what the tablet's installer does not: a custom account and partition sizes, changing the macOS version while keeping the data, and versions built from source.
+The computer route runs the same flow code as the installer on the tablet: `tools/build` on the computer assembles a bundle, and `tools/install` drives `installer.img`, booted temporarily on the tablet, over the USB serial port, writing the same partitions as an installation on the tablet. It also does what the tablet's installer does not: custom partition sizes, extra files in the system, changing the macOS version while keeping the data, and versions built from source.
 
 ### Build computer
 
@@ -106,7 +106,7 @@ tools/build bundle --prebuilt auto --layout macos \
 | `--prebuilt auto` | Downloads the prebuilt archives from the Release whose number is in `VERSION`. Without this option the build is a full source build, and the check reports missing SDKs, KDK and Docker |
 | `--layout` | One of the four above. The installation must use the same layout |
 | `--model` | The tablet model: `opd2413` (default, OnePlus Pad 2 Pro), `opd2409` (OPPO Pad 4 Pro), `opd2415` (OnePlus Pad 3). The stock partition tables give `super` a different size on each, and so the macOS partition, and the OnePlus Pad 3 has Wi‑Fi board data of its own: a bundle serves only the model it was built for |
-| `--disk-gib 256` | **Required on the 256 GB model.** Without it the bundle is built for 512 GB, and the installer refuses it |
+| `--disk-gib 256` | **Required on the 256 GB model.** Without it the bundle is built for 512 GB, and the installer refuses it. Not every 256 GB tablet has the same number of sectors: [read it](#capacity-and-partitions) before building |
 | `--android-gib N`, `--linux-gib N` | Optional sizes in GiB for Android's `userdata` (at least 16) and for Linux in total (more than 60, of which the system takes a fixed 60; at least 68 is recommended for a fresh installation). If you use them, pass the same values to the installer |
 | `--inputs` | May be a new, empty directory. Downloaded prebuilt archives go to its `prebuilt/v<version>/`, cached build products to `products/` |
 | `--output` | Must be outside the source directory. Keep it on the same file system as `--inputs`; otherwise the cache keeps a second copy of the system disk in `--inputs` |
@@ -164,7 +164,7 @@ A bundle can be large and contains Apple files and the account data of the build
 The system disk's size follows from the layout and the target tablet's partitions, so the build needs to know the tablet's capacity:
 
 - `--model`: `opd2413` (default, OnePlus Pad 2 Pro), `opd2409` (OPPO Pad 4 Pro) or `opd2415` (OnePlus Pad 3). The model decides the size of the macOS partition and the model's own stock files; the installer identifies the model from the tablet's partition table and refuses a bundle for another;
-- `--disk-gib 256` or `512` (default 512) picks a standard capacity; for a non-standard one, `--disk-sectors` gives the total sector count of the tablet's GPT (4096-byte sectors) and takes precedence over `--disk-gib`;
+- `--disk-gib 256` or `512` (default 512) picks a standard capacity, 60817408 or 124196864 sectors of 4096 bytes; when the tablet has another number, give it with `--disk-sectors`, which takes precedence over `--disk-gib`. Some 256 GB tablets have 61716480 sectors. To read it, download `installer.img` from the Release, [enter fastboot](INSTALL.en.md#entering-fastboot) and run `python3 tools/install inspect --serial SERIAL --installer-image installer.img` (read-only): the number is in the line `Disk: N sectors`;
 - `--android-gib`: the size of Android's `userdata`, at least 16, default 16;
 - `--linux-gib`: the total size of the two Linux partitions, more than 60, of which `linux_rootfs` takes a fixed 60; at least 68 is recommended for a fresh installation. To upgrade an installed system, pass the actual total of the tablet's two Linux partitions (65 for the 64 + 1 GiB of older versions); by default the space after `userdata` is split evenly between Linux and macOS (within 8 MiB).
 
@@ -382,7 +382,7 @@ On an error the output ends with a Python error; the useful part is the last lin
 | --- | --- |
 | `userdata`, `metadata` | Erased. `userdata` shrinks to 16 GiB or the size given with `--android-gib` |
 | The space after `userdata` | Repartitioned: with Linux, `linux_rootfs` (60 GiB) and `linux_data`; then `macos_esp` (1 GiB), `macos_nvram` (8 MiB) and `macos` |
-| `boot_a` or `boot_b` (the active slot) | First the RAM installer environment; after the trial boot passes, the final boot image, read back in full |
+| `boot_a` or `boot_b` (the active slot) | First the RAM installer environment; after the trial boot passes, the final boot image, read back in full, then [marked as started successfully](INSTALL.en.md#partitions-written) |
 | `init_boot_a`/`init_boot_b`, `vendor_boot_a`/`vendor_boot_b` (the active slot) | Not written. Layouts with Android require them to be stock and refuse otherwise |
 | Stock bootloaders and firmware (xbl, abl, tz, hyp, aop, devcfg, uefi), Android system partitions, the other slot, vbmeta, persist and calibration partitions, dtbo, recovery, misc | Not written |
 
@@ -441,7 +441,7 @@ Then, as the new version's changelog says, [upgrade with update](#upgrading-with
 
 ### Upgrading with update
 
-`update` keeps your files and settings: it never writes the Data volume, which holds them, and it does not change the partition table or touch Android or Linux. It replaces the boot components, `BOOT.BIN`, `VERSION` and `UniXNU.efi` on the ESP (and `Ext4Dxe.efi` with Linux), and `boot_a` when needed. When the new version brings another macOS (or another assembly of it), it also replaces the system on the `macos` partition: the System and Preboot volumes, in the same APFS container as the Data volume. It reads the installed system disk to decide: a disk laid out otherwise (another size, other volumes) is refused, with nothing written, and then needs [reinstalling macOS only](#reinstalling-macos-only).
+`update` keeps your files and settings: it never writes the Data volume, which holds them, and it does not change the partition layout or touch Android or Linux. It replaces the boot components, `BOOT.BIN`, `VERSION` and `UniXNU.efi` on the ESP (and `Ext4Dxe.efi` with Linux), and `boot_a` when needed. When the new version brings another macOS (or another assembly of it), it also replaces the system on the `macos` partition: the System and Preboot volumes, in the same APFS container as the Data volume. It reads the installed system disk to decide: a disk laid out otherwise (another size, other volumes) is refused, with nothing written, and then needs [reinstalling macOS only](#reinstalling-macos-only).
 
 Replacing the system needs the installation bundle `bundle-<layout>`, which carries the system disk, and as much free space in the container as the new system takes (about 20 GiB), and on the host as much as the bundle's `disk.sparse`. `--update-only` on `tools/build bundle` writes `update-<layout>`, without the system disk: it updates the boot components of the same system only. Put the tablet in fastboot and preview:
 
@@ -462,9 +462,9 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 | System and Preboot volumes | Replaced when the system changes: the new system is written to free space first, read back, and takes over in one step at the end; stopped before that step, the old system is still there and starts |
 | `BOOT.BIN`, `UniXNU.efi` on the ESP | The old ones are renamed to `BOOT.PREV.BIN` and `UniXNU.prev.efi`, then the new ones are written; when the system is replaced, `BOOT.PREV.BIN` is removed instead (it is for the old system) |
 | `VERSION`, `Ext4Dxe.efi` on the ESP | Replaced |
-| `boot_a` | Left alone when it matches the new bundle; otherwise the new boot image is trial-booted first and written only once the system starts, then read back in full; on failure the old `boot_a` and ESP files are restored |
+| `boot_a` | Left alone when it matches the new bundle; otherwise the new boot image is trial-booted first and written only once the system starts, then read back in full; on failure the old `boot_a` and ESP files are restored. Either way it is [marked as started successfully](INSTALL.en.md#partitions-written) |
 | Menu configuration `EFI/UniXNU/unixnu.toml`, the tablet's identity, the sensor calibration pack | Kept; a missing sensor calibration pack is added |
-| Data volume (your files and settings), NVRAM, Android, Linux, the partition table | Not touched by `update`. On the first start of a new system, the Data volume follows the system's template of it: what System Integrity Protection reserves for Apple's installers (such as `/Library/Apple`) becomes the template's, and elsewhere only entries the Data volume lacks are added, nothing it has changed |
+| Data volume (your files and settings), NVRAM, Android, Linux, the partition layout | Not touched by `update`. On the first start of a new system, the Data volume follows the system's template of it: what System Integrity Protection reserves for Apple's installers (such as `/Library/Apple`) becomes the template's, and elsewhere only entries the Data volume lacks are added, nothing it has changed |
 
 The ESP files it replaces are first saved to `--work/update-backup/<time>/`, so the same `--work` can serve every upgrade. It ends with a line such as `ESP boot components updated. boot_a and the Data volume were not written.` and restarts the tablet into the new version. If it stops after replacing the system but before the ESP, run the same command again: it finds the new system in place and finishes the ESP.
 
@@ -496,11 +496,11 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-androi
 
 | Content | When reinstalling macOS only |
 | --- | --- |
-| Partition table | Not changed |
+| Partition layout | Not changed |
 | Android and Linux data (`userdata`, `metadata`, `linux_*`) | Kept |
 | macOS system disk, ESP, NVRAM | Rewritten as in a fresh installation: **all files and settings on macOS are erased** |
 | The tablet's identity and the menu configuration `EFI/UniXNU/unixnu.toml` | Read from the ESP first and written back after the ESP is rewritten |
-| `boot_a` | Left alone when it already holds this bundle's boot image; otherwise trial-booted and written as by `update` |
+| `boot_a` | Left alone when it already holds this bundle's boot image; otherwise trial-booted and written as by `update`. Either way it is [marked as started successfully](INSTALL.en.md#partitions-written) |
 
 Conditions:
 
@@ -595,7 +595,7 @@ python3 tools/install restore-android --serial SERIAL \
   --backup ~/erhai-macos/install-1/backup --erase-android
 ```
 
-For `--backup`, use `--work/backup` of the first installation, which records the partition table from before this project changed it. The installer checks that the backup belongs to this tablet and disk, restores the partition table, erases `userdata` and `metadata`, flashes the three stock boot partitions back, starts Android and prints `Original Android boot and saved GPT restored. Complete Android setup again.`. Erased Android files and earlier Linux and macOS installations cannot be recovered. The bootloader stays unlocked.
+For `--backup`, use `--work/backup` of the first installation, which records the partition table from before this project changed it; a later backup already has the macOS partitions, and with one the stock partition table is restored. The installer checks that the backup belongs to this tablet and disk, restores the partition table, erases `userdata` and `metadata`, flashes the three stock boot partitions back, starts Android and prints `Original Android boot and GPT restored. Complete Android setup again.`. Erased Android files and earlier Linux and macOS installations cannot be recovered. The bootloader stays unlocked.
 
 ## Messages on the computer route
 
@@ -625,6 +625,7 @@ When the installer fails after starting the RAM installer environment (a preview
 | `Prebuilt directory not found` | The local directory given to `--prebuilt` does not exist | Fix the path |
 | `Prebuilt compliance gate failed` | The prebuilt archives' content is not what it must be | Do not use these files; open an issue |
 | `…: the download keeps failing (…); run again to resume`, `…: incomplete download; run again to resume` | A download from Apple was interrupted | Run the same command again; the download resumes |
+| `cannot download the decryption key of Apple's system image from …` | Apple's key server cannot be reached, after about 4 minutes of automatic retries; the downloaded system image is kept | Check that the network reaches the server named in the message, or set a proxy, and run the same command again; if you have the key file, place it as in [Reuse encrypted Apple images](#reuse-encrypted-apple-images) |
 | `…: not enough free space in … for N MiB` | Not enough space to download or decrypt | Free space and run again |
 | `…: no local header at …: the IPSW no longer has the pinned layout` | The file on Apple's server changed | Open an issue; the files can also be placed in `--inputs` as the [build guide](#inputs) describes |
 | `set language and locale`, `desktop options require a user`, `invalid local account name`, `supply a nonempty account password` | The `[settings]` of `--recipe` are wrong | Fix them as the [build guide](#custom-account-and-files) describes |
@@ -637,7 +638,7 @@ When the installer fails after starting the RAM installer environment (a preview
 | `--execute applies to update and install --keep-android-linux; …`, `update erases nothing and executes with --execute`, `--keep-android-linux applies to install, …` | The wrong execute option | A fresh installation, `resume` and `restore-android` use `--erase-android`; `update` and reinstalling macOS only use `--execute` |
 | `--android-gib and --linux-gib apply to install`, `--linux-gib requires a Linux layout` | A size option in the wrong place | Give them to an installation (not `update`) only, and `--linux-gib` only with a Linux layout |
 | `--next-boot … is not in layout …` | The layout does not have that system | Pick a system of the layout |
-| `Unsupported active slot …` | The tablet reports an active slot other than A or B | Do not switch slots; record `fastboot getvar current-slot` and open an issue |
+| `Unsupported active slot …` | The device reports an active slot other than A or B | Do not switch slots; record `fastboot getvar current-slot` and open an issue |
 | `Use bootloader fastboot, not fastbootd` | The tablet is in fastbootd | `fastboot -s SERIAL reboot bootloader` |
 | `Unlock the tablet before installation` | The bootloader is locked | Unlock it first |
 | `TimeoutExpired` (stopped at `HOST fastboot … getvar`) | The tablet is not in fastboot, or the serial number is wrong | Check `fastboot devices` |
@@ -657,9 +658,9 @@ When the installer fails after starting the RAM installer environment (a preview
 | `Project ID … is not one of the …'s` | The model the partition table shows and the project ID do not agree | Nothing was written. Open an issue with the full output |
 | `This bundle is for the …; build one for this tablet with --model …` | The bundle was built for another model | Rebuild with the `--model` given |
 | `The boot firmware cannot build a memory map from this tablet's device tree` | The boot firmware cannot handle this tablet's device tree | Nothing was written. Open an issue |
-| `Only supported UFS disk geometries …`, `Protected partition N differs …`, `Unrecognized partition layout`, `Unrecognized Android allocation` and the other partition table checks | Another tool changed the partition table into one the installer does not know | Stop, do not edit the partition table yourself, and open an issue with the full output |
+| `Only supported UFS disk geometries …`, `Protected partition N differs …`, `Unrecognized partition layout`, `Overlapping or out-of-order partitions` and the other partition table checks | Another tool changed the partition table into one the installer does not know | Stop, do not edit the partition table yourself, and open an issue with the full output |
 | `Bundle was built for a different layout` | `--layout` differs from the build | Use the layout of the build |
-| `This bundle is for a N-byte macos partition; the plan gives M` | The bundle was built for another capacity or other partition sizes | Build again for this tablet: add `--disk-gib 256` on 256 GB, and pass the same `--android-gib` and `--linux-gib` as the installation |
+| `This bundle is for a N-byte macos partition; the plan gives M` | The bundle was built for another capacity or other partition sizes | Build again for this tablet: add the `--disk-sectors` the message names, and pass the same `--android-gib` and `--linux-gib` as the installation |
 | `android-gib must be at least 16 GiB`, `linux-gib must be more than the 60 GiB of linux_rootfs`, `The macos partition needs at least 64 GiB`, `No room for …`, `The system disk store needs …` | Partition sizes out of range | Adjust `--android-gib` and `--linux-gib`, and build again with the same values |
 | `boot_a holds the Android kernel, and layout … would drop it`, `boot_a has no Android kernel, and layout … would add it` | When reinstalling macOS only, the layout differs from the installed one | Use the installed layout; to add or remove Android, install afresh |
 | `The ESP has no EFI/DARWIN/IDENTITY.BIN`, `The ESP holds an unreadable …` | An earlier macOS-only reinstallation stopped before it wrote the identity back | Run `resume … --execute` with that bundle and `--work` |
@@ -686,6 +687,8 @@ When the installer fails after starting the RAM installer environment (a preview
 | `This installation erases userdata and metadata; resume it with --erase-android` | The wrong option to resume a fresh installation | Use `--erase-android` |
 | `subprocess.CalledProcessError: … fastboot …` | A fastboot command failed; the reason is in the output above it | Check the cable and USB port, then `resume` |
 | `WARNING No sensor pack was built` | The sensor calibration could not be read; installation goes on | Run `update` once with the same bundle after installation |
+| `WARNING boot_a is not marked as started successfully: …` | The installation or update is complete, but `boot_a` could not be marked as started successfully in the partition table, so the bootloader starts slot A only 7 times | Use the tablet as usual. If it later stops in fastboot, run `fastboot --set-active=a && fastboot reboot` |
+| `Do not restart or power off the tablet: …` | One copy of the partition table on the disk of `boot_a` could not be restored; the other is complete. The installer stops, and the tablet stays in the installer environment without returning to fastboot after 900 seconds | Do not restart, power off or hold the power key; keep the tablet powered and open an issue with the full output |
 
 ### While upgrading
 
@@ -709,7 +712,7 @@ When the installer fails after starting the RAM installer environment (a preview
 | `Backup belongs to a different tablet or disk` | The backup is not this tablet's | Use this tablet's backup |
 | `GPT backup differs from saved record`, `Original Android triplet backup differs` | Backup files were changed or damaged | Use an intact backup |
 | `Protected partitions differ from backup` | The stock partitions differ from the time of the backup | Stop and open an issue |
-| `Restored GPT is invalid`, `Restored GPT differs` | The restored partition table failed its check | Stop, keep the backup and open an issue |
+| `GPT verification failed`, `Written GPT differs from plan` | The restored partition table failed its check | Stop, keep the backup and open an issue |
 
 ## Source build
 
@@ -718,7 +721,7 @@ When the installer fails after starting the RAM installer environment (a preview
 On top of the [build computer](#build-computer) requirements:
 
 - Docker, usable by the current user (in the `docker` group). Every compiler runs in the build container `erhai-macos-build`, an ordinary unprivileged container whose CPU limit follows the host's available CPUs; with `ERHAI_PULL_IMAGE=1` the pinned image is pulled from GHCR, otherwise it is built locally from `tools/build-support/Dockerfile`;
-- compilers and tools: on Ubuntu 24.04, `sudo apt install git patch tar cpio dpkg zstd file make gcc libc6-dev gcc-13 busybox-static qemu-system-x86 mtools libelf1t64 python3-cryptography liblzfse1 docker.io`;
+- compilers and tools: on Ubuntu 24.04, `sudo apt install git patch tar xz-utils cpio dpkg zstd file make gcc libc6-dev gcc-13 busybox-static qemu-system-x86 mtools libelf1t64 python3-cryptography liblzfse1 docker.io`;
 - space: 75 GiB for the output directory and 8 GiB on Docker's file system, plus the SDKs and KDK in `--inputs`.
 
 Parallelism defaults to the host's available CPUs; the environment variable `ERHAI_BUILD_JOBS` changes it.
@@ -727,7 +730,7 @@ Parallelism defaults to the host's available CPUs; the environment variable `ERH
 
 The stock firmware shipped with the repository is in `firmware/soc/sm8750/`: the C.34 UEFI configuration, four Adreno firmware files, six WCN7860 files, the NT36536 touch firmware and the Iris VPU video firmware. The build reads and checks them directly. Their stock partitions, member paths and SHA-256 are in the [firmware manifest](../pins/vendor-firmware.lock.toml). Other firmware is not packed but read by the drivers from the tablet's stock partitions: the ADSP firmware from `modem_a` (`modem_b` if that fails) and the Bluetooth firmware from `bluetooth_a`; the installer reads the sensor calibration from `persist` and generates a pack per tablet.
 
-Every other input goes into the directory given by `--inputs`; the build downloads missing pinned dependencies as needed. Versions, URLs, file names and SHA-256 are in `pins/kernel-build.lock.toml`, `pins/apple.lock.toml` and `pins/firmware.lock.toml`.
+Every other input goes into the directory given by `--inputs`; the build downloads missing pinned dependencies as needed. Versions, URLs, file names and SHA-256 are in `pins/kernel-build.lock.toml`, `pins/apple.lock.toml` and `pins/firmware.lock.toml`; Mesa and LLVM, for graphics, are in `pins/mesa.lock.toml` and `pins/metal-compiler.lock.toml`.
 
 | Path in `--inputs` | Source and use |
 | --- | --- |
@@ -739,7 +742,7 @@ Every other input goes into the directory given by `--inputs`; the build downloa
 
 For an SDK, only `SDKSettings.json` is checked, against `settings_sha256` in the lock file, not the whole SDK.
 
-For an offline build, put the other pinned files into the input directory under their `filename`. Optional Git caches go under `git/`, named `builder`, `xnu`, `refer-libdispatch`, `refer-libplatform`, `refer-AvailabilityVersions`, `ArmCpu`, `ArmDTPlatform`, `mesa` and `metal2vulkan`; `git/uefi/` holds the UEFI source with its submodules checked out at the paths of the firmware lock file. The helper virtual machine's three Ubuntu packages (`guest.debs` in `pins/image-tools.lock.toml`) and the APFS tool sources (`apfsprogs-1bd1c1c2.tar.gz`, `linux-apfs-rw-03187127.tar.gz`) can also be placed in the input directory under their original names.
+For an offline build, put the other pinned files into the input directory under their `filename`; the three LLVM source archives (`pins/metal-compiler.lock.toml`) go there under the names in their download URLs: `llvm-21.1.8.src.tar.xz`, `cmake-21.1.8.src.tar.xz` and `third-party-21.1.8.src.tar.xz`. Optional Git caches go under `git/`, named `builder`, `xnu`, `refer-libdispatch`, `refer-libplatform`, `refer-AvailabilityVersions`, `ArmCpu`, `ArmDTPlatform` and `mesa`; `git/uefi/` holds the UEFI source with its submodules checked out at the paths of the firmware lock file. The helper virtual machine's three Ubuntu packages (`guest.debs` in `pins/image-tools.lock.toml`) and the APFS tool sources (`apfsprogs-1bd1c1c2.tar.gz`, `linux-apfs-rw-03187127.tar.gz`) can also be placed in the input directory under their original names.
 
 ### Apple SDKs on Linux
 
@@ -779,11 +782,11 @@ The tablet needs Python 3, `lsblk` and SSH access; compressed firmware is unpack
 | `boot` | A boot image; without a system disk, a diagnostic kernel boot |
 | `volumes` | The system disk and the project image |
 | `desktop` | The complete desktop: graphics, tools, system disk, kernel collection and boot payload |
-| `metal`, `turnip-source`, `turnip`, `graphics` | Graphics userland |
+| `graphics` | The Metal driver `graphics/TurnipMetal.bundle`, the GPU firmware loader and the probe |
 | `utilities`, `wifi`, `rotate`, `torch`, `dp`, `camera` | Single userland components or driver groups, for debugging |
 | `prebuilt` | The prebuilt archives; see [Prebuilt archives](#prebuilt-archives) |
 
-Use a new output directory after changing the toolchain, the kernel headers, the graphics sources or the recipe.
+Use a new output directory after changing the toolchain, the kernel headers or the recipe.
 
 ### Complete desktop
 
@@ -844,30 +847,15 @@ Products: `volumes/disk.img` (the system disk), `volumes/disk.json` (where the t
 tools/build graphics --inputs /path/to/inputs --output /path/to/build
 ```
 
-`metal` compiles the in-tree Metal front end and bridge sources (`userland/metal/NativeMetal`) and the plug-in entry (`userland/metal/macOS-DroidVM`), patches the pinned metal2vulkan with `userland/metal/patches/series`, and produces the front end, the plug-in entry, the error-report module and the arm64e Rust static bridge library. An online build takes a fixed-date nightly from the official Rust sources and fetches crates by Cargo.lock; offline, provide `git/metal2vulkan` and standard `rustup/` and `cargo/` caches.
+In the build container it takes three steps, each checked against its own inputs and not repeated when they are unchanged:
 
-`turnip-source` takes the pinned upstream Mesa (`[mesa]` in `pins/kernel-build.lock.toml`), applies `userland/turnip/patches/series` in order and prepares the native driver's ABI headers, writing `turnip/mesa` and `turnip/abi`; `git/mesa` can serve as a local mirror. `turnip`, `graphics`, `utilities` and `rotate` all link arm64e Mach-O in the build container with `ld64` and `apple-libtapi` ([ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus) in `utilities` is not compiled here: it is the release pinned in `pins/erhaistatus.lock.toml`, re-signed with `rcodesign` to add the Accessibility entitlement) and sign it with `rcodesign`.
+1. **Backend**: takes the upstream Mesa pinned in `pins/mesa.lock.toml`, applies `userland/metal/mesa/series`, places `userland/metal/backend` in Turnip's source tree and builds two static libraries under `metal-backend/`: `driver/libadreno.a` for the driver, without the shader compiler, and `compiler/libturnip.a` for the compiler. Turnip's own builtin shaders are compiled first, by the host's build of the same compiler;
+2. **Compiler**: builds `metal-compiler/libMetalCompiler.dylib` from `userland/metal/compiler`, `libturnip.a` and the parts of LLVM that read bitcode (`pins/metal-compiler.lock.toml`);
+3. **Driver**: compiles `userland/metal/driver`, links it with `libadreno.a`, puts it into `TurnipMetal.bundle` with the compiler and signs both, then compiles the firmware loader and the probe.
 
-#### Export an A830 builtin shader pack
+A change to `userland/metal/driver` repeats only step 3; one to `userland/metal/compiler` steps 2 and 3; one to `userland/metal/backend` steps 1 and 3; one to Mesa's patches, its commit or `shader_abi.h` all three. The compiler and the driver must come from one Mesa, since compiled shaders are Turnip's structures as they lie in memory; the build makes both libraries from one patched source tree. `git/mesa` can serve as a local mirror of Mesa.
 
-Run the commands below on the build host. The tablet must be in macOS with a Python 3 that can load arm64e drivers. Build `turnip` first for the source identifier, then take the signed dynamic library from `graphics`; these two steps and the final rebuild use the same source, inputs and build image.
-
-```sh
-unset TU_BUILTIN_PACK
-out=/path/to/build
-inputs=/path/to/inputs
-tools/build turnip --inputs "$inputs" --output "$out"
-tools/build graphics --inputs "$inputs" --output "$out"
-ssh user@tablet 'mkdir -p turnip-export'
-scp tools/erhai-turnip-export "$out/turnip/tu-builtin-source-id" \
-    "$out/graphics/NativeAdrenoMetal.bundle/Contents/MacOS/libvulkan_freedreno.dylib" \
-    user@tablet:turnip-export/
-ssh user@tablet 'cd turnip-export && python3 erhai-turnip-export ./libvulkan_freedreno.dylib builtins.pack'
-scp user@tablet:turnip-export/builtins.pack "$out/builtins.pack"
-TU_BUILTIN_PACK="$out/builtins.pack" tools/build graphics --inputs "$inputs" --output "$out"
-```
-
-The export tool creates a Vulkan device with the given driver, has the driver export and verify the shader pack, then compares the source identifier in the pack with the `tu-builtin-source-id` beside the library, and writes the file only if they match. Exit codes: 0 on success, 2 for argument errors, 1 for other failures. `TU_BUILTIN_PACK` cannot be combined with prebuilt mode.
+`graphics`, `utilities` and `rotate` all link arm64e Mach-O in the build container with `ld64` and `apple-libtapi` and sign with `rcodesign`. [ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus) in `utilities` is not compiled here: it is the release pinned in `pins/erhaistatus.lock.toml`, re-signed with `rcodesign` to add the Accessibility entitlement.
 
 ### Kernel source
 
@@ -875,7 +863,7 @@ The export tool creates a Vulkan device with the given driver, has the driver ex
 python3 tools/xnu-tree sync /path/to/xnu
 ```
 
-The kernel lock file fixes Apple's commit; patches are named by topic and their order is only that of `series`. With an existing XNU checkout, add `--reference /path/to/xnu-git` to reuse it. After changing and committing in the generated tree, run `python3 tools/xnu-tree export /path/to/xnu` to export the patches by commit subject and update `series`. When only implementation changes were appended, run `tools/build kernel-update` to recompile incrementally, then `boot` or `desktop` to relink the kernel collection.
+The kernel lock file fixes Apple's commit; patches are named by topic and their order is only that of `series`. With an existing XNU checkout, add `--reference /path/to/xnu-git` to reuse it. After changing and committing in the generated tree, run `python3 tools/xnu-tree export /path/to/xnu` to export patches and update `series`. Use the same checkout: `sync` records patch names in `refs/notes/xnu-tree`, which Git copies on `git commit --amend` and `git rebase`. Export keeps those names and leaves patches with unchanged diffs untouched. Only new local commits without a note are named by subject. When only implementation changes were appended, run `tools/build kernel-update` to recompile incrementally, then `boot` or `desktop` to relink the kernel collection.
 
 ### Packing step by step
 
@@ -950,7 +938,16 @@ The `copyright` field of each driver's JSON description is mandatory and gives t
 
 ## Checks
 
-`tools/pr-check` is the one gate for a change: contributors, CI and the release run the same command (see [Contributing](../CONTRIBUTING.en.md#self-review-before-opening-a-pull-request)). The host tests it runs need the tools named at the top of `tests/host-tests.toml` (`sudo apt install rustup llvm mesa-vulkan-drivers libssl-dev libfdt-dev gcc-aarch64-linux-gnu meson ninja-build bison flex python3-mako python3-yaml python3-packaging zlib1g-dev pkgconf`, then `rustup default stable`); the inputs pinned in `pins/` it fetches itself.
+`tools/pr-check` is the one gate for a change: contributors, CI and the release run the same command (see [Contributing](../CONTRIBUTING.en.md#self-review-before-opening-a-pull-request)). The host tests it runs need the tools named at the top of `tests/host-tests.toml` (`sudo apt install mtools llvm libssl-dev libfdt-dev gcc-aarch64-linux-gnu meson ninja-build bison flex python3-mako python3-yaml python3-packaging zlib1g-dev pkgconf glslang-tools`); the inputs pinned in `pins/` it fetches itself.
+
+A change to `userland/metal/compiler`, `userland/metal/mesa` or `shader_abi.h` first needs the shader compiler's test environment, or the `metal-compiler` test is skipped. It also takes `llvm-21-dev` and `libdrm-dev`:
+
+```sh
+python3 tests/metal/compiler/build.py MESA_STORE /usr/lib/llvm-21 /path/to/lab
+METAL_COMPILER_LAB=/path/to/lab tools/pr-check
+```
+
+`MESA_STORE` is a Mesa Git repository that holds the commit named in `pins/mesa.lock.toml`.
 
 Offline regressions do not touch devices:
 

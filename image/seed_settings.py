@@ -52,7 +52,23 @@ TIME_ZONES = {'CN': 'Asia/Shanghai'}
 # Recipe options for the account's Accessibility > Display switches, by their com.apple.universalaccess keys.
 DISPLAY_OPTIONS = {'reduce_transparency': 'reduceTransparency', 'reduce_motion': 'reduceMotion'}
 SYMLINK = 0o120755
+# Short names a new account cannot take: every name without a leading underscore in the Data template's user records (a
+# service account such as _www also answers to www), and Shared, which on the case-insensitive Data volume is the same
+# home folder.
+RESERVED = (
+    'root daemon nobody shared amavisd appowner appserver atsserver calendar clamav cyrusimap devdocs eppc ftp jabber lp '
+    'mailman mcxalr mysql postfix qtss sandbox securityagent spotlight sshd teamsserver tokend unknown windowserver www'
+).split()
 ABC = {'InputSourceKind': 'Keyboard Layout', 'KeyboardLayout ID': 252, 'KeyboardLayout Name': 'ABC'}
+
+
+def account_fault(name, password):
+    """What keeps NAME and PASSWORD from being an account: 'user', 'reserved' or 'password'; None when nothing does."""
+    if not re.fullmatch(r'[a-z][a-z0-9_]{0,30}', name):
+        return 'user'
+    if name in RESERVED:
+        return 'reserved'
+    return 'password' if not password or '\0' in password else None
 
 
 def skips_setup(settings):
@@ -142,26 +158,26 @@ def files(settings, originals):
         if any(settings.get(key) for key in ('auto_login', 'accessibility_keyboard', *DISPLAY_OPTIONS)):
             raise ValueError('desktop options require a user')
         return
-    if not re.fullmatch(r'[a-z][a-z0-9_]{0,30}', name):
-        raise ValueError('invalid local account name')
+    fault = account_fault(name, settings['password'])
+    if fault:
+        raise ValueError({'user': 'invalid local account name', 'reserved': f'{name} is an account or folder of macOS',
+                          'password': 'supply a nonempty account password'}[fault])
     password = settings['password'].encode()
-    if not password or b'\0' in password:
-        raise ValueError('supply a nonempty account password')
     uid = 501
     accounts = [plistlib.loads(data) for path, data in originals.items() if path.startswith(USERS + '/')]
     if any(name in a.get('name', []) or str(uid) in a.get('uid', []) for a in accounts):
-        raise ValueError('user name or UID already present in Data template')
+        raise ValueError(f'user name {name} or UID {uid} already present in Data template')
     home = 'Users/' + name
     salt = os.urandom(32)
     rounds = 100000
     verifier = hashlib.pbkdf2_hmac('sha512', password, salt, rounds, 128)
     shadow = plistlib.dumps({'SALTED-SHA512-PBKDF2': dict(entropy=verifier, iterations=rounds, salt=salt)},
                             fmt=plistlib.FMT_BINARY)
-    # DisabledTags keeps the default account on the shadow hash alone; the software SecureToken (KeyStoreStandIn aks_fv_*)
-    # serves accounts created later in System Settings.
+    # Omit ;DisabledTags;SecureToken so opendirectoryd (PlistFile.bundle) grants a software SecureToken via
+    # KeyStoreStandIn aks_fv_* on authentication, matching accounts created in System Settings.
     record = dict(name=[name], realname=[name], uid=[str(uid)], gid=['20'], home=['/' + home],
                   shell=['/bin/zsh'], generateduid=[str(uuid.uuid4()).upper()], passwd=['********'],
-                  authentication_authority=[';ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>', ';DisabledTags;SecureToken'],
+                  authentication_authority=[';ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>'],
                   ShadowHashData=[shadow])
     yield updated(f'{USERS}/{name}.plist', record, 0o600)
     # The account's own overrides, as `launchctl disable gui/501/...` records them.

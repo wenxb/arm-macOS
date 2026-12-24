@@ -2755,9 +2755,9 @@
    "parameters": ""
   },
   "391": {
-   "name": "opaque391_225204",
+   "name": "isochronousInterrupt",
    "returns": "void",
-   "parameters": ""
+   "parameters": "IOInterruptEventSource *,int"
   },
   "392": {
    "name": "opaque392_173046",
@@ -2775,9 +2775,9 @@
    "parameters": ""
   },
   "395": {
-   "name": "opaque395_208540",
+   "name": "primaryInterrupt",
    "returns": "void",
-   "parameters": ""
+   "parameters": "IOInterruptEventSource *,int"
   },
   "396": {
    "name": "opaque396_123417",
@@ -2937,6 +2937,7 @@
  },
  "macros": {
   "292": "XHCI_DESIRED_POWER",
+  "395": "XHCI_PRIMARY_INTERRUPT",
   "419": "XHCI_READ64",
   "421": "XHCI_WRITE64"
  },
@@ -2972,6 +2973,7 @@
   "__ZN12AppleUSBXHCI10gMetaClassE": "0xfffffe000cc88478",
   "__ZTV12AppleUSBXHCI": "0xfffffe0008a12008"
  },
+ "isochronous_work": "0xf40",
  "interrupter_routing": {
   "about": "xhci-abi.py route-ir0: the request classes' literal interrupter targets, found by instruction pattern in these functions, all set to 0 (counts per function), and the SHA-256 of AppleUSBXHCI's __TEXT_EXEC once they are",
   "sites": {

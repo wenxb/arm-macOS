@@ -3,7 +3,7 @@
 
 [中文](AGENT-INSTALL.md)
 
-This page is for an AI assistant that builds, installs, upgrades or recovers macOS on a OnePlus Pad 2 Pro (OPD2413) for its user. It gives only the order of decisions: what to check at each step, which command to run and what output means success. Facts, options and error handling are in [Installation, upgrades and recovery](INSTALL.en.md), linked section by section below; on an error, follow [Messages](BUILD.en.md#messages-on-the-computer-route) instead of guessing.
+This page is for an AI assistant that builds, installs, upgrades or recovers macOS on a OnePlus Pad 2 Pro (OPD2413) for its user, and covers the computer route. Without a need for custom partition sizes or preset files, or for changing the system while keeping the data, nothing has to be built: have the user follow [Installation](INSTALL.en.md#installation) on the tablet, where the computer only runs `fastboot boot installer.img` once and the language, region and administrator account are set on the tablet. A system installed with the tablet installer has no `--work` directory: the backup of stock Android is on the tablet's ESP, and updating, reinstalling macOS and restoring Android are done on the tablet too. This page gives only the order of decisions: what to check at each step, which command to run and what output means success. Facts, options and error handling are in [Installation, upgrades and recovery](INSTALL.en.md), linked section by section below; on an error, follow [Messages](BUILD.en.md#messages-on-the-computer-route) instead of guessing.
 
 ## Practices
 
@@ -35,10 +35,10 @@ Before touching the tablet, ask the user each of these and wait for the answers:
 
 1. **What to do**:
    - fresh installation: erases the whole tablet;
-   - `update`: upgrade between versions with the same system disk, keeps everything;
+   - `update`: upgrade to a new version, keeping the files and settings on macOS, Android and Linux; when the new version's system differs from the installed one, the system is replaced too;
    - reinstall macOS only: keeps Android and Linux, erases macOS;
    - recovery: inspect the state, resume an interrupted installation, restore stock Android.
-2. **Model and storage**: OnePlus Pad 2 Pro (OPD2413), OPPO Pad 4 Pro (OPD2409) or OnePlus Pad 3 (OPD2415), 256 GB or 512 GB. For the OPD2409 and OPD2415 the build needs `--model opd2409` or `--model opd2415`; on 256 GB it needs `--disk-gib 256`.
+2. **Model and storage**: OnePlus Pad 2 Pro (OPD2413), OPPO Pad 4 Pro (OPD2409) or OnePlus Pad 3 (OPD2415), 256 GB or 512 GB. For the OPD2409 and OPD2415 the build needs `--model opd2409` or `--model opd2415`. Not every 256 GB tablet has the same number of sectors: before building, have the tablet in fastboot and run the read-only `inspect` with the Release's `installer.img` to read `Disk: N sectors` (see [Capacity and partitions](BUILD.en.md#capacity-and-partitions)); build with `--disk-gib 256` when it is 60817408, otherwise with `--disk-sectors N`.
 3. **Memory**: 12 GB or 16 GB works; 8 GB is not supported.
 4. **Layout**: one of four, see the table in [Building the bundle](BUILD.en.md#building-the-bundle). `update` and a macOS-only reinstallation must use the installed layout.
 5. **Partition sizes**: for a fresh installation, whether to keep the defaults; for `update` and a macOS-only reinstallation, whether the installation used `--android-gib` or `--linux-gib`, and the values.
@@ -93,7 +93,7 @@ python3 -u tools/build bundle --prebuilt auto --layout macos \
   --inputs ~/erhai-macos/inputs --output ~/erhai-macos/build 2>&1 | tee ~/erhai-macos/build.log
 ```
 
-Add `--disk-gib 256` on the 256 GB model, and any `--android-gib`, `--linux-gib` or `--recipe` the user chose. Success is a `Bundle: <path>` line in the log. On failure the log ends with a Python error; the last `==>` line above it names the step. After fixing the cause, run the same command again: finished parts are reused.
+On the 256 GB model add the `--disk-gib 256` or `--disk-sectors N` settled in step 0 from its sector count, and any `--android-gib`, `--linux-gib` or `--recipe` the user chose. Success is a `Bundle: <path>` line in the log. On failure the log ends with a Python error; the last `==>` line above it names the step. After fixing the cause, run the same command again: finished parts are reused.
 
 ## Step 3: do what was asked
 
@@ -137,7 +137,7 @@ python3 -u tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bun
   --work ~/erhai-macos/update --execute 2>&1 | tee ~/erhai-macos/update.log
 ```
 
-Success is a summary line ending in `Root and Data were not written.`, such as `ESP boot components updated. boot_a, Root and Data were not written.`. Details are in [Upgrading with update](BUILD.en.md#upgrading-with-update).
+Success is a summary line ending in `The Data volume was not written.` or `boot_a and the Data volume were not written.`, such as `ESP boot components updated. boot_a and the Data volume were not written.`. Details are in [Upgrading with update](BUILD.en.md#upgrading-with-update).
 
 ### Reinstalling macOS only
 
@@ -164,6 +164,7 @@ Success is a summary line starting with `Installation written`. Details are in [
 | The tablet's state is unknown | Read-only `inspect`; see [The tablet does not boot](BUILD.en.md#the-tablet-does-not-boot) |
 | An installation stopped midway | Match the last output against the table in [Installation stopped midway](BUILD.en.md#installation-stopped-midway); the `resume` command the installer prints can be used as is, previewed first without the execute option |
 | The system does not start after an upgrade | The boot firmware falls back to the previous version by itself; otherwise see [The tablet does not boot](BUILD.en.md#the-tablet-does-not-boot) |
+| It stops in fastboot and `fastboot boot` fails with `Load Error`, or it starts Android without the boot menu | `inspect` and `resume` cannot start the installation environment in this state. First make the bootloader start slot A again as the [FAQ](FAQ.en.md#the-tablet-stops-in-fastboot-or-starts-android-without-the-boot-menu) describes, then run `update` once with this version, which marks slot A as started successfully |
 | The user wants stock Android back | `restore-android`: preview first, add `--erase-android` after consent to erase; see [Restoring Android](BUILD.en.md#restoring-android-from-a-computer) |
 
 ## Step 4: after installation
@@ -174,4 +175,4 @@ The installer restarts the tablet at the end. On a Linux computer, a USB network
 ip -o link | grep -i 02:50:49:41:4e:03
 ```
 
-Then have the user run `sw_vers` in Terminal on the tablet to confirm `27.3` and `26C62`, and `passwd` to change the default password. Remind the user to keep the whole `--work` directory and the bundle. The rest is in [After installation](BUILD.en.md#after-installation).
+Then have the user run `sw_vers` in Terminal on the tablet to confirm `27.3` and `26C62`, and `passwd` to change the default password. Remind the user to keep the whole `--work` directory and the bundle. If the log of the installation or upgrade has `WARNING boot_a is not marked as started successfully`, pass the commands in that warning on to the user: they are needed if the tablet later stops in fastboot. The rest is in [After installation](BUILD.en.md#after-installation).

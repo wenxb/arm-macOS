@@ -20,6 +20,7 @@ import urllib.request
 
 import tablet
 from layout import GIB, LAYOUT_SYSTEMS, LAYOUTS, MACOS_NAME, need, plan
+import seed_settings  # in image/, which main puts on the path
 
 RELEASE = Path('/opt/erhai/release.json')
 UI = '/bin/erhai-installer-ui'
@@ -123,9 +124,10 @@ class Progress:
             return None
         now = time.monotonic()
         began, at_start = self.started[name]
+        elapsed = now - began
         if name != 'download':
-            return (self.done[name] - at_start) / (now - began) if self.done[name] > at_start else nominal_rate(name)
-        if now - began < RATE_MIN_SPAN:
+            return (self.done[name] - at_start) / elapsed if elapsed > 0 and self.done[name] > at_start else nominal_rate(name)
+        if elapsed < RATE_MIN_SPAN:
             return None
         start = max(now - RATE_WINDOW, began)
         base = [done for at, done in self.samples[name] if at <= start][-1]
@@ -165,6 +167,7 @@ class Server(tablet.Events):
         self.history = []
         self.mode = self.layout = None
         self.region = 'zh_CN'
+        self.account = {}
         self.lang = 'zh'
         self.worker = None
         self.progress = None
@@ -204,6 +207,8 @@ class Server(tablet.Events):
                 self.probe.connect()
                 self.esp = self.probe.read_esp()
                 self.esp_ready = bool(self.esp)
+                self.stopped = self.esp.get('state') or {}
+                self.region = self.stopped.get('region', self.region)
                 self.send(self.welcome())
             except Exception as error:
                 self.fail('check', error)
@@ -240,7 +245,7 @@ class Server(tablet.Events):
                 parts.append(['linux', gib(table.part('linux_rootfs').size + table.part('linux_data').size)])
             parts.append(['macos', gib(table.part(MACOS_NAME).size)])
             options.append(dict(id=name, parts=parts))
-        selected = self.layout if self.layout in names else names[0]
+        selected = next(name for name in (self.layout, self.stopped.get('layout'), names[0]) if name in names)
         return dict(screen='layouts', disk_gb=probe.table.sectors * 4096 // GIB, options=options, selected=selected,
                     region=self.region, regions=list(tablet.REGIONS))
 
@@ -345,7 +350,7 @@ class Server(tablet.Events):
                     sizes.append([system, size // GIB])
         progress = self.new_progress()
         seconds = sum(progress.total[n] / nominal_rate(n) for n in progress.steps)
-        return dict(screen='confirm', erase=erase, keep=keep, sizes=sizes, minutes=max(1, round(seconds / 60)),
+        return dict(screen='confirm', mode=self.mode, erase=erase, keep=keep, sizes=sizes, minutes=max(1, round(seconds / 60)),
                     reserved=self.reserved(layout))
 
     def reserved(self, layout):
@@ -358,6 +363,9 @@ class Server(tablet.Events):
             totals['boot'] = 200 << 20
         return Progress(STEPS[self.mode], totals)
 
+    def show_progress(self):
+        self.send(dict(self.progress.message(), mode=self.mode))
+
     # Events from the transaction (tablet.Events).
 
     def step(self, name):
@@ -365,10 +373,9 @@ class Server(tablet.Events):
         self.progress.activate(name)
         self.mark()
         self.flush_log()
-        self.send(self.progress.message())
+        self.show_progress()
 
     def transferred(self, name, done, total):
-        name = name if name == 'download' else ('assemble' if self.mode != 'update' else 'download')
         if name == 'assemble' and total:
             # The assembly counts its stages, not bytes: weigh them as the step's nominal bytes.
             done, total = NOMINAL_BYTES['assemble'] * done // total, NOMINAL_BYTES['assemble']
@@ -377,7 +384,7 @@ class Server(tablet.Events):
         if now - self.last_sent >= 0.5:
             self.last_sent = now
             self.mark()
-            self.send(self.progress.message())
+            self.show_progress()
 
     def flush_log(self):
         """Copy the log to the ESP once it holds the installer's directory."""
@@ -399,7 +406,7 @@ class Server(tablet.Events):
 
     def run(self):
         self.progress = self.new_progress()
-        self.send(self.progress.message())
+        self.show_progress()
         try:
             need(not self.probe.path(HOST).exists(), 'A computer is working on this tablet over USB (tools/install). '
                  'Finish there, or restart the tablet to install here')
@@ -407,16 +414,20 @@ class Server(tablet.Events):
                 options = dict(self.options, events=self)
                 options['layout'] = self.layout
                 options['region'] = self.region
+                if self.account:
+                    options['account'] = self.account
                 self.installer = self.make(self.mode, **options)
                 self.installer.run()
         except Exception as error:
             self.fail(self.active_step(), error)
             return
         self.progress.finish()
-        self.send(self.progress.message())
+        self.show_progress()
         self.flush_log()
-        # The interface sends reboot when its countdown ends or the button is pressed.
-        self.send(dict(screen='done', reboot_in=REBOOT_SECONDS, reserved=self.reserved(self.installer.args.layout)))
+        # The interface sends reboot when its countdown ends or the button is pressed; no countdown over a note to read.
+        unmarked = self.installer.boot_unmarked
+        self.send(dict(screen='done', mode=self.mode, reboot_in=0 if unmarked else REBOOT_SECONDS,
+                       reserved=self.reserved(self.installer.args.layout), unmarked=unmarked))
 
     def active_step(self):
         if self.progress is None:
@@ -451,6 +462,7 @@ class Server(tablet.Events):
             self.lang = action.get('value', self.lang)
         elif kind == 'mode':
             self.mode = action['value']
+            self.account = {}
             self.layout = None
             if self.mode in ('install', 'reinstall-macos'):
                 self.send(self.layouts())
@@ -459,9 +471,21 @@ class Server(tablet.Events):
                 self.send(self.wifi(networks=self.scan()) if not self.online() else self.confirm())
             else:
                 self.send(self.confirm())
-        elif kind == 'layout':
+        elif kind == 'layout' and screen == 'layouts':
             self.layout = action['id']
             self.region = action.get('region', self.region)
+            self.send(dict(screen='account', error=None))
+        elif kind in ('account', 'default_account') and screen == 'account':
+            self.account = {}
+            if kind == 'account':
+                user, password = action['user'], action['password']
+                fault = seed_settings.account_fault(user, password) or (password != action['confirm'] and 'password')
+                if fault:
+                    self.send(dict(screen='account', error=fault))
+                    return
+                self.account = dict(user=user, password=password)
+            # Back from the next screen shows the fields, not a fault that has been corrected.
+            self.history[-1] = dict(screen='account', error=None)
             self.send(self.wifi(networks=self.scan()) if not self.online() else self.confirm())
         elif kind == 'wifi_scan':
             self.send(self.wifi(networks=self.scan()))
@@ -512,7 +536,7 @@ def main():
         try:
             action = json.loads(line)
         except json.JSONDecodeError:
-            server.report('Unreadable message from the interface: ' + line.strip())
+            server.report('Unreadable message from the interface')
             continue
         server.handle(action)
     sys.exit(ui.wait())

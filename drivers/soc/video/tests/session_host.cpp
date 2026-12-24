@@ -29,7 +29,19 @@ struct TestHw {
   uint64_t clock = 0;
   std::string log;
   void barrier() {}
-  void stage(int, const char *) {}
+  // The kernel's stage() (Sm8750Video.cpp): the stage word is stored, and one line is written for a stage that failed. The
+  // issue asks that the fixtures count what the kernel writes; a kernel stage() that logged every stage would show here.
+  int stageWord = 0;
+  void stage(int n, const char *what)
+  {
+    stageWord = n;
+    if (n >= 0) return;
+    char b[160];
+    std::snprintf(b, sizeof b, "FAILED at stage %d: %s", -n, what);
+    log += "Sm8750Video: ";
+    log += b;
+    log += '\n';
+  }
   void sleepMs(unsigned n) { clock += uint64_t(n) * 1000; }
   uint64_t nowUs() { return clock; }
   void note(const char *fmt, ...)
@@ -946,6 +958,32 @@ static void directZeroWarmupTests() {
   CHECK(tx.pump() == 0 && tx.ledger.inputsEmpty());
   CHECK(tx.shutdown() == 0);
 }
+// A session on the kernel's path (a general layout, streaming) writes none of its step records: the
+// success path's step records are the ladder's (levels 1-5), as Linux's dev_dbg() is.
+static void quietSessionTest()
+{
+  Peer p; p.hevc = true; p.hevcPicture = 1; p.firmwareMinimum = 6;
+  CHECK(p.hg.configure(caps::CodecId::Hevc, 320, 256, 8));
+  Layout layout; CHECK(layout.initCodec(caps::CodecId::Hevc, 320, 256, 8));
+  p.expectedInputCap = layout.inputBytes(); p.hg = layout.geo;
+  layout.cpu = p.arena.data(); SelfTest<Peer> tx(p, layout);
+  tx.streaming = true; tx.activeWidth = 320; tx.activeHeight = 256; tx.expectedDepth = 8;
+  tx.expectedProfile = 0; tx.expectedLevel = 4; tx.expectedTier = 0;
+  tx.psc.resolution = 0x01400100; tx.psc.depth = 0x00080008; tx.psc.profile = 0; tx.psc.level = 4; tx.psc.tier = 0; tx.psc.poc = 0;
+  tx.initialPsc = tx.psc;
+  tx.sessionId = 0x5635beef; tx.checkGolden = false; tx.accessUnit = nullptr; tx.accessUnitBytes = 0;
+  CHECK(tx.prepareInput() == 0);
+  p.hw.clock += 10000000;
+  CHECK(tx.pump() == 0 && tx.deadline == UINT64_MAX);
+  CHECK(tx.nativeInput(0x5635beef, kAccessUnit, sizeof kAccessUnit, kTimestamp));
+  p.hw.log.clear();
+  CHECK(tx.transaction() == 0 && tx.pump() == 0 && tx.r.decoded == 1);
+  CHECK(tx.shutdown() == 0 && tx.r.closed);
+  // The open and close events of a decoder are the VideoToolbox host's and the native interface's, which this test does not build.
+  const unsigned lines = unsigned(std::count(p.hw.log.begin(), p.hw.log.end(), '\n'));
+  if (lines) std::printf("  a session wrote %u lines; first: %s\n", lines, p.hw.log.substr(0, 90).c_str());
+  CHECK(lines == 0);
+}
 int main()
 {
   hevcProtocolTests();
@@ -962,6 +1000,7 @@ int main()
   for (unsigned i = 0; i < 17; ++i)
     negative(i);
   malformed();
+  quietSessionTest();
   std::printf("V4 host: %s (scripted firmware, never hardware evidence)\n", failures ? "FAIL" : "PASS");
   return failures ? 1 : 0;
 }

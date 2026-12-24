@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // ErhaiButtons: the three physical keys (power, vol-, vol+), read from the PMICs over SPMI (Buttons.h, SpmiObserver.h) and published
 // as a HID Consumer Control (HidReports.h); IOHIDEventDriver turns them into Power / Volume Increment / Volume Decrement.
-// The HID class (provenance: UPSTREAM) is the one IOHIDDevice subclass proven against this kernel collection's vtable. No
-// interrupts: a kernel thread polls read only, every 10 ms while a key is busy and for a second after, every 40 ms otherwise.
+// The HID class (provenance: UPSTREAM) is the one IOHIDDevice subclass proven against this kernel collection's vtable. A kernel
+// thread sleeps until a key's PMIC interrupt, then samples every 10 ms until the keys are up and settled.
 //
-// erhai-buttons=1 publishes the device and polls; 2 also logs every key edge and report.
+// erhai-buttons=1 publishes the device; 2 also logs every key edge and report.
 // The power key with Sm8750Policy (PowerKey.h): while a Sm8750Policy service is there, a press still down after 1.5 s is a long press
 // (the HID Power usage down then, up at the release); released before, Sm8750Policy is asked and either takes it or macOS gets the
-// HID Power usage down and up at once. System sleep parks the poll thread between two samples and reads the keys afresh on wake.
+// HID Power usage down and up at once. System sleep parks the thread between two samples, gives the interrupts back to the kernel
+// (which wakes on the power key) and reads the keys afresh on wake.
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLib.h>
@@ -28,6 +29,7 @@
 #include "Buttons.h"
 #include "HidReports.h"
 #include "PowerKey.h"
+#include "Sm8750PmicIrq.h"
 #include <Sm8750PowerContract.h>
 
 using namespace erhaibuttons;
@@ -113,6 +115,49 @@ void ioWr(void *, Window w, uint32_t offset, uint32_t value) { wr32(windowBase(w
 void ioDelay(void *, unsigned us) { IODelay(us); }
 const Io gIo = {nullptr, ioRd, ioWr, ioDelay};
 
+// The keys' two peripherals as Sm8750PmicIrq.h's Bus: 0 PON, 1 the GPIO.
+enum : unsigned { kPon = 0, kGpio = 1, kPeripherals = 2 };
+constexpr uint8_t kKeyBits[kPeripherals] = {kPonKeys, kGpioKeys};
+struct Peripherals {
+  int apid[kPeripherals];
+  Region channel[kPeripherals];
+
+  uint32_t arbiter(unsigned i, uint32_t offset) { return rd32(channel[i].va + offset); }
+  void arbiterWrite(unsigned i, uint32_t offset, uint32_t value)
+  {
+    wr32(channel[i].va + offset, value);
+    __asm__ volatile("dsb sy" ::: "memory");
+  }
+  bool read(unsigned i, uint8_t reg, uint8_t *v, unsigned n) { return spmiRead(gIo, apid[i], reg, v, n) == ReadResult::ok; }
+  bool write(unsigned i, uint8_t reg, const uint8_t *v, unsigned n)
+  {
+    const uintptr_t ch = channel[i].va;
+    for (unsigned tries = 0; tries <= kRetries; ++tries) {   // each of these registers may be written twice with the same value
+      if (tries) IODelay(kRetryGapUs);
+      if (sm8750spmi::write([ch](uint32_t o) { return rd32(ch + o); }, [ch](uint32_t o, uint32_t value) { wr32(ch + o, value); },
+                            [](unsigned us) { IODelay(us); }, reg, v, n) == Result::ok)
+        return true;
+    }
+    return false;
+  }
+};
+Peripherals gKeys;
+
+// The arbiter's line on its way to the GIC (Linux drivers/irqchip/qcom-pdc.c, pdc_v3_2): PDC pin 1 as level-high and enabled, its
+// SPI level. The kernel's suspend turns the pin off again when it is done with it.
+bool routeLine()
+{
+  using namespace sm8750irq;
+  static Region pdc, spiCfg;
+  const uint32_t spi = uint32_t(pdcSpi(kPdcSpmiArbiter));
+  if (!mapRegion(pdc, kPdc, 0x1000) || !mapRegion(spiCfg, kPdcSpiCfg, kPdcSpiCfgBytes)) return false;
+  const uintptr_t pin = pdc.va + pdcIrqCfg(kPdcSpmiArbiter), level = spiCfg.va + 4 * (spi / 32);
+  wr32(level, rd32(level) | 1u << (spi % 32));
+  wr32(pin, (rd32(pin) & ~7u) | 4u | 1u << 3);
+  __asm__ volatile("dsb sy" ::: "memory");
+  return true;
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------------------------------------------ the HID device
@@ -149,7 +194,10 @@ class ErhaiButtons : public IOService {
 
   ErhaiButtonsHID *fButtons = nullptr;
   IONotifier *fPublished = nullptr;
-  int fPonApid = -1, fGpioApid = -1;
+  sm8750irq::SpiLine fLine{};
+  sm8750irq::Waiter fWake{};
+  volatile uint32_t fTaken = 0;   // the peripherals whose interrupt came since the thread last cleared their latches
+  bool fInterrupt = false;        // both peripherals' interrupts arrive
   Debounce fFilter;
   uint8_t fDown = 0, fSent = 0, fPon = 0, fGpio = 0;
   uint64_t fSamples = 0, fStartMs = 0;
@@ -158,20 +206,23 @@ class ErhaiButtons : public IOService {
   PowerKey fPower;
   IOService *fPolicy = nullptr;   // Sm8750Policy, looked up at each power key press until found, then kept
   uint32_t fPolicyTaken = 0, fPolicyPassed = 0;
-  // system sleep: the poll thread parks between kOff and kOn
+  // system sleep: the thread parks between kOff and kOn
   IOLock *fLock = nullptr;
   bool fRunning = false, fSleepWanted = false, fParked = false, fWentOff = false;
   uint32_t fSleeps = 0;
 
   bool probeKeys();
   bool publishButtons();
-  void poll();
+  bool arm();
+  void disarm();
+  static void interrupt(void *self);
+  bool sample();
   void send(uint8_t keys);
   IOService *policy();
   void askPolicy(uint32_t heldMs, uint8_t report);
   bool park();
   void describe(uint64_t seconds);
-  static void pollThread(void *self, wait_result_t);
+  static void keyThread(void *self, wait_result_t);
   static bool eventServicePublished(void *target, void *refCon, IOService *service, IONotifier *notifier);
 
 public:
@@ -192,19 +243,18 @@ IOService *ErhaiButtons::probe(IOService *provider, SInt32 *score)
 bool ErhaiButtons::start(IOService *provider)
 {
   if (!IOService::start(provider)) return false;
-  note("start: erhai-buttons=%u: power, vol-, vol+ over SPMI, polled every %u ms (%u ms while idle), debounce %u ms, read only",
-       gArgs.level, kPollMs, kIdlePollMs, kDebounceMs);
+  note("start: erhai-buttons=%u: power, vol-, vol+ over SPMI, on the PMIC's interrupts, debounce %u ms", gArgs.level, kDebounceMs);
   setProperty("erhai-buttons", gArgs.level, 32);
   if (!probeKeys() || !publishButtons()) {
     setProperty("erhai-buttons-stage", uint64_t(uint32_t(erhai_buttons_stage)), 32);
     return true;   // stays attached and does nothing more
   }
-  stage(5, "poll thread");
+  stage(5, "key thread");
   fStartMs = nowMs();
   fLock = IOLockAlloc();
   thread_t thread = nullptr;
-  if (!fLock || kernel_thread_start(pollThread, this, &thread) != KERN_SUCCESS) {
-    stage(-5, "poll thread: kernel_thread_start");
+  if (!fLock || kernel_thread_start(keyThread, this, &thread) != KERN_SUCCESS) {
+    stage(-5, "key thread: kernel_thread_start");
     return true;
   }
   thread_deallocate(thread);
@@ -213,7 +263,7 @@ bool ErhaiButtons::start(IOService *provider)
   stage(6, "running: the keys go to macOS as consumer usages Power 0x30, Volume Increment 0xE9, Volume Decrement 0xEA");
   setProperty("erhai-buttons-stage", uint64_t(uint32_t(erhai_buttons_stage)), 32);
   note("power key: held back for Sm8750Policy while its service is there (a press under 1.5 s goes to it on the release, a longer "
-       "one to macOS), else reported as it happens; system sleep: the poll thread parks while suspended (power tree joined: %#x)",
+       "one to macOS), else reported as it happens; system sleep: the key thread parks while suspended (power tree joined: %#x)",
        sm8750power::join(this));
   return true;
 }
@@ -240,8 +290,14 @@ bool ErhaiButtons::probeKeys()
     stage(-2, "a key peripheral is not in the APID map");
     return false;
   }
-  fPonApid = pon.apid;
-  fGpioApid = gpio.apid;
+  gKeys.apid[kPon] = pon.apid;
+  gKeys.apid[kGpio] = gpio.apid;
+  for (unsigned i = 0; i < kPeripherals; ++i)
+    if (!mapRegion(gKeys.channel[i], sm8750pmic::kChannels + uint64_t(sm8750pmic::kChannelBytes) * uint32_t(gKeys.apid[i]),
+                   sm8750pmic::kChannelBytes)) {
+      stage(-2, "cannot map a key peripheral's channel");
+      return false;
+    }
 
   stage(3, "raw key registers, read once");
   struct Raw {
@@ -251,14 +307,14 @@ bool ErhaiButtons::probeKeys()
     ReadResult result;
     uint32_t status;
   } raw[] = {
-    {"PON type", fPonApid, kRegType, 0, ReadResult::timeout, 0},
-    {"PON subtype", fPonApid, kRegSubtype, 0, ReadResult::timeout, 0},
-    {"PON rt", fPonApid, kRegRtStatus, 0, ReadResult::timeout, 0},
-    {"GPIO6 type", fGpioApid, kRegType, 0, ReadResult::timeout, 0},
-    {"GPIO6 subtype", fGpioApid, kRegSubtype, 0, ReadResult::timeout, 0},
-    {"GPIO6 rt", fGpioApid, kRegRtStatus, 0, ReadResult::timeout, 0},
-    {"GPIO6 mode", fGpioApid, kRegGpioMode, 0, ReadResult::timeout, 0},
-    {"GPIO6 enable", fGpioApid, kRegGpioEnable, 0, ReadResult::timeout, 0},
+    {"PON type", gKeys.apid[kPon], kRegType, 0, ReadResult::timeout, 0},
+    {"PON subtype", gKeys.apid[kPon], kRegSubtype, 0, ReadResult::timeout, 0},
+    {"PON rt", gKeys.apid[kPon], kRegRtStatus, 0, ReadResult::timeout, 0},
+    {"GPIO6 type", gKeys.apid[kGpio], kRegType, 0, ReadResult::timeout, 0},
+    {"GPIO6 subtype", gKeys.apid[kGpio], kRegSubtype, 0, ReadResult::timeout, 0},
+    {"GPIO6 rt", gKeys.apid[kGpio], kRegRtStatus, 0, ReadResult::timeout, 0},
+    {"GPIO6 mode", gKeys.apid[kGpio], kRegGpioMode, 0, ReadResult::timeout, 0},
+    {"GPIO6 enable", gKeys.apid[kGpio], kRegGpioEnable, 0, ReadResult::timeout, 0},
   };
   char line[300];
   size_t used = 0;
@@ -274,30 +330,6 @@ bool ErhaiButtons::probeKeys()
     }
   }
   note("raw: %s", line);
-  // The two peripherals' interrupt configuration as the firmware left it (read only): the facts a PMIC-arbiter interrupt path
-  // would start from (docs/power-irq.md). LATCHED/PENDING set without an enable would show the latch works on its own.
-  const struct {
-    const char *name;
-    int apid;
-  } peripherals[] = {{"PON", fPonApid}, {"GPIO6", fGpioApid}};
-  for (const auto &peripheral : peripherals) {
-    static const uint8_t kIrqRegs[] = {kRegIntSetType, kRegIntPolarityHigh, kRegIntPolarityLow, kRegIntEnable, kRegIntLatched,
-                                       kRegIntPending};
-    static const char *const kIrqNames[] = {"type", "pol-high", "pol-low", "enabled", "latched", "pending"};
-    used = 0;
-    line[0] = 0;
-    for (unsigned i = 0; i < sizeof kIrqRegs; ++i) {
-      uint8_t value = 0;
-      uint32_t status = 0;
-      const ReadResult result = spmiRead8(gIo, peripheral.apid, kIrqRegs[i], &value, &status);
-      if (used < sizeof line)
-        used += size_t(result == ReadResult::ok
-                         ? snprintf(line + used, sizeof line - used, "%s%s [%02x] %02x", used ? ", " : "", kIrqNames[i], kIrqRegs[i], value)
-                         : snprintf(line + used, sizeof line - used, "%s%s [%02x] %s", used ? ", " : "", kIrqNames[i], kIrqRegs[i],
-                                    resultName(result)));
-    }
-    note("irq registers %s: %s", peripheral.name, line);
-  }
   if (raw[2].result != ReadResult::ok || raw[5].result != ReadResult::ok) {
     stage(-3, "the key status registers (PON 0x1310, GPIO6 0x8d10) cannot be read");
     return false;
@@ -308,7 +340,6 @@ bool ErhaiButtons::probeKeys()
   note("keys now: power %s, vol- %s, vol+ %s (PON [10] %02x bits 7/6, GPIO6 [10] %02x bit 0 active low)%s",
        keys & kKeyPower ? "DOWN" : "up", keys & kKeyVolumeDown ? "DOWN" : "up", keys & kKeyVolumeUp ? "DOWN" : "up", fPon, fGpio,
        keys ? "; a key down now is reported only after it has been up once" : "");
-  note("power key source: PMK8550 pon_pwrkey IRQ_TYPE_EDGE_BOTH, PON INT_RT_STS bit 7 (KPDPWR, active high); polling the same level");
   return true;
 }
 
@@ -359,49 +390,108 @@ bool ErhaiButtons::eventServicePublished(void *, void *, IOService *service, ION
   return true;
 }
 
-void ErhaiButtons::pollThread(void *self, wait_result_t)
+// Primary interrupt context: the arbiter's line released, the thread woken; it clears the latch in the PMIC.
+void ErhaiButtons::interrupt(void *self)
 {
   ErhaiButtons *input = static_cast<ErhaiButtons *>(self);
-  note("poll thread running (APIDs %d and %d)", input->fPonApid, input->fGpioApid);
-  uint64_t nextDescribe = 15000;
-  PollPlan plan(kIdlePollMs);
-  sm8750irq::WakeStats wakes = sm8750irq::wakeStats(60000);
-  uint32_t fastWakes = 0;
+  uint32_t taken = 0;
+  for (unsigned i = 0; i < kPeripherals; ++i)
+    if (sm8750pmic::take(gKeys, i)) taken |= 1u << i;
+  if (taken) __atomic_fetch_or(&input->fTaken, taken, __ATOMIC_RELEASE);
+  if (taken || input->fLine.stray()) input->fWake.kick();
+}
+
+// Both edges of every key. First each peripheral triggers once on the level its keys have now, which proves the way from the PMIC to
+// the handler: a power key nobody hears would leave the tablet dark. True: proven, and the edges are armed.
+bool ErhaiButtons::arm()
+{
+  using namespace sm8750pmic;
+  const uint32_t id = sm8750irq::intid(uint32_t(sm8750irq::pdcSpi(sm8750irq::kPdcSpmiArbiter)));
+  if (!routeLine()) return false;
+  if (fLine.up) fLine.enable();
+  else if (fLine.attach(id, false, interrupt, this) != kIOReturnSuccess) {
+    note("INTID %u (the PMIC arbiter) is not to be had (%#x): the keys are polled every %u ms", id, fLine.result, kIdlePollMs);
+    return false;
+  }
+  uint32_t wanted = 0;
+  bool ok = true;
+  __atomic_store_n(&fTaken, 0u, __ATOMIC_RELEASE);
+  for (unsigned i = 0; i < kPeripherals; ++i) {
+    uint8_t level = 0;
+    if (!kKeyBits[i]) continue;
+    wanted |= 1u << i;
+    ok = ok && gKeys.read(i, kRegRtStatus, &level, 1) && enable(gKeys, i, kKeyBits[i], [&](Trigger t) { return levelNow(t, kKeyBits[i], level); });
+  }
+  const uint64_t end = nowMs() + 20;
+  uint32_t taken;
   for (;;) {
+    const uint32_t seen = fWake.now();
+    taken = __atomic_load_n(&fTaken, __ATOMIC_ACQUIRE);
+    const uint64_t now = nowMs();
+    if (taken == wanted || now >= end) break;
+    fWake.wait(seen, uint32_t(end - now));
+  }
+  for (unsigned i = 0; i < kPeripherals; ++i)
+    if (kKeyBits[i]) ok = enable(gKeys, i, kKeyBits[i], [&](Trigger t) { return bothEdges(t, kKeyBits[i]); }) && ok;
+  if (!ok || taken != wanted || !fLine.live())
+    note("the PMIC's interrupts are not proven (taken %#x of %#x, writes %s, INTID %u count %llu, strays %llu): the keys are polled every "
+         "%u ms", taken, wanted, ok ? "ok" : "FAILED", id, (unsigned long long)fLine.count(), (unsigned long long)fLine.strays, kIdlePollMs);
+  else note("the PMIC's interrupts arrive (INTID %u, APIDs %d and %d)", id, gKeys.apid[kPon], gKeys.apid[kGpio]);
+  return ok && taken == wanted;
+}
+
+void ErhaiButtons::disarm()
+{
+  for (unsigned i = 0; i < kPeripherals; ++i)
+    if (kKeyBits[i]) (void)sm8750pmic::disable(gKeys, i, kKeyBits[i]);
+  fLine.disable();
+}
+
+void ErhaiButtons::keyThread(void *self, wait_result_t)
+{
+  ErhaiButtons *input = static_cast<ErhaiButtons *>(self);
+  uint64_t nextDescribe = 15000;
+  sm8750irq::WakeStats wakes = sm8750irq::wakeStats(sm8750irq::wakeLogMs());
+  input->fInterrupt = input->arm();
+  for (;;) {
+    const uint32_t seen = input->fWake.now();
     if (input->park()) {   // woken from a system sleep: the keys read afresh, as at start
       input->fFilter = Debounce();
       input->fPower.reset();
-      plan = PollPlan(kIdlePollMs);
-      note("wake %u: polling again; the keys are read afresh (a key down now is reported only after it has been up once)",
-           input->fSleeps);
+      input->fInterrupt = input->arm();
+      note("wake %u: the keys are read afresh (a key down now is reported only after it has been up once)", input->fSleeps);
     }
-    input->poll();
+    const uint32_t taken = __atomic_exchange_n(&input->fTaken, 0u, __ATOMIC_ACQ_REL);
+    bool again = false;
+    for (unsigned i = 0; i < kPeripherals; ++i)
+      if (taken & (1u << i) && !sm8750pmic::rearm(gKeys, i, kKeyBits[i])) {
+        __atomic_fetch_or(&input->fTaken, 1u << i, __ATOMIC_RELEASE);
+        again = true;
+      }
+    if (!input->sample()) again = true;
     const uint64_t now = nowMs(), elapsed = now - input->fStartMs;
     if (elapsed >= nextDescribe) {
       input->describe(elapsed / 1000);
       nextDescribe = nextDescribe < 60000 ? 60000 : nextDescribe + 300000;
     }
-    const uint32_t period = plan.next(input->fFilter, now);
     sm8750irq::WakeStats::Window w;
-    if (wakes.due(now, &w)) {
-      note("idle: %u wakeups in %u s, irq 0 (polled: %u at %u ms while a key was busy, %u at %u ms idle)", w.wakeups, w.seconds, fastWakes,
-           kPollMs, w.wakeups - fastWakes, kIdlePollMs);
-      fastWakes = 0;
-    }
-    if (period == kPollMs) ++fastWakes;
-    IOSleep(period);
-    wakes.count(sm8750irq::Woke::timeout);
+    if (wakes.due(now, &w))
+      note("idle: %u wakeups in %u s, irq %u (timer %u; %s)", w.wakeups, w.seconds, w.irqs + w.kicks, w.timeouts,
+           input->fInterrupt && input->fLine.live() ? "interrupt" : "polled");
+    const bool woke = input->fWake.wait(seen, nextSampleMs(input->fFilter.busy(), again, input->fInterrupt && input->fLine.live()));
+    wakes.count(woke ? sm8750irq::Woke::irq : sm8750irq::Woke::timeout);
   }
 }
 
-void ErhaiButtons::poll()
+// One look at the keys. False: they could not be read, or a report did not get through.
+bool ErhaiButtons::sample()
 {
   uint8_t pon = 0, gpio = 0;
   uint32_t status = 0;
-  ReadResult result = spmiRead8(gIo, fPonApid, kRegRtStatus, &pon, &status);
+  ReadResult result = spmiRead8(gIo, gKeys.apid[kPon], kRegRtStatus, &pon, &status);
   const char *which = "PON 0x1310";
   if (result == ReadResult::ok) {
-    result = spmiRead8(gIo, fGpioApid, kRegRtStatus, &gpio, &status);
+    result = spmiRead8(gIo, gKeys.apid[kGpio], kRegRtStatus, &gpio, &status);
     which = "GPIO6 0x8d10";
   }
   const bool valid = result == ReadResult::ok;
@@ -433,7 +523,8 @@ void ErhaiButtons::poll()
   if (step == PowerStep::ask) askPolicy(heldMs, report);
   else if (fPower.longPresses() != longs)
     note("power key: held %u ms: a long press, macOS's (HID Power usage down now, up at the release)", kLongPressMs);
-  if (report != fSent) send(report);   // also retries a report that failed
+  if (report != fSent) send(report);
+  return valid && report == fSent;
 }
 
 // Sm8750Policy's service by class (no link dependency): looked up at a power key press until found, then kept (a kext of the
@@ -465,13 +556,14 @@ void ErhaiButtons::askPolicy(uint32_t heldMs, uint8_t report)
   send(report);
 }
 
-// setPowerState(kOff) asks the poll thread to stop; it parks here, between two samples, until kOn. True after a park (a wake).
+// setPowerState(kOff) asks the key thread to stop; it parks here, between two samples, until kOn. True after a park (a wake).
 bool ErhaiButtons::park()
 {
   if (!__atomic_load_n(&fSleepWanted, __ATOMIC_ACQUIRE)) return false;
   IOLockLock(fLock);
   const bool parking = fSleepWanted;
   if (parking) {
+    disarm();   // from here to kOn the arbiter's line is the kernel's
     fParked = true;
     IOLockWakeup(fLock, &fParked, false);
     while (fSleepWanted) IOLockSleep(fLock, &fSleepWanted, THREAD_UNINT);
@@ -481,14 +573,14 @@ bool ErhaiButtons::park()
   return parking;
 }
 
-// off = the poll thread parked (the PMIC keys are the kernel's while suspended); on = the thread polls again. Synchronous both
-// ways: the park is at most one poll period away.
+// off = the key thread parked (the PMIC keys are the kernel's while suspended); on = the thread runs again.
 IOReturn ErhaiButtons::setPowerState(unsigned long state, IOService *)
 {
   if (!fRunning) return sm8750power::kAckNow;
   if (state == sm8750power::kOff) {
     IOLockLock(fLock);
     __atomic_store_n(&fSleepWanted, true, __ATOMIC_RELEASE);
+    fWake.kick();
     uint64_t deadline = 0;
     clock_interval_to_deadline(500, kMillisecondScale, &deadline);
     while (!fParked && IOLockSleepDeadline(fLock, &fParked, deadline, THREAD_UNINT) != THREAD_TIMED_OUT) {
@@ -497,8 +589,8 @@ IOReturn ErhaiButtons::setPowerState(unsigned long state, IOService *)
     IOLockUnlock(fLock);
     fWentOff = true;
     note("sleep %u: %s; power key presses %u short (Sm8750Policy took %u, macOS %u), %u long", ++fSleeps,
-         parked ? "the poll thread is parked (the kernel reads the power key while suspended)"
-                : "the poll thread did not park within 500 ms (it parks at its next sample)",
+         parked ? "the key thread is parked (the kernel reads the power key while suspended)"
+                : "the key thread did not park within 500 ms (it parks at its next sample)",
          fPower.shortPresses(), fPolicyTaken, fPolicyPassed, fPower.longPresses());
     return sm8750power::kAckNow;
   }

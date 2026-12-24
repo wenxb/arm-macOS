@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Steady-state zero-per-frame-allocation RAW10 Bayer ISP shared by the Erhai camera app, CLI, and CoreMediaIO extension:
-// 180-degree rotation, gain-adaptive 5x5 Malvar-He-Cutler / 3x3 bilinear demosaic,
-// Q20 divide-free scaling, warm-preserving neutral-midtone AWB, row-normalized gain-adaptive
-// 3x3 linear CCM, C1 filmic highlight shoulder + sRGB S-curve LUT, edge-preserving 2D spatial
-// and linear motion-adaptive 3D temporal denoising, and BT.709 420v / 32BGRA output.
+// sensor-indexed mounting rotation and row-normalized gain-adaptive 3x3 linear CCM,
+// gain-adaptive 5x5 Malvar-He-Cutler / 3x3 bilinear demosaic, Q20 divide-free scaling,
+// warm-preserving neutral-midtone AWB, C1 filmic highlight shoulder + sRGB S-curve LUT,
+// edge-preserving 2D spatial and linear motion-adaptive 3D temporal denoising, and BT.709 420v / 32BGRA output.
 #pragma once
 
 #include "CameraIsp.h"
+#include "Sm8750CameraABI.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -127,23 +128,60 @@ typedef struct {
   int32_t br, bg, bb;
 } ErhaiIspCcm;
 
-static inline ErhaiIspCcm erhaiIspBuildCcm(uint32_t noiseLevel)
+static inline ErhaiIspCcm erhaiIspAdaptCcm(ErhaiIspCcm base, uint32_t noiseLevel)
 {
   // noiseLevel in [0..256]: soften off-diagonals up to 25% at max gain to curb chroma noise
   // while guaranteeing every row sum == 256 exactly.
   if (noiseLevel > 256u) noiseLevel = 256u;
   const int32_t s = 256 - (int32_t)(noiseLevel >> 2); // 256 .. 192
   ErhaiIspCcm m;
-  m.rg = (ERHAI_CCM_RG * s) / 256;
-  m.rb = (ERHAI_CCM_RB * s) / 256;
+  m.rg = (base.rg * s) / 256;
+  m.rb = (base.rb * s) / 256;
   m.rr = 256 - m.rg - m.rb;
-  m.gr = (ERHAI_CCM_GR * s) / 256;
-  m.gb = (ERHAI_CCM_GB * s) / 256;
+  m.gr = (base.gr * s) / 256;
+  m.gb = (base.gb * s) / 256;
   m.gg = 256 - m.gr - m.gb;
-  m.br = (ERHAI_CCM_BR * s) / 256;
-  m.bg = (ERHAI_CCM_BG * s) / 256;
+  m.br = (base.br * s) / 256;
+  m.bg = (base.bg * s) / 256;
   m.bb = 256 - m.br - m.bg;
   return m;
+}
+
+#define ERHAI_ISP_DEFAULT_CCM                                                 \
+  {                                                                           \
+      ERHAI_CCM_RR, ERHAI_CCM_RG, ERHAI_CCM_RB,                               \
+      ERHAI_CCM_GR, ERHAI_CCM_GG, ERHAI_CCM_GB,                               \
+      ERHAI_CCM_BR, ERHAI_CCM_BG, ERHAI_CCM_BB,                               \
+  }
+
+static inline ErhaiIspCcm erhaiIspBuildCcm(uint32_t noiseLevel)
+{
+  const ErhaiIspCcm base = ERHAI_ISP_DEFAULT_CCM;
+  return erhaiIspAdaptCcm(base, noiseLevel);
+}
+
+typedef struct {
+  int rotate180;
+  ErhaiIspCcm ccm;
+} ErhaiIspSensorParams;
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(kSm8750CameraRear == 1 && kSm8750CameraFront == 2 &&
+               kSm8750CameraUltrawide == 3 && kSm8750CameraTele == 4, "sensor table index order");
+#endif
+
+// Per-sensor parameters outside Sm8750CameraLiveFrame (Rear=1, Front=2, Ultrawide=3, Tele=4).
+static inline const ErhaiIspSensorParams *erhaiIspSensorParams(uint32_t sensor)
+{
+  static const ErhaiIspSensorParams kParams[5] = {
+      {0, {0, 0, 0, 0, 0, 0, 0, 0, 0}},
+      {1, ERHAI_ISP_DEFAULT_CCM}, /* kSm8750CameraRear (1) */
+      {1, ERHAI_ISP_DEFAULT_CCM}, /* kSm8750CameraFront (2) */
+      {1, ERHAI_ISP_DEFAULT_CCM}, /* kSm8750CameraUltrawide (3) */
+      {1, ERHAI_ISP_DEFAULT_CCM}, /* kSm8750CameraTele (4) */
+  };
+  if (sensor < kSm8750CameraRear || sensor > kSm8750CameraTele) return NULL;
+  return &kParams[sensor];
 }
 
 static inline void erhaiIspInitToneLut4096(uint8_t lut[4096])
@@ -1020,17 +1058,18 @@ static inline void erhaiIspDenoiseStrip(void *ctx, size_t idx)
 
 // Render a MIPI RAW10 frame into 420v (is420v=1) or 32BGRA (is420v=0) with gain-adaptive
 // demosaic, CCM, and optional 2D+3D denoise (when is420v=1 and dn != NULL).
-static inline int erhaiIspRenderEx(const uint8_t *raw, size_t rawBytes,
-                                   uint32_t srcW, uint32_t srcH, uint32_t srcStride,
-                                   uint32_t bayer, uint32_t black, int rotate180,
-                                   uint16_t *lin, size_t linCount,
-                                   ErhaiIspAwbState *awb,
-                                   float sensorGain,
-                                   ErhaiIspDenoiseBuf *dn,
-                                   int is420v,
-                                   uint8_t *plane0, size_t stride0,
-                                   uint8_t *plane1, size_t stride1,
-                                   uint32_t dstW, uint32_t dstH)
+static inline int erhaiIspRenderCore(const uint8_t *raw, size_t rawBytes,
+                                     uint32_t srcW, uint32_t srcH, uint32_t srcStride,
+                                     uint32_t bayer, uint32_t black, int rotate180,
+                                     ErhaiIspCcm baseCcm,
+                                     uint16_t *lin, size_t linCount,
+                                     ErhaiIspAwbState *awb,
+                                     float sensorGain,
+                                     ErhaiIspDenoiseBuf *dn,
+                                     int is420v,
+                                     uint8_t *plane0, size_t stride0,
+                                     uint8_t *plane1, size_t stride1,
+                                     uint32_t dstW, uint32_t dstH)
 {
   if (!raw || !lin || !awb || !plane0 || bayer > 3u || black >= 1023u) return -1;
   if (srcW < 8 || srcH < 8 || (srcW & 3u) || (srcH & 1u)) return -1;
@@ -1099,7 +1138,7 @@ static inline int erhaiIspRenderEx(const uint8_t *raw, size_t rawBytes,
       lin,    erhaiIspToneLut4096(), rPlane0, rPlane1, rStride0, rStride1,
       rotW,   rotH,                  cropX,   cropY,   cropW,    cropH,
       dstW,   dstH,                  effBayer,
-      mulR,   mulG,                  mulB,    erhaiIspBuildCcm(noiseLevel),
+      mulR,   mulG,                  mulB,    erhaiIspAdaptCcm(baseCcm, noiseLevel),
       strips, is420v,                noiseLevel >= 96u ? 1 : 0,
   };
 #ifdef __APPLE__
@@ -1142,6 +1181,42 @@ static inline int erhaiIspRenderEx(const uint8_t *raw, size_t rawBytes,
     dn->prevValid = 1;
   }
   return 0;
+}
+
+static inline int erhaiIspRenderEx(const uint8_t *raw, size_t rawBytes,
+                                   uint32_t srcW, uint32_t srcH, uint32_t srcStride,
+                                   uint32_t bayer, uint32_t black, int rotate180,
+                                   uint16_t *lin, size_t linCount,
+                                   ErhaiIspAwbState *awb,
+                                   float sensorGain,
+                                   ErhaiIspDenoiseBuf *dn,
+                                   int is420v,
+                                   uint8_t *plane0, size_t stride0,
+                                   uint8_t *plane1, size_t stride1,
+                                   uint32_t dstW, uint32_t dstH)
+{
+  const ErhaiIspCcm baseCcm = ERHAI_ISP_DEFAULT_CCM;
+  return erhaiIspRenderCore(raw, rawBytes, srcW, srcH, srcStride, bayer, black, rotate180, baseCcm,
+                            lin, linCount, awb, sensorGain, dn, is420v, plane0, stride0, plane1, stride1, dstW, dstH);
+}
+
+static inline int erhaiIspRenderSensor(uint32_t sensor,
+                                       const uint8_t *raw, size_t rawBytes,
+                                       uint32_t srcW, uint32_t srcH, uint32_t srcStride,
+                                       uint32_t bayer, uint32_t black,
+                                       uint16_t *lin, size_t linCount,
+                                       ErhaiIspAwbState *awb,
+                                       float sensorGain,
+                                       ErhaiIspDenoiseBuf *dn,
+                                       int is420v,
+                                       uint8_t *plane0, size_t stride0,
+                                       uint8_t *plane1, size_t stride1,
+                                       uint32_t dstW, uint32_t dstH)
+{
+  const ErhaiIspSensorParams *sp = erhaiIspSensorParams(sensor);
+  if (!sp) return -1;
+  return erhaiIspRenderCore(raw, rawBytes, srcW, srcH, srcStride, bayer, black, sp->rotate180, sp->ccm,
+                            lin, linCount, awb, sensorGain, dn, is420v, plane0, stride0, plane1, stride1, dstW, dstH);
 }
 
 static inline int erhaiIspRender(const uint8_t *raw, size_t rawBytes,

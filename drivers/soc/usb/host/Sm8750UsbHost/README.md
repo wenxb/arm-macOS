@@ -83,9 +83,9 @@ The nub's interrupt source follows IOService's contract (`NubInterrupt.h`):
 Apple's driver registers it, unregisters it when its event source leaves the
 work loop and registers it again within one session, and every registration
 can be enabled. Only the end of the session refuses enables. The source is
-SPI 133, taken at Apple's first registration unless the gadget holds it
-(`sm8750-usb-irq=1`); then, or after an interrupt storm, a thread polls every
-millisecond while the source is enabled. Tests: `tests/smmu_identity_host.cpp` covers hardware-shaped
+SPI 133, which the gadget driver holds for the boot and lends with the
+controller; after an interrupt storm a thread polls every millisecond while
+the source is enabled. Tests: `tests/smmu_identity_host.cpp` covers hardware-shaped
 readback, ownership changes, rollback and bounded loan decisions.
 
 ErhaiPower alone drives the UCSI mailbox. Sm8750UsbHost reads its locked

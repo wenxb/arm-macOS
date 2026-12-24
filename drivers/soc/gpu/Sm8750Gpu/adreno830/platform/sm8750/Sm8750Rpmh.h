@@ -86,6 +86,7 @@ enum {
     Sm8750RpmhCn0Off = 0x40000000,          /* GMU CNOC table level 0 only: never a host vote */
     Sm8750RpmhSh0BusWidth = 16,             /* Linux a8xx_catalog.c A830 bcms */
     Sm8750RpmhMc0BusWidth = 4,
+    Sm8750RpmhDdrChannels = 4,              /* Linux sm8750.c qns_llcc and ebi */
     Sm8750RpmhAcvGpuPerfmode = 1 << 2,      /* GMU bandwidth table only */
     Sm8750RpmhAcvPerfmodeKbps = 10687500,   /* GMU table: DDR level 7 and above */
     Sm8750RpmhAcvHlosEnable = 1 << 0,       /* host ACV: Linux sm8750.c bcm_acv.enable_mask */
@@ -237,15 +238,16 @@ int Sm8750RpmhRailRequest(const Sm8750RpmhResources *res, uint32_t mx_hlvl, uint
     Sm8750RpmhRequest *out);
 
 /* Both DDR encoders return {SH0, MC0, ACV} with commit on the last BCM and wherever the next BCM
- * has another VCD, and wait_mask = the commit bits. SH0/MC0: peak = kbps*width/buswidth (buswidth
- * 16 and 4), vote = peak*1000/unit clamped to [1, 0x3fff], x = y = vote. */
+ * has another VCD, and wait_mask = the commit bits. SH0/MC0 as Linux bcm-voter.c bcm_aggregate: x from the
+ * average over all channels, y from the peak of each, kbps*width/buswidth*1000/unit (buswidth 16 and 4),
+ * clamped to 0x3fff. */
 
-/* GMU bandwidth table row (A830Votes, HFI BW_VOTE_TBL; never sent from apps DRV-2): 0 kBps gives
+/* GMU bandwidth table row (A830Votes, HFI BW_VOTE_TBL; never sent from apps DRV-2), x = y: 0 kBps gives
  * valid 0 for all three; ACV y = BIT(2) from 10687500 kBps, else 0. */
 int Sm8750RpmhGmuBwRequest(const Sm8750RpmhResources *res, uint32_t kbps, Sm8750RpmhRequest *out);
 /* Host DDR vote (apps DRV-2, HLOS identity): SH0/MC0 are keepalive, so 0 kBps still votes
- * x = y = 1 and never valid 0; ACV y = BIT(0) when kbps > 0, valid 0 only at 0 kBps. */
-int Sm8750RpmhHostDdrRequest(const Sm8750RpmhResources *res, uint32_t kbps, Sm8750RpmhRequest *out);
+ * x = y = 1 and never valid 0; ACV y = BIT(0) for any bandwidth, valid 0 only at 0 kBps. */
+int Sm8750RpmhHostDdrRequest(const Sm8750RpmhResources *res, uint32_t average_kbps, uint32_t peak_kbps, Sm8750RpmhRequest *out);
 /* Host CN0 vote: always 0x60000001 (keepalive; 0x40000000 belongs to the GMU CNOC table). */
 int Sm8750RpmhHostCn0Request(const Sm8750RpmhResources *res, Sm8750RpmhRequest *out);
 
@@ -290,7 +292,7 @@ uint32_t Sm8750RpmhDrv2Owner(void);
 
 /* Defaults are the author's measured votes: rails at the table top, CN0 0x60000001, DDR level 11
  * with ACV BIT(0), floor = boot level. Nothing is ever revoked: apps DRV-2 holds one vote per
- * resource, UFS and MDP have none of their own, and boot-time votes cannot be read back
+ * resource, everybody else's need is in them, and boot-time votes cannot be read back
  * (4.2.3 D5, 4.3.3). Every call sends nothing when the same vote is already held, so the S5
  * floor equal to the boot level costs no TCS. A failed send leaves `held` and the recorded
  * levels as they were. */
@@ -303,7 +305,7 @@ typedef struct Sm8750RpmhHost {
     const Sm8750RpmhResources *res;
     uint32_t held;                          /* Sm8750RpmhHeld* voted by us */
     uint32_t mx_hlvl, cx_hlvl;              /* while Sm8750RpmhHeldRails */
-    uint32_t ddr_kbps;                      /* while Sm8750RpmhHeldDdr (0 = keepalive minimum) */
+    uint32_t ddr_average, ddr_peak;         /* while Sm8750RpmhHeldDdr (0, 0 = keepalive minimum) */
     /* Sm8750RpmhHostGx's votes, apart from `held`: they are sent from the power transitions, which do not take the host-vote
      * mutex the other votes' callers share, so they never read-modify-write `held`. */
     uint32_t gx_on, gfx_hlvl, gmxc_hlvl;    /* gmxc 0 when cmd-db has none */
@@ -319,27 +321,26 @@ void Sm8750RpmhHostInit(Sm8750RpmhHost *host, const Sm8750RpmhIo *drv2, const Sm
 int Sm8750RpmhHostRails(Sm8750RpmhHost *host, int highest);
 /* S2, after GPU_INIT_REGS: CN0 0x60000001, once. */
 int Sm8750RpmhHostCn0(Sm8750RpmhHost *host);
-/* S2: DDR boot level (pagani-gpu-ddr, kBps of DT level 11 by default); S5: the floor
- * (pagani-gpu-ddr-floor, = boot level by default, so nothing is sent; 0 = keepalive minimum). */
-int Sm8750RpmhHostDdr(Sm8750RpmhHost *host, uint32_t kbps);
+/* S2: DDR boot level (pagani-gpu-ddr, kBps of DT level 11 by default, a peak); S5: the floor
+ * (pagani-gpu-ddr-floor, = boot level by default, so nothing is sent; 0 = keepalive minimum). From S10 on
+ * Sm8750BandwidthVotes votes the DDR, through a host of its own. */
+int Sm8750RpmhHostDdr(Sm8750RpmhHost *host, uint32_t average_kbps, uint32_t peak_kbps);
 /* The GPU CX GDSC's other supplies, gfx.lvl and gmxc.lvl, at their enable levels (on) or 0 (off), in one TCS that waits on
  * both. Linux powers the CX GDSC inside a power-domain hierarchy whose gxclkctl consumer takes GFX and GMXC (sm8750.dtsi
  * gxclkctl: power-domains GFX, GMXC, GPU_CC_CX_GDSC), so APPS votes both at their enable levels before the GDSC comes up
  * (rpmh trace: gfx.lvl 1, gmxc.lvl 2 at resume) and takes them back with it. Sends nothing when the state is already held; a
  * failed send leaves `held` as it was. */
 int Sm8750RpmhHostGx(Sm8750RpmhHost *host, int on);
-#ifdef ADRENO830_MACOS
-/* UniXNU-piano (A830Idle.h, sm8750-gpu-idle=2): the idle rails. Each of mx and cx at the first level of its table whose vlvl reaches
- * `vlvl`, but never above the level held (this only lowers: cx first, then mx, waits on both, one TCS, the DRV-2 lock as for every
- * vote); Sm8750RpmhHostRails puts them back. Sends nothing while the rails are not held, at vlvl 0, or when nothing changes; a table
- * without such a level keeps that rail. A failed send leaves the held levels as they were. */
-int Sm8750RpmhHostRailsIdle(Sm8750RpmhHost *host, uint32_t vlvl);
+/* The rails lowered (A830Idle.h). Each at the first level of its table whose vlvl reaches the one given, but never above the level
+ * held (this only lowers: cx first, then mx, waits on both, one TCS, the DRV-2 lock as for every vote); Sm8750RpmhHostRails puts them
+ * back. Sends nothing while the rails are not held or when nothing changes; a table without such a level keeps that rail. A failed
+ * send leaves the held levels as they were. */
+int Sm8750RpmhHostRailsIdle(Sm8750RpmhHost *host, uint32_t mx_vlvl, uint32_t cx_vlvl);
 /* UniXNU-piano (A830Suspend.h, sm8750-gpu-suspend=1): the rails at exactly these levels (each below its table's usable count;
  * hlvl 0 is the vote gone): {mx, cx} when either goes up, {cx, mx} when both go down, one TCS waiting on both, the DRV-2 lock as
  * for every vote. The system suspend lowers them with it and puts back the levels it found. Sends nothing while the rails are not
  * held or when nothing changes; a failed send leaves the held levels as they were; a level past its table is Argument. */
 int Sm8750RpmhHostRailsSet(Sm8750RpmhHost *host, uint32_t mx_hlvl, uint32_t cx_hlvl);
-#endif
 
 #ifdef __cplusplus
 }

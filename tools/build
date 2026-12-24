@@ -112,26 +112,6 @@ def checkout(name, pin, inputs, destination, *, objects_only=False):
     partial.rename(destination)
 
 
-def reset_checkout(name, pin, inputs, destination, *, clean_excludes=()):
-    """Ensure destination is a clean checkout at pin['commit'], reusing an existing git tree when possible."""
-    git = ['git', '-C', destination]
-    if (destination / '.git').exists():
-        if subprocess.run(git + ['cat-file', '-e', pin['commit'] + '^{commit}'],
-                          stderr=subprocess.DEVNULL).returncode == 0:
-            run(*git, 'reset', '-q', '--hard', pin['commit'])
-            if clean_excludes:
-                run(*git, 'clean', '-q', '-fd', *(v for p in clean_excludes for v in ('-e', p)))
-            else:
-                run(*git, 'clean', '-q', '-fdx')
-            return
-    if destination.exists() or destination.is_symlink():
-        if destination.is_symlink() or destination.is_file():
-            destination.unlink()
-        else:
-            shutil.rmtree(destination)
-    checkout(name, pin, inputs, destination)
-
-
 def build_jobs(requested=None):
     avail = os.cpu_count() or 1
     if requested is None:
@@ -286,7 +266,8 @@ def usb_version():
     for root in (REPO / 'drivers/soc/usb', REPO / 'drivers/soc/power/Sm8750Power'):
         for path in (p for p in sources(root) if 'tests' not in p.relative_to(root).parts):
             state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    for path in (REPO / 'drivers/soc/power/UsbcWake.h', REPO / 'drivers/soc/wifi/board-header.py'):
+    for path in (REPO / 'drivers/soc/power/UsbcWake.h', REPO / 'drivers/soc/bluetooth/BtRpmh.h',
+                 REPO / 'drivers/soc/wifi/board-header.py'):
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
@@ -313,7 +294,7 @@ def backlight_version():
     display_root = REPO / 'drivers/soc/display'
     files += [p for p in sources(display_root) if 'tests' not in p.relative_to(display_root).parts]
     files += [REPO / 'userland/gop-shot/GopShot.h', REPO / 'devices/oneplus13/gop.toml',
-              REPO / 'drivers/soc/frametrace/FrameTrace.h']
+              REPO / 'drivers/soc/frametrace/FrameTrace.h', REPO / 'drivers/soc/gpu/GpuFrame.h']
     for path in files:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
@@ -359,7 +340,6 @@ def power_version():
     for root in (REPO / 'drivers/soc/power', REPO / 'devices/oneplus13/drivers/pen-charger'):
         files += [p for p in sources(root)
                   if 'tests' not in p.relative_to(root).parts and p.suffix in ('.cpp', '.c', '.h', '.json', '.py')]
-    files.append(REPO / 'drivers/common/tlmm/Sm8750TlmmIrq.h')
     state.update(audio_tools()['compiler_inputs']('power'))
     for path in files:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
@@ -379,7 +359,7 @@ def thermal_version():
     board = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())['thermal']
     state.update(json.dumps(board, sort_keys=True).encode())
     for path in sources(REPO / 'drivers/soc/thermal'):
-        if path.suffix in ('.cpp', '.h', '.json', '.py'):
+        if path.suffix in ('.cpp', '.h', '.inc', '.json', '.py'):
             state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
@@ -400,7 +380,7 @@ def video_version():
     state.update(audio_tools()['compiler_inputs']('video'))
     video = REPO / 'drivers/soc/video'
     files = [p for p in sources(video) if 'tests' not in p.relative_to(video).parts and p.suffix != '.license']
-    for path in files:
+    for path in [REPO / 'drivers/soc/gpu/GpuFrame.h', *files]:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
@@ -1153,7 +1133,7 @@ def boot_parts_version():
     product_cache_tools()['hash_paths'](state, REPO, [
         REPO / 'tools/boot-build-kc.py', REPO / 'tools/boot-build-diagnostics.py', REPO / 'boot/darwin/shim.c',
         REPO / 'boot/diagnostic', REPO / 'firmware/diagnostic', REPO / 'pins/firmware.lock.toml',
-        REPO / 'devices/oneplus13/erhai.dts', REPO / 'boot/adt/dts'])
+        REPO / 'devices/oneplus13/erhai.dts', REPO / 'devices/oneplus13/PanelReset.h', REPO / 'boot/adt/dts'])
     return state.hexdigest()
 
 
@@ -1186,14 +1166,12 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
     sleep_cfg = {}
     if data:
         # Boot the desktop from the system disk on the macos partition. The firmware keeps the panel state.
-        # User GPU buffers use wired VM backing, avoiding a lifetime kernel mapping
-        # for each desktop texture and render buffer.
         config = firmware_lock['erhai']
         console = config['ramoops_base'] + config['console_offset']
         args = (f'sheng-smp=1 pstore-console={console:#x} pstore-console-size={config["console_size"]:#x} '
                 'vm_compressor=4 '
                 'sm8750-usb=2 sm8750-usb-net=1 sm8750-usb-net-txflow=1 droidvm-timebase-hz=24000000 native-ufs-root=1 offline-apfs-load=1 '
-                'rootauth=0 sm8750-gpu=2 sm8750-gpu-user-vm=1 '
+                'rootauth=0 sm8750-gpu=2 '
                 'panic_on_crash_disabled=1')
         # There is no Secure Enclave. acm_fastsim=1 makes AppleCredentialManager (in the collection's keep list) run
         # its built-in software command dispatcher instead of waiting for AppleSEPManager, so LocalAuthentication can
@@ -1206,11 +1184,9 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         args += ' data-persist=2 stdio-log=apfs_boot_util'
         board = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())
         gpu = board['gpu']
-        args += f' sm8750-gpu-mem={gpu["memory"]}'
         if gpu['mapped_cap_mib']:
             args += f' sm8750-gpu-mem-cap-mib={gpu["mapped_cap_mib"]}'
-        args += (f' sm8750-gpu-mem-ws-reserve-mib={gpu["render_reserve_mib"]}'
-                 f' sm8750-gpu-idle={gpu["idle_mode"]} sm8750-gpu-idle-ddr={gpu["idle_ddr_level"]}')
+        args += f' sm8750-gpu-mem-ws-reserve-mib={gpu["render_reserve_mib"]}'
         rtc_off = board['rtc']['sdam_offset']
         sleep_cfg = board['sleep']
         args += ' erhai-backlight=2 sm8750-rotate=3 native-gop-display-builtin=1 erhai-buttons=1 sm8750-cpuidle=2'
@@ -1218,8 +1194,6 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         if board['reset']['cause_record']:
             args += f' erhai-reset-cause-sdam={board["sleep"]["sdam_poll_offset"] + 6:#x}'   # the wake-reason byte's high half
         args += f' erhai-panic-record={config["ramoops_base"] + board["reset"]["panic_record_offset"]:#x}'
-        # sm8750-gpu-cohtest=1: the GPU self-test proves cached IO coherence (the Adreno SMMU is dma-coherent in Linux's
-        # sm8750.dtsi) and then maps GPU-writable shared buffers cached and coherent instead of uncached.
         # Sleep defaults aligned with Linux sm8750.dtsi (domain_ss3 0x0200c354: 7.2 ms entry+exit, 10.15 ms min-residency;
         # OSI enabled via sm8750-cpuidle=2) and drivers/soc/qcom/llcc-qcom.c (LLCC_ISLAND1 SCID 12). Keep sm8750-llcc-island=0
         # (read-only in Sm8750Gpu, which starts after ADSP auth_and_reset where writing LLCC_TRP_ATTR0 raises an SError) with
@@ -1229,9 +1203,9 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
                  f' sm8750-llcc-island=0 sm8750-llcc-island-live=1 sm8750-sleep-wake=0x3'
                  f' sm8750-policy-lid={int(sleep_cfg["lid_enabled"])} sm8750-policy-lid-sleep-ac={int(sleep_cfg["lid_enabled"])}'
                  f' sm8750-sleep-hall-gpio={sleep_cfg["hall_gpio"]} sm8750-sleep-kbd-gpio={sleep_cfg["kbd_gpio"]}'
-                 f' sm8750-gpu-suspend=1 sm8750-gpu-cohtest=1 native-ufs-suspend=1 sm8750-wifi-sleepoff=2 sm8750-bt=1'
+                 f' sm8750-gpu-suspend=1 native-ufs-suspend=1 sm8750-wifi-sleepoff=2 sm8750-bt=1'
                  f' bt_pcie_srs=2 bt-transport-override=3')
-        args += ' sm8750-dpu=2 sm8750-dpu-flip=4 native-gop-display-flip=1 native-gop-display-flip-lossless=1 sm8750-dpu-pcc=1 sm8750-dpu-ahb-vote=1 native-gop-display-night-shift=1 native-gop-display-shot=1 erhai-port-events=1 sm8750-torch=2'
+        args += ' sm8750-dpu=2 sm8750-dpu-flip=4 native-gop-display-flip=1 sm8750-dpu-pcc=1 sm8750-dpu-ahb-vote=1 native-gop-display-night-shift=1 native-gop-display-shot=1 erhai-port-events=1 sm8750-torch=2'
         # Publish the SM8750 Iris VPU 3.5 decoder to VideoToolbox at boot (allocates ~6 MiB core UC/SMMU
         # tables and registers kern.sm8750_video_vt at stage 2; per-session DMA arenas are allocated
         # dynamically and freed on clean close). Set sm8750-video-vt=0 to stay on software decode.
@@ -1248,6 +1222,9 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         args += f' erhai-reset-after={reset_after}'
     else:
         args += f' erhai-boot-guard=180 erhai-boot-guard-exec=WindowServer erhai-boot-guard-cpus={int(sleep_cfg.get("guard_cpus", 1))} erhai-reset-to=normal'
+    # dmesg reaches back to the start of the boot; the 128 KiB default loses it within minutes. 1 MiB is XNU's largest
+    # (bsd/sys/msgbuf.h MAX_MSG_BSIZE).
+    args += ' msgbuf=1048576'
     if boot_args:
         args = merge_boot_args(args, boot_args)
     return args
@@ -1334,73 +1311,6 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
     print(published)
 
 
-def _metal_cache_items(output):
-    directory = output / 'metal'
-    return [
-        ('plugin.o', directory / 'plugin.o'),
-        ('frontend.o', directory / 'frontend.o'),
-        ('reporter.o', directory / 'reporter.o'),
-        ('libnative_metal_bridge.a', directory / 'bridge/libnative_metal_bridge.a'),
-    ]
-
-
-def metal(output, inputs, *, image=None):
-    graphics_product(output, inputs, 'metal', _metal_cache_items(output), None, image,
-                     lambda image: compile_metal(output, inputs, image),
-                     hardlink_items=('libnative_metal_bridge.a',))
-
-
-def compile_metal(output, inputs, image):
-    directory = output / 'metal'
-    directory.mkdir(parents=True, exist_ok=True)
-    # Remove any read-only cached artifacts before rebuilding in place while preserving Cargo's target dir.
-    for stale in (directory / 'plugin.o', directory / 'frontend.o', directory / 'reporter.o',
-                  directory / 'bridge/libnative_metal_bridge.a'):
-        stale.unlink(missing_ok=True)
-    m2v = tomllib.loads((REPO / 'pins/metal2vulkan.lock.toml').read_text())['source']
-    reset_checkout('metal2vulkan', m2v, inputs, directory / 'metal2vulkan')
-    sdk = ensure_mac_sdk(output, inputs)
-    # Mount the pinned SDK and optional offline Rust toolchain read-only instead of copying them on every rebuild.
-    mounts = ['-v', f'{sdk}:/macos-sdk:ro']
-    offline = all((inputs / name).is_dir() for name in ('rustup', 'cargo'))
-    if offline:
-        mounts += ['-v', f"{(inputs / 'rustup').resolve()}:/rustup:ro",
-                   '-v', f"{(inputs / 'cargo').resolve()}:/cargo-ro:ro"]
-    jobs = build_jobs()
-    network = ['--network', 'none', '-e', 'CARGO_NET_OFFLINE=true'] if offline else []
-    run('docker', 'run', '--rm', '--platform', 'linux/amd64', *network, '--user', f'{os.getuid()}:{os.getgid()}',
-        '--memory', '14g', '--memory-swap', '20g', '--cpus', jobs, '-v', f'{output}:/build',
-        '-v', f'{REPO}:/project:ro', *mounts, *compile_cache_args(inputs), '-w', '/build/metal',
-        '-e', 'HOME=/build/metal', '-e', 'MACOS_SDK=/macos-sdk', '-e', 'PYTHONDONTWRITEBYTECODE=1',
-        '-e', 'ZERO_AR_DATE=1', '-e', f'JOBS={jobs}',
-        image, 'python3', '/project/tools/build-support/metal.py')
-
-
-def turnip_sources(output, inputs):
-    directory = output / 'turnip'
-    directory.mkdir(parents=True, exist_ok=True)
-    mesa = directory / 'mesa'
-    reset_checkout('mesa', PIN['mesa'], inputs, mesa)
-    # One series against the pinned Mesa: the imported darwin backend and its fixes, then this project's own. Each file names its origin.
-    patch_dir = REPO / 'userland/turnip/patches'
-    patches = [patch_dir / line.strip() for line in (patch_dir / 'series').read_text().splitlines()
-               if line.strip() and not line.strip().startswith('#')]
-    for patch in patches:
-        run('patch', '--batch', '--forward', '-s', '-p1', '-d', mesa, '-i', patch)
-    # Turnip keys its pipeline cache on the build id: derive it from what is compiled, so another driver never takes this one's cache.
-    build_id = hashlib.sha256(PIN['mesa']['commit'].encode())
-    for patch in patches:
-        build_id.update(patch.read_bytes())
-    (directory / 'build-id').write_text(build_id.hexdigest()[:40] + '\n')
-    abi = directory / 'abi'
-    shutil.rmtree(abi, ignore_errors=True)
-    abi.mkdir()
-    versioned = abi / 'NativeAdrenoABI.v2.h'
-    shutil.copyfile(REPO / 'drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoABI.h', versioned)
-    (abi / 'NativeAdrenoABI.h').write_text('#include "NativeAdrenoABI.v2.h"\n')
-    print(mesa)
-
-
 def graphics_image(tag, *, required=False):
     try:
         # An empty listing means Docker is reachable and the tag needs to be created.
@@ -1415,70 +1325,83 @@ def graphics_image(tag, *, required=False):
     return image
 
 
-def graphics_compile(output, inputs, script, image, *, builtin_pack=None):
-    (output / 'turnip').mkdir(parents=True, exist_ok=True)
+def graphics_compile(output, inputs, script, image):
+    """Run SCRIPT in IMAGE. TOOLCHAIN names what its ninja trees were built with: ninja sees only times and commands, and the files of
+    another image or SDK are older than the objects."""
     sdk = ensure_mac_sdk(output, inputs)
-    shared_tmp = output / 'graphics-tmp'
-    shared_tmp.mkdir(exist_ok=True)
+    (output / 'graphics-tmp').mkdir(exist_ok=True)
     jobs = build_jobs()
-    docker = ['docker', 'run', '--rm', '--network', 'none', '--platform', 'linux/amd64',
-              '--memory', '14g', '--memory-swap', '20g', '--cpus', jobs, '--user', f'{os.getuid()}:{os.getgid()}',
-              '-v', f'{output}:/build', '-v', f'{REPO}:/project:ro', '-v', f'{sdk}:/macos-sdk:ro',
-              *compile_cache_args(inputs), '-w', '/build/turnip', '-e', 'HOME=/build', '-e', 'TMPDIR=/build/graphics-tmp',
-              '-e', 'MACOS_SDK=/macos-sdk', '-e', 'PYTHONDONTWRITEBYTECODE=1',
-              '-e', 'PYTHONHASHSEED=1', '-e', 'ZERO_AR_DATE=1', '-e', f'JOBS={jobs}',
-              '-e', f'TU_BUILTIN_IMAGE_ID={image}']
-    command = ['python3', str(Path('/project/tools/build-support') / script)]
-    if builtin_pack is not None:
-        name = f'builtin-pack.{hashlib.sha256(builtin_pack).hexdigest()}.bin'
-        staged = output / 'turnip' / name
-        partial = staged.with_name(name + '.tmp')
-        partial.write_bytes(builtin_pack)
-        partial.replace(staged)
-        command.append('--builtin-pack=/build/turnip/' + name)
-    run(*docker, image, *command)
+    run('docker', 'run', '--rm', '--network', 'none', '--platform', 'linux/amd64',
+        '--memory', '14g', '--memory-swap', '20g', '--cpus', jobs, '--user', f'{os.getuid()}:{os.getgid()}',
+        '-v', f'{output}:/build', '-v', f'{REPO}:/project:ro', '-v', f'{sdk}:/macos-sdk:ro',
+        *compile_cache_args(inputs), '-w', '/build', '-e', 'HOME=/build', '-e', 'TMPDIR=/build/graphics-tmp',
+        '-e', 'MACOS_SDK=/macos-sdk', '-e', f'TOOLCHAIN={image} {PIN["mac_sdk"]["settings_sha256"]}',
+        '-e', 'PYTHONDONTWRITEBYTECODE=1', '-e', 'PYTHONHASHSEED=1', '-e', 'ZERO_AR_DATE=1', '-e', f'JOBS={jobs}',
+        image, 'python3', str(Path('/project/tools/build-support') / script))
 
 
-def read_builtin_pack():
-    return runpy.run_path(str(REPO / 'tools/build-support/turnip.py'))['read_builtin_pack']()
+def graphics_versions(*, image=''):
+    """What each stage of the Metal driver is built from. One whose stamp differs is rebuilt; a file that exists is not thereby current."""
+    def key(*paths, after=()):
+        state = hashlib.sha256(json.dumps([PIN['mac_sdk'], PIN['container']['image'], image, *after], sort_keys=True).encode())
+        return product_cache_tools()['hash_paths'](state, REPO, paths).hexdigest()
+
+    metal, support = REPO / 'userland/metal', REPO / 'tools/build-support'
+    mesa = [REPO / 'pins/mesa.lock.toml', support / 'metal_backend.py', metal / 'mesa', metal / 'shader_abi.h']
+    backend = key(*mesa, metal / 'backend', REPO / 'drivers/soc/gpu/Sm8750Gpu/gpu_abi.h')
+    compiler = key(*mesa, REPO / 'pins/metal-compiler.lock.toml', support / 'metal_compiler.py', metal / 'compiler')
+    graphics = key(support / 'graphics.py', support / 'metal_driver.py', metal / 'driver', metal / 'shader_abi.h',
+                   REPO / 'drivers/common/include/SurfacePixels.h',
+                   REPO / 'userland/firmware-loader', REPO / 'userland/metal-probe', after=[backend, compiler])
+    return {'metal-backend': backend, 'metal-compiler': compiler, 'graphics': graphics}
 
 
-def graphics_versions(builtin_pack=None, *, image=''):
-    """What the Metal bridge, Turnip and the signed graphics products are built from. A product
-    whose stamp differs is rebuilt; an existing file alone does not make it current."""
-    def update(state, paths):
-        for path in paths:
-            for file in [path] if path.is_file() else sources(path):
-                state.update(file.relative_to(REPO).as_posix().encode() + b'\0' + file.read_bytes() + b'\0')
-    common = json.dumps([PIN['mac_sdk'], PIN['container']['image']], sort_keys=True).encode()
-    metal = hashlib.sha256(common)
-    if image:
-        metal.update(image.encode())
-    update(metal, [REPO / 'pins/metal2vulkan.lock.toml', REPO / 'tools/build-support/metal.py',
-                   REPO / 'userland/metal/Cargo.lock', REPO / 'userland/metal/NativeMetal',
-                   REPO / 'userland/metal/macOS-DroidVM', REPO / 'userland/metal/patches'])
-    panel_active = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())['display']['panel']['active']
-    turnip = hashlib.sha256(common + json.dumps(panel_active, sort_keys=True).encode())
-    update(turnip, [REPO / 'userland/turnip/patches', REPO / 'drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoABI.h',
-                    REPO / 'tools/build-support/turnip.py', REPO / 'tools/build-support/macho-weak-self-binds.py'])
-    turnip.update((REPO / 'tools/build-support/Dockerfile').read_bytes())
-    turnip.update(PIN['mesa']['commit'].encode() + b'\0' + image.encode())
-    if builtin_pack is not None:
-        turnip.update(b'\0builtin-pack\0')
-        turnip.update(builtin_pack)
-    signed = hashlib.sha256((metal.hexdigest() + turnip.hexdigest()).encode())
-    update(signed, [REPO / 'tools/build-support/graphics.py', REPO / 'userland/metal',
-                    REPO / 'userland/firmware-loader', REPO / 'userland/metal-probe'])
-    return {'metal': metal.hexdigest(), 'turnip': turnip.hexdigest(), 'graphics': signed.hexdigest()}
+def metal_backend(output, inputs, image):
+    """The static libraries of the Metal driver that come from Mesa, and the source tree their headers are in. They stay in OUTPUT:
+    ninja and the compile cache redo what a change touches."""
+    directory = output / 'metal-backend'
+    stamp = directory / 'inputs.sha256'
+    version = graphics_versions(image=image)['metal-backend']
+    if stamp.is_file() and stamp.read_text() == version:
+        return
+    stamp.unlink(missing_ok=True)
+    directory.mkdir(parents=True, exist_ok=True)
+    backend = runpy.run_path(str(REPO / 'tools/build-support/metal_backend.py'))
+    checkout('mesa', backend['PIN'], inputs, directory / 'store', objects_only=True)
+    backend['prepare'](directory / 'store', directory / 'mesa')
+    graphics_compile(output, inputs, 'metal_backend.py', image)
+    stamp.write_text(version)
 
 
-def graphics_product(output, inputs, name, items, builtin_pack, image, build, *, hardlink_items=()):
+def metal_compiler(output, inputs, image):
+    """The Metal driver's shader compiler, from the libraries of metal_backend and LLVM."""
+    directory = output / 'metal-compiler'
+    product = directory / 'libMetalCompiler.dylib'
+
+    def build(image):
+        llvm = tomllib.loads((REPO / 'pins/metal-compiler.lock.toml').read_text())['llvm']
+        directory.mkdir(parents=True, exist_ok=True)
+        for name, sha256 in llvm['sha256'].items():
+            url, tree = llvm['url'].format(name=name), directory / 'llvm' / name
+            archive = directory / url.rsplit('/', 1)[1]
+            stage_file({'filename': archive.name, 'url': url, 'sha256': sha256}, inputs, archive)
+            stamp = directory / 'llvm' / (name + '.sha256')
+            if not stamp.is_file() or stamp.read_text() != sha256:
+                shutil.rmtree(tree, ignore_errors=True)
+                tree.mkdir(parents=True)
+                run('tar', '-xJf', archive, '-C', tree, '--strip-components=1')
+                stamp.write_text(sha256)
+        graphics_compile(output, inputs, 'metal_compiler.py', image)
+
+    graphics_product(output, inputs, 'metal-compiler', [(product.name, product)], image, build)
+
+
+def graphics_product(output, inputs, name, items, image, build):
     stamp = output / f'{name}.inputs.sha256'
     saved = stamp.read_text() if stamp.is_file() else ''
-    base_key = graphics_versions(builtin_pack)[name]
-    if (saved == f'{base_key}\nprebuilt'
-            and all(p.is_dir() if rel == 'frameworks' or rel.endswith('.bundle') else p.is_file()
-                    for rel, p in items)):
+    base_key = graphics_versions()[name]
+    present = all(p.is_dir() if rel.endswith('.bundle') else p.is_file() for rel, p in items)
+    if saved == f'{base_key}\nprebuilt' and present:
         return
     if image is None:
         image = graphics_image(PIN['container']['image'])
@@ -1489,7 +1412,6 @@ def graphics_product(output, inputs, name, items, builtin_pack, image, build, *,
         local_image = saved.partition('\n')[2]
         if local_image:
             yield local_image
-        base_key = graphics_versions(builtin_pack)[name]
         candidates = []
         for marker in (cache_root / name).glob('[0-9a-f]*/.complete'):
             try:
@@ -1505,14 +1427,13 @@ def graphics_product(output, inputs, name, items, builtin_pack, image, build, *,
             yield cached_image
 
     def check(candidate):
-        key = graphics_versions(builtin_pack, image=candidate)[name]
+        key = graphics_versions(image=candidate)[name]
         version = f'{key}\n{candidate}'
-        if saved == version and all(p.is_dir() if rel == 'frameworks' or rel.endswith('.bundle') else p.is_file()
-                                    for rel, p in items):
+        if saved == version and present:
             return key, version, True
         # A partial restore or build must not leave a stamp for the previous products.
         stamp.unlink(missing_ok=True)
-        hit = pc['restore_tree'](cache_root, name, key, items, hardlink_items=hardlink_items) is not None
+        hit = pc['restore_tree'](cache_root, name, key, items) is not None
         if hit:
             stamp.write_text(version)
         return key, version, hit
@@ -1528,45 +1449,22 @@ def graphics_product(output, inputs, name, items, builtin_pack, image, build, *,
         return
 
     build(image)
-    pc['store_tree'](cache_root, name, key, items, hardlink_items=hardlink_items,
-                     metadata={'base_key': graphics_versions(builtin_pack)[name], 'image_id': image})
+    pc['store_tree'](cache_root, name, key, items, metadata={'base_key': base_key, 'image_id': image})
     stamp.write_text(version)
 
 
-def turnip(output, inputs, builtin_pack, *, image=None):
-    result = output / 'turnip/libvulkan_freedreno.dylib'
-    source_id = result.with_name('tu-builtin-source-id')
-    items = [(result.name, result), (source_id.name, source_id)]
-
-    def build(image):
-        # Reset Mesa in place; turnip.py can reuse the Meson build directory.
-        result.unlink(missing_ok=True)
-        turnip_sources(output, inputs)
-        graphics_compile(output, inputs, 'turnip.py', image, builtin_pack=builtin_pack)
-
-    graphics_product(output, inputs, 'turnip', items, builtin_pack, image, build)
-    print(result)
-
-
-def _graphics_cache_items(output):
-    gfx = output / 'graphics'
-    return [
-        ('NativeAdrenoMetal.bundle', gfx / 'NativeAdrenoMetal.bundle'),
-        ('adreno-firmware', gfx / 'adreno-firmware'),
-        ('erhai-metal-probe', gfx / 'erhai-metal-probe'),
-    ]
-
-
 def graphics(output, inputs):
-    builtin_pack = read_builtin_pack()
+    directory = output / 'graphics'
 
     def build(image):
-        metal(output, inputs, image=image)
-        turnip(output, inputs, builtin_pack, image=image)
-        shutil.rmtree(output / 'graphics', ignore_errors=True)
+        metal_backend(output, inputs, image)
+        metal_compiler(output, inputs, image)
+        shutil.rmtree(directory, ignore_errors=True)
+        directory.mkdir()
         graphics_compile(output, inputs, 'graphics.py', image)
 
-    graphics_product(output, inputs, 'graphics', _graphics_cache_items(output), builtin_pack, None, build)
+    items = [(name, directory / name) for name in ('TurnipMetal.bundle', 'adreno-firmware', 'erhai-metal-probe')]
+    graphics_product(output, inputs, 'graphics', items, None, build)
 
 
 def stage0_version():
@@ -1722,7 +1620,7 @@ def main():
     layouts = layout_mod['LAYOUTS']
     presets = sorted(layout_mod['DISK_PRESETS'])
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'stage0', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'rotate', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle', 'prebuilt'])
+    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'stage0', 'boot', 'volumes', 'graphics', 'desktop', 'wifi', 'rotate', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle', 'prebuilt'])
     parser.add_argument('--output', type=Path, required=True, help='new or empty build directory')
     parser.add_argument('--inputs', type=Path, required=True, help='local Apple inputs and optional download cache')
     parser.add_argument('--reset-after', type=int, metavar='SECONDS',
@@ -1810,8 +1708,6 @@ def main():
         parser.error('--prebuilt and --from-source require bundle')
     if args.prebuilt is not None and args.development:
         parser.error('--prebuilt cannot be combined with --development (prebuilt archives exclude development probes; use --from-source --development)')
-    if (args.prebuilt is not None or args.target == 'prebuilt') and os.environ.get('TU_BUILTIN_PACK'):
-        parser.error('TU_BUILTIN_PACK cannot be combined with prebuilt releases; unset it or use --from-source')
     if args.dist is not None and args.target != 'prebuilt':
         parser.error('--dist requires prebuilt')
     if args.target == 'prebuilt' and args.dist is None:
@@ -1905,15 +1801,6 @@ def _dispatch(args, output, inputs, mode, data_size):
         return
     if args.target == 'graphics':
         graphics(output, inputs)
-        return
-    if args.target == 'turnip':
-        turnip(output, inputs, read_builtin_pack())
-        return
-    if args.target == 'turnip-source':
-        turnip_sources(output, inputs)
-        return
-    if args.target == 'metal':
-        metal(output, inputs)
         return
     if args.target == 'volumes':
         builder = runpy.run_path(str(REPO / 'tools/build-support/volumes.py'))

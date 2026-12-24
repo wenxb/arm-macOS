@@ -48,6 +48,17 @@
       invert: true,
       notify: "org.erhai.sm8750-rotated.prefs",
     },
+    {
+      id: "torch",
+      kind: "iokit-level",
+      label: { en: "Flashlight", "zh-Hans": "手电筒" },
+      symbol: "flashlight.on.fill",
+      iokit: "Sm8750Torch",
+      set: "sm8750-torch-set",
+      level: "sm8750-torch-ma",
+      // mA in all, in the driver's 20 mA steps up to the LEDs' rating.
+      levels: [100, 300, 600, 1000],
+    },
   ],
   boot_switch: {
     iokit: "ErhaiBootMailbox",

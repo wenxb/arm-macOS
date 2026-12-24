@@ -120,20 +120,24 @@ def _container_compile():
     cc = '/usr/lib/ccache/clang'
     ld = '/opt/apple-toolchain/bin/aarch64-apple-darwin-ld'
     signer = '/usr/local/bin/rcodesign'
-    for name, folder, src_file, frameworks in [
-        ('gop-shot', 'gop-shot', 'gop-shot.c', ('CoreFoundation', 'CoreGraphics', 'ImageIO')),
-        ('erhai-torch', 'torch', 'erhai-torch.c', ('CoreFoundation', 'IOKit')),
-        ('erhai-pen', 'stylus', 'erhai-pen.c', ('CoreFoundation', 'IOKit')),
-        ('erhai-bench', 'bench', 'erhai-bench.c', ('CoreFoundation', 'CoreGraphics', 'IOKit')),
+    for name, folder, src_files, frameworks in [
+        ('gop-shot', 'gop-shot', ('gop-shot.c', 'Decompress.m'),
+         ('CoreFoundation', 'CoreGraphics', 'ImageIO', 'Foundation', 'Metal')),
+        ('erhai-torch', 'torch', ('erhai-torch.c',), ('CoreFoundation', 'IOKit')),
+        ('erhai-pen', 'stylus', ('erhai-pen.c',), ('CoreFoundation', 'IOKit')),
+        ('erhai-bench', 'bench', ('erhai-bench.c',), ('CoreFoundation', 'CoreGraphics', 'IOKit')),
     ]:
         source = PROJECT / 'userland' / folder
-        obj = work / (name + '.o')
-        subprocess.run([cc, '-target', 'arm64e-apple-macos14.0', '-isysroot', sdk, '-std=c11',
-                        '-D_DARWIN_C_SOURCE', '-O2', '-I', source, '-c', source / src_file, '-o', obj], check=True)
+        objects = [work / (name + Path(src).suffix + '.o') for src in src_files]
+        for src, obj in zip(src_files, objects):
+            subprocess.run([cc, '-target', 'arm64e-apple-macos14.0', '-isysroot', sdk, '-std=c11',
+                            *(['-fobjc-arc'] if src.endswith('.m') else []),
+                            '-D_DARWIN_C_SOURCE', '-O2', '-I', source, '-c', source / src, '-o', obj], check=True)
         binary = root / 'usr/local/bin' / name
         subprocess.run([ld, '-arch', 'arm64e', '-platform_version', 'macos', '14.0', '26.1',
-                        '-syslibroot', sdk, '-o', binary, obj,
-                        *(v for f in frameworks for v in ('-framework', f)), '-lSystem'], check=True)
+                        '-syslibroot', sdk, '-o', binary, *objects,
+                        *(v for f in frameworks for v in ('-framework', f)), '-lSystem',
+                        *(['-lobjc'] if any(src.endswith('.m') for src in src_files) else [])], check=True)
         subprocess.run([signer, 'sign', '--config-file', '/dev/null', '--binary-identifier',
                         'org.erhai.' + name, binary], check=True)
     subprocess.run([sys.executable, PROJECT / 'userland/camera/build.py', work], check=True,

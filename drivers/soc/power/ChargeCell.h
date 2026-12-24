@@ -129,6 +129,15 @@ struct Cell {
         nextSample = now;
     }
 
+    void recharge(uint64_t now) {
+        phase = Normal;
+        swCount = hwCount = rechargeCount = 0;
+        recharged = true;
+        // check_rechg restarts the charge timeout.
+        chargeSince = now;
+        timeLimited = false;
+    }
+
     void update(const CellSample &s, uint64_t now) {
         int hwMv, overMv;
         if (now < nextSample) return;
@@ -183,14 +192,7 @@ struct Cell {
         if (phase == Full) {
             if (!disable && s.mv <= rechargeMv) rechargeCount++;
             else rechargeCount = 0;
-            if (rechargeCount > 5) {
-                phase = Normal;
-                swCount = hwCount = rechargeCount = 0;
-                recharged = true;
-                // check_rechg restarts the charge timeout.
-                chargeSince = now;
-                timeLimited = false;
-            }
+            if (rechargeCount > 5) recharge(now);
             goto limits;
         }
         if (disable) goto limits;

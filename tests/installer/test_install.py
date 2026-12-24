@@ -78,6 +78,11 @@ BOOT_BYTES = 4 * 1024 * 1024
 AUX_BYTES = 5 * 4096
 
 
+def mark_boot(app):
+    """The command that marks boot_a in the GPT, with the ESP it keeps the sectors on."""
+    return f'python3 {main.boot_slot.TOOL} /dev/sda{app.channel.table.part("macos_esp").number}'
+
+
 def captured(table):
     lines = [f'Disk /dev/sda: {table.sectors} sectors, 473.8 GiB',
              'Sector size (logical/physical): 4096/4096 bytes',
@@ -274,7 +279,6 @@ def esp_stat(path):
 class FakeSerial:
     def __init__(self, table, android_boot, version=None, fail_backup=False, slot='a'):
         self.table = table
-        self.before = table
         self.commands = []
         self.files = {}
         self.version = version
@@ -354,8 +358,6 @@ class FakeSerial:
             self.files[dst] = self.files[src]
         if command.startswith('sgdisk --backup='):
             self.files['/run/gpt.bin'] = b'fixture-gpt-backup'
-        elif command.startswith('sgdisk --load-backup='):
-            self.table = self.before
         elif command.startswith('sgdisk --set-alignment='):
             parts = {p.number: p for p in self.table.parts}
             new = {}
@@ -839,7 +841,7 @@ class Acceptance(unittest.TestCase):
 
     def writes(self, app):
         return [c for c in app.channel.commands if ('--setrw' in c or '--delete=' in c or
-                '--load-backup=' in c or 'mount -t vfat -o rw' in c)] + [
+                'mount -t vfat -o rw' in c)] + [
                 c for c in app.fb.commands if 'flash' in c or 'erase' in c]
 
     def test_recorded_geometry_all_four_layouts(self):
@@ -883,11 +885,32 @@ class Acceptance(unittest.TestCase):
         for changed, adjacent, reason in (
                 (replace(root, kind=TYPES['macos_esp']), data, 'Wrong type for linux_rootfs'),
                 (replace(root, last=data.first), data, 'Overlapping or out-of-order partitions'),
-                (replace(root, last=root.first - 1), replace(data, first=root.first), 'Overlapping or out-of-order'),
-                (replace(root, last=data.first), replace(data, first=data.first + 1), 'Unaligned linux_data')):
+                (replace(root, last=root.first - 1), replace(data, first=root.first), 'Overlapping or out-of-order')):
             parts = table.parts[:15] + [changed, adjacent] + table.parts[17:]
             with self.assertRaisesRegex(ValueError, reason):
                 validate(replace(table, parts=parts))
+
+    def test_a_layout_the_user_resized_is_accepted(self):
+        table = installed_table()
+        user, root, data, esp, nvram, macos = table.parts[14:]
+        def with_tail(*parts):
+            return replace(table, parts=table.parts[:14] + [replace(p, number=15 + i) for i, p in enumerate(parts)])
+        for tail, kind in (
+                ((replace(user, last=user.last - 1), root, data, esp, nvram, macos), 'linux-macos'),
+                ((replace(user, last=user.first + 8 * GIB // SECTOR), root, data, esp, nvram, macos), 'linux-macos'),
+                ((user, replace(root, last=data.first), replace(data, first=data.first + 1), esp, nvram, macos),
+                 'linux-macos'),
+                ((user, esp, nvram, macos), 'macos'),
+                ((user, esp, nvram, replace(macos, last=macos.last - 1)), 'macos'),
+                ((user, replace(esp, first=data.first), nvram, macos), 'macos'),
+                ((user,), 'stock')):
+            resized = with_tail(*tail)
+            self.assertEqual(validate(resized), kind)
+            for layout in LAYOUTS:
+                planned = plan(resized, layout, 0).parts
+                self.assertEqual([(p.first, p.last) for p in planned], [(p.first, p.last) for p in plan(table, layout, 0).parts])
+        with self.assertRaisesRegex(ValueError, 'Unexpected ESP size'):
+            validate(with_tail(user, replace(esp, first=esp.first + 1), nvram, macos))
 
     def test_a_bundle_fits_an_installed_linux_area_of_another_split(self):
         # 0.13 laid Linux out as 64 + 1 GiB: a bundle for the same total has the installed macos partition's size.
@@ -1026,7 +1049,9 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual(app.fb.trial_boots, int(rehook))
                 if not rehook:
                     self.assertEqual(app.channel.live['boot_a'], boot)
-                self.assertIn('installer-device set-next-boot linux', app.channel.commands)
+                self.assertEqual(app.channel.commands[-3:],
+                                 [mark_boot(app), 'installer-device set-next-boot linux', 'reboot-bootloader'])
+                self.assertEqual(app.channel.commands.count(mark_boot(app)), 1)
                 self.assertNotIn('NEXT Stage', self.log.getvalue())
                 self.assertEqual(app.fb.commands[-1], ('reboot',))
                 # The rewritten ESP ends with the tablet's identity and the user's menu, after a trial boot too.
@@ -1166,7 +1191,7 @@ class Acceptance(unittest.TestCase):
                                 (bundle_with('header-differs', smaller, smaller, macos_bytes('macos')),
                                  'System disk store size differs'),
                                 (bundle_with('other-partition', smaller, smaller, smaller),
-                                 f'This bundle is for a {smaller}-byte macos')):
+                                 f'This bundle is for a {smaller}-byte macos .* --disk-sectors {CFG["disk_sectors"]} ')):
             with self.subTest(refusal=refusal):
                 app = self.app(apply=True, table=stock_table(), bundle=bundle)
                 with self.assertRaisesRegex(ValueError, refusal):
@@ -1368,7 +1393,27 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(app.channel.live['boot_a'], self.installer_bytes)
         self.assertEqual([c[-2] for c in app.fb.commands if 'flash' in c and c[-2] == 'boot_a'],
                          ['boot_a', 'boot_a', 'boot_a'])
+        self.assertNotIn(mark_boot(app), app.channel.commands)
         self.assertIn('NEXT Retry flashing boot_a with:', self.log.getvalue())
+
+    def test_a_damaged_partition_table_leaves_the_tablet_running(self):
+        for action in ('install', 'update'):
+            with self.subTest(action=action):
+                self.log = io.StringIO()
+                app = self.app(action=action, apply=True, layout='linux-macos')
+                app.args.work = app.work = self.root / f'damaged-{action}'
+                run = app.channel.run
+
+                def damaged(command, run=run, app=app, **kw):
+                    reply = run(command, **kw)
+                    if command == mark_boot(app):
+                        raise RuntimeError('Do not restart or power off the tablet')
+                    return reply
+                app.channel.run = damaged
+                with self.assertRaisesRegex(RuntimeError, 'Do not restart'):
+                    self.run_app(app)
+                self.assertEqual(app.channel.commands[-1], mark_boot(app))
+                self.assertNotIn(('reboot',), app.fb.commands)
 
     def test_reset_and_resume_at_each_post_gpt_operation(self):
         # Crash at each post-GPT action boundary plus mid-verify-boot.
@@ -2003,6 +2048,7 @@ class Acceptance(unittest.TestCase):
                 else:
                     self.assertEqual(app.channel.files['/run/esp/' + sensors.PACK],
                                      (app.work / 'sensors/erhai-sensors.pack').read_bytes())
+                self.assertEqual(app.channel.commands[-2:], [mark_boot(app), 'reboot-bootloader'])
                 self.assertEqual(app.fb.commands[-1], ('reboot',))
 
     def test_each_installation_generates_its_identity(self):
@@ -2400,11 +2446,13 @@ class Acceptance(unittest.TestCase):
                 readback_idx = max(
                     i for i, e in enumerate(events) if e == ('serial', 'sha256sum /dev/disk/by-partlabel/boot_a')
                 )
+                mark_idx = events.index(('serial', mark_boot(app)))
                 set_idx = events.index(('serial', f'installer-device set-next-boot {target}'))
                 reboot_bl_idx = max(i for i, e in enumerate(events) if e == ('serial', 'reboot-bootloader'))
                 reboot_idx = max(i for i, e in enumerate(events) if e == ('fb', ('reboot',)))
                 self.assertLess(flash_boot_idx, readback_idx)
-                self.assertLess(readback_idx, set_idx)
+                self.assertLess(readback_idx, mark_idx)
+                self.assertLess(mark_idx, set_idx)
                 self.assertLess(set_idx, reboot_bl_idx)
                 self.assertLess(reboot_bl_idx, reboot_idx)
                 self.assertEqual(app.channel.sdam[:2], expected_pair)
@@ -2603,14 +2651,19 @@ class Acceptance(unittest.TestCase):
         for apply in (False, True):
             restore = self.app(action='restore-android', apply=apply, table=after)
             restore.args.backup = app.work / 'backup'
-            restore.channel.before = original_table()
             self.run_app(restore)
             if not apply:
                 self.assertFalse(self.writes(restore))
             else:
-                self.assertEqual(restore.channel.table, original_table())
+                # The backup is of a tablet that already had macOS: Android gets the whole disk back, not that table.
+                self.assertEqual(restore.channel.table, stock_table())
                 self.assertEqual([c[-2] for c in restore.fb.commands if 'flash' in c],
                                  ['boot_a', 'init_boot_a', 'vendor_boot_a', 'boot_a'])
+
+    def test_inspect_reads_out_what_a_build_needs(self):
+        app = self.app(action='inspect', apply=False)
+        self.run_app(app)
+        self.assertIn(f'\nDisk: {original_table().sectors} sectors\n', self.log.getvalue())
 
     def test_accepts_opd2415_project_id_and_rejects_unknown(self):
         for pid in ('24926', '24976'):

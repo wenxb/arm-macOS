@@ -64,15 +64,16 @@ static const Step normal_high_soc75[] = {
 static const Step warm_soc75[] = {{4130, 1000, 1}};
 static const Step little_cold_soc85[] = {{4520, 1000, 1}};
 static const Step little_cool_soc85[] = {{4535, 2000, 0}, {4535, 1500, 0}, {4545, 1000, 1}};
-static const Step normal_low_soc85[] = {
-    {4535, 2900, 0}, {4535, 2500, 0}, {4535, 2000, 0}, {4535, 1500, 0}, {4545, 1000, 1},
-};
 static const Step normal_high_soc85[] = {
     {4380, 3000, 0}, {4535, 2900, 0}, {4535, 2500, 0}, {4535, 2000, 0}, {4535, 1500, 0},
     {4545, 1400, 1},
 };
 static const Step cool_soc90[] = {{4545, 1000, 1}};
 
+// The stock rows for a higher SOC are the same ladder from a later step, chosen by the SOC at plug-in. From 21 to 35 C
+// every SOC starts at the top here: the voltage finds the step within seconds, and a charge from 35 % climbs the same
+// ladder (4.5 A at 60 % on the tablet, where the stock row for a plug-in there gives 3 A). Above that the heat of the
+// higher current would take the cell to 44 C and end the charge early.
 static const Curve curves[6][7] = {
     {ERHAI_CURVE(little_cold_soc20), ERHAI_CURVE(cool_soc20), ERHAI_CURVE(cool_soc20),
      ERHAI_CURVE(little_cool_high_soc20), ERHAI_CURVE(little_cool_high_soc20),
@@ -84,13 +85,13 @@ static const Curve curves[6][7] = {
      ERHAI_CURVE(little_cool_high_soc55), ERHAI_CURVE(little_cool_high_soc20),
      ERHAI_CURVE(normal_high_soc20), ERHAI_CURVE(warm_soc20)},
     {ERHAI_CURVE(little_cold_soc75), ERHAI_CURVE(cool_soc75), ERHAI_CURVE(cool_soc55),
-     ERHAI_CURVE(little_cool_high_soc75), ERHAI_CURVE(little_cool_high_soc75),
+     ERHAI_CURVE(little_cool_high_soc75), ERHAI_CURVE(little_cool_high_soc20),
      ERHAI_CURVE(normal_high_soc75), ERHAI_CURVE(warm_soc75)},
     {ERHAI_CURVE(little_cold_soc85), ERHAI_CURVE(cool_soc75), ERHAI_CURVE(little_cool_soc85),
-     ERHAI_CURVE(cool_soc55), ERHAI_CURVE(normal_low_soc85), ERHAI_CURVE(normal_high_soc85),
+     ERHAI_CURVE(cool_soc55), ERHAI_CURVE(little_cool_high_soc20), ERHAI_CURVE(normal_high_soc85),
      ERHAI_CURVE(warm_soc75)},
     {ERHAI_CURVE(little_cold_soc85), ERHAI_CURVE(cool_soc90), ERHAI_CURVE(cool_soc75),
-     ERHAI_CURVE(little_cool_soc85), ERHAI_CURVE(little_cool_soc85), ERHAI_CURVE(cool_soc55),
+     ERHAI_CURVE(little_cool_soc85), ERHAI_CURVE(little_cool_high_soc20), ERHAI_CURVE(cool_soc55),
      ERHAI_CURVE(warm_soc75)},
 };
 #undef ERHAI_CURVE
@@ -114,6 +115,16 @@ inline unsigned start(const Curve *curve, int mv) {
     for (i = 0; i + 1 < curve->count; i++)
         if (mv <= curve->steps[i].mv) break;
     return i;
+}
+
+// The most the cell may draw at this SOC and voltage, at any temperature.
+inline unsigned mostMa(int soc, int mv) {
+    unsigned most = 0;
+    for (int temp = 0; const Curve *curve = select(soc, temp); temp += 10) {
+        const unsigned ma = curve->steps[start(curve, mv)].ma;
+        if (ma > most) most = ma;
+    }
+    return most;
 }
 
 // oplus_spec,full_voltage: the sustained (second) threshold per region.

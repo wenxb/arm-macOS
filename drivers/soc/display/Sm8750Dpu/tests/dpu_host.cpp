@@ -487,6 +487,7 @@ static void testTiming()
   CHECK(matchMode(dt, false) == -1);
   // AA569 mode totals and pixel clock: 1562x3200@120 Hz (599 808 kHz).
   CHECK(modeHtotal(kModes[0]) == 1562 && modeVtotal(kModes[0]) == 3200);
+  CHECK(scanoutKbps(kModes[0]) == 2654208);   // Linux's vote for AA569 at 120 Hz
   CHECK(uint64_t(modeHtotal(kModes[0])) * modeVtotal(kModes[0]) * 120 / 1000 == 599808);
 }
 

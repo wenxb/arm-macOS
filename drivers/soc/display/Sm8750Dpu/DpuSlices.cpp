@@ -56,6 +56,7 @@
 #include "Sm8750DisplayFollow.h"
 #include "SleepScanout.h"
 #include "DpuCold.h"
+#include <Sm8750Bandwidth.h>
 #include <Sm8750MmVotes.h>
 #include <Sm8750SpmiObserver.h>
 
@@ -80,6 +81,7 @@ bool dpuSlicesWanted();
 void dpuSlicesStart(IOService *dpu);
 bool dpuSlicesPlatformFunction(const OSSymbol *name, void *p1, void *p2, void *p3, IOReturn *result);
 void dpuSlicesSleepStatus(bool *started, bool *displayOff, bool *panelManaged, const char **panelState, bool *scanout);
+void scanoutBandwidth(bool on);   // Sm8750Dpu.cpp
 
 namespace {
 
@@ -296,12 +298,20 @@ void updateSleepFlags()
   __atomic_store_n(&gSleepFlags, f, __ATOMIC_RELEASE);
 }
 
+// The DRAM first, then what fetches from it.
+void beforeScanout()
+{
+  scanoutBandwidth(true);
+  if (const int status = sm8750_bandwidth_settle()) note("scanout: no DRAM bandwidth vote (rpmh %d)", status);
+}
+
 void publishScanout(IOService *svc)
 {
   updateSleepFlags();
-  if (!svc) return;
   const bool active = panel::scanoutActive(gAsleep, gEnginesStopped, gPanelUnsafe,
                                            gSleepScanoutStopped, gSleepExternalActive);
+  scanoutBandwidth(active);
+  if (!svc) return;
   svc->setProperty("sm8750-display-scanout", active ? kOSBooleanTrue : kOSBooleanFalse);
 }
 
@@ -627,6 +637,7 @@ bool panelWake()
     return false;
   }
   panel::TraceRing *trace = beginPanelTrace();
+  beforeScanout();
   const panel::Result r = panel::panelOn(gIo, gPath, gPanelOptions, gEnginesStopped, gPanelFetch, trace);
   finishPanelTrace(trace, true, r);
   logPanel(gEnginesStopped ? "wake (DCS 11/29, bonded route and timing)" : "wake (DCS 11/29)", r);
@@ -1492,6 +1503,7 @@ void sleepScanoutPostResume()
       } else if (intf) {
         const auto rd = [intf](uint32_t o) -> uint32_t { return intf[o >> 2]; };
         const auto wr = [intf](uint32_t o, uint32_t v) { intf[o >> 2] = v; __asm__ volatile("dsb sy" ::: "memory"); };
+        beforeScanout();
         const auto out = sleep_scanout::start(rd, wr, [](uint32_t us) { IODelay(us); }, gSleepState);
         note("sleep scanout: resume %s (wrote=%#x st=%#x/%#x f=%u/%u)", out.why, out.wroteMask, out.after.st[0], out.after.st[1], out.after.f[0], out.after.f[1]);
         if (rebuilt) cold::interruptsOn(gColdIo, *gColdSnap);

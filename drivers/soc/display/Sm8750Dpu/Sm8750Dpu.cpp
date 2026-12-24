@@ -42,6 +42,8 @@
 #include "DpuPanel.h"
 #include "Sm8750DpuFlipClient.h"
 #include <Sm8750DpDisplay.h>
+#include <Sm8750Bandwidth.h>
+
 using namespace sm8750dpu;
 
 // The writing slices (DpuSlices.cpp).
@@ -57,6 +59,19 @@ volatile int32_t sm8750_dpu_stage = 0;
 // Sm8750Gpu's lock word of the GCC clock registers (0 free, else the holder's tag); Sm8750Gpu links first and is a library of
 // Sm8750Dpu.json. Taken only by sm8750-dpu-ahb-vote.
 extern volatile uint32_t sm8750_gcc_vote_owner;
+}
+
+// The DRAM bandwidth of the scanout, by the mode it runs in: before the survey knows that, the most demanding one.
+static bool gScanning = true;
+static constinit uint32_t gScanoutKbps = [] {
+  uint32_t most = 0;
+  for (const Mode &m : kModes) most = scanoutKbps(m) > most ? scanoutKbps(m) : most;
+  return most;
+}();
+void scanoutBandwidth(bool on)
+{
+  __atomic_store_n(&gScanning, on, __ATOMIC_RELEASE);
+  sm8750_bandwidth(SM8750_BANDWIDTH_DISPLAY, on ? __atomic_load_n(&gScanoutKbps, __ATOMIC_ACQUIRE) : 0, on ? kScanoutPeakKbps : 0);
 }
 
 namespace {
@@ -749,7 +764,7 @@ IOReturn Sm8750Dpu::callPlatformFunction(const OSSymbol *name, bool wait, void *
   if (name && name->isEqualTo(sm8750dpd::kScanoutFunction))
     return dp::dpScanoutRequest(p1, p2, p3, static_cast<OSObject *>(p4));
   if (name && name->isEqualTo(kSm8750DpuScanoutFunction))
-    return scanoutRead(static_cast<Sm8750DpuScanoutRequest *>(p1), static_cast<Sm8750DpuScanoutDiagnostics *>(p2));
+    return scanoutRead(static_cast<Sm8750DpuScanoutRequest *>(p1));
   if (name && name->isEqualTo("IOPlatformSleepAction")) {
     IOReturn r = kIOReturnSuccess;
     dpuSlicesPlatformFunction(name, p1, p2, p3, &r);
@@ -799,6 +814,10 @@ void Sm8750Dpu::run()
     reportDsi(s);
     reportColdImage(s);
     reportColdWords(s);
+    const bool bonded = s.dsiRead[0] && s.dsiRead[1] && viewDsi(s.dsi[0]).enabled && viewDsi(s.dsi[1]).enabled;
+    if (const int m = s.dsiRead[0] ? matchMode(viewDsi(s.dsi[0]), bonded) : -1; m >= 0)
+      __atomic_store_n(&gScanoutKbps, scanoutKbps(kModes[m]), __ATOMIC_RELEASE);
+    scanoutBandwidth(__atomic_load_n(&gScanning, __ATOMIC_ACQUIRE));
   } else {
     stage(2, "MDSS, DPU and DSI skipped: the gate is closed (docs/drivers/dpu.md section 8: the next step)");
   }

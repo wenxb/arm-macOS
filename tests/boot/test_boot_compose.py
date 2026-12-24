@@ -277,6 +277,24 @@ class Compose(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'overlapping splash framebuffer range inconsistently'):
                 H['ensure_splash_dtb'](source, base, size)
 
+    def test_every_soc_of_the_board(self):
+        """The bootloader starts a tree only on a SoC it lists, and the Linux release's lists one part (#409)."""
+        dt = runpy.run_path(str(REPO / 'tools/erhai-memory.py'))['nodes']
+        before = (REPO / 'tests/linux_uefi/fixtures/android-live-sanitized.dtb').read_bytes()
+        out = H['list_socs'](before)
+        was, now = dt(before)[0], dt(out)[0]
+        one = struct.pack('>II', 0x100027f, 0x20000)
+        self.assertEqual(was[''].pop('qcom,msm-id'), one)
+        listed = set(struct.iter_unpack('>II', now[''].pop('qcom,msm-id')))
+        self.assertIn(struct.unpack('>II', one), listed)
+        self.assertEqual({(soc & 0xffff, revision) for soc, revision in listed},
+                         {(soc, revision) for soc in (618, 639) for revision in (0x10000, 0x20000)})
+        self.assertEqual(now, was)
+        self.assertEqual(struct.unpack_from('>I', out, 4)[0], len(out))
+        self.assertEqual(H['list_socs'](out), out)
+        with self.assertRaisesRegex(ValueError, 'names no SoC'):
+            H['list_socs'](fdt())
+
 
 if __name__ == '__main__':
     unittest.main()

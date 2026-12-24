@@ -206,6 +206,9 @@ struct Sim {
     // From plug-in to the primary switching under a confirmed request; the secondary shares from the next tick.
     void deliver(uint8_t model = 0x6c, unsigned code = 61) {
         open();
+        negotiate(model, code);
+    }
+    void negotiate(uint8_t model, unsigned code) {
         handshake(model);
         flow(250);
         assert(out.status.delivering);
@@ -230,6 +233,15 @@ struct Sim {
     }
     void close() {
         in.want.session = false;
+        stepNow();
+    }
+    // The attachment ended, by an unplug or, still online, by the source's own reset.
+    void detach(bool online) {
+        close();
+        in.want.online = online;
+        in.want.attachment++;
+        run(300);
+        in.want.online = true;
         stepNow();
     }
     size_t find(size_t from, int chip, uint8_t reg, const std::function<bool(uint16_t)> &match) const {
@@ -356,6 +368,15 @@ void notSvooc() {
     assert(sim.out.status.end == PumpStatus::Declined && !sim.routed);   // kept after the close
 }
 
+// A pump that cannot be set up says nothing about the source: failed, not declined.
+void armFailure() {
+    Sim sim;
+    sim.failChip = 0;
+    sim.failReg = 0x2b;
+    sim.open();
+    assert(sim.out.status.end == PumpStatus::Failed && !strcmp(sim.s.lastExit, "phy-arm-failed") && !sim.routed);
+}
+
 // 4. A slow adapter that showed a VOOC frame: three more windows (L85-88, L2640-2669).
 void slowAdapter() {
     Sim sim;
@@ -389,6 +410,27 @@ void delivering() {
         }
         assert(sim.out.status.end == PumpStatus::Failed && !strcmp(sim.s.lastExit, "retry-exhausted"));
         assert(sim.s.rehandshakes == 4 && !sim.routed && !sim.pump[0].on());
+        sim.close();   // the model waited: the next session has its own four
+        sim.deliver();
+        sim.run(460);
+        assert(sim.s.rehandshakes == 5 && sim.out.status.end == PumpStatus::Running);
+    }
+    for (bool online : {true, false}) {   // The source's own reset does not renew the four, an unplug does.
+        Sim sim;
+        sim.deliver();
+        for (unsigned n = 1; n <= 3; n++) {
+            sim.run(460);
+            assert(sim.s.rehandshakes == n);
+            sim.handshake();
+            sim.flow(250);
+        }
+        sim.detach(online);
+        sim.deliver();
+        for (sim.run(460); sim.out.status.end == PumpStatus::Running; sim.run(460)) {
+            sim.handshake();
+            sim.flow(250);
+        }
+        assert(sim.s.rehandshakes == (online ? 1 : 4) && !strcmp(sim.s.lastExit, "retry-exhausted"));
     }
     {   // L2766-2783: three 100 ms samples of one leg over 4.5 A cap the code at 30.
         Sim sim;
@@ -1224,7 +1266,11 @@ unsigned entryCode(uint8_t model, int soc = 50, int temp = 250) {
     sim.pump[0].vbusMv = 2 * sim.pump[0].vbatMv + 150;
     sim.pump[0].ibusMa = sim.pump[1].ibusMa = 2000;
     sim.send(svooc(IsVbusOk));
-    return msbFirst(sim.send(svooc(AskCurrent)));
+    // The first request is the source's ceiling, never below the one for now.
+    const unsigned ceiling = msbFirst(sim.send(svooc(AskCurrent)));
+    const unsigned code = msbFirst(sim.send(svooc(AskCurrent)));
+    assert(ceiling >= code);
+    return code;
 }
 struct Change { int mv; unsigned code; };
 // A charge from 3.9 V: the pump's Vbat climbs 10 mV a second and both legs carry half the request; each change of
@@ -1261,11 +1307,12 @@ void eightyWatts() {
         fast[0].mv = 3900;
         assert(fast == before);
     }
-    // The row is in the little_cool_high column (16-21 C) up to 35 % and the normal_low column (21-35 C) up to 55 %:
-    // one step either side of each boundary.
+    // From 21 to 35 C the voltage alone picks the step, below and above it the SOC at plug-in too: either side of each
+    // boundary.
     struct Edge { int soc, temp; unsigned eighty, sixtySeven; };
     for (const Edge &e : {Edge{30, 159, 48, 48}, Edge{30, 160, 73, 61}, Edge{50, 209, 40, 40}, Edge{50, 210, 73, 61},
-                          Edge{50, 349, 73, 61}, Edge{50, 350, 61, 61}, Edge{55, 250, 73, 61}, Edge{56, 250, 30, 30},
+                          Edge{50, 349, 73, 61}, Edge{50, 350, 61, 61}, Edge{56, 250, 73, 61}, Edge{100, 250, 73, 61},
+                          Edge{56, 349, 73, 61}, Edge{56, 350, 35, 35}, Edge{56, 200, 30, 30},
                           Edge{35, 200, 73, 61}, Edge{36, 200, 40, 40}}) {
         assert(entryCode(0x4b, e.soc, e.temp) == e.eighty);
         assert(entryCode(0x6c, e.soc, e.temp) == e.sixtySeven);
@@ -1300,12 +1347,104 @@ void eightyWatts() {
     }
     printf("  80 W: 80/100 W models 73 to 4050 mV, then the 67 W ladder; 67 W unchanged\n");
 }
+
+// 32. The cell's temperature within one session: its table applies at once and nothing renegotiates.
+void temperature() {
+    auto code = [](Sim &sim) { return msbFirst(sim.frame(svooc(AskCurrent))); };
+    {   // At 20 C the current warms the reading over the boundary, and the reading holds ahead of its hysteresis.
+        Sim sim;
+        sim.in.gauge.temp = 205;
+        sim.deliver(0x4b, 73);
+        assert(code(sim) == 40);
+        for (int i = 0; i < 20; i++) {
+            sim.in.gauge.temp = 212;
+            sim.flow(500);
+            assert(code(sim) == 73);
+            sim.in.gauge.temp = 205;
+            sim.flow(500);
+            assert(code(sim) == 40);
+        }
+        assert(sim.s.rehandshakes == 0);
+    }
+    // Cold and warm take the row of the SOC they are met at (56-75 %).
+    struct Tight { int temp; unsigned code; };
+    for (const Tight &e : {Tight{119, 15}, Tight{40, 15}, Tight{440, 10}}) {
+        Sim sim;
+        sim.in.gauge.soc = 30;
+        sim.deliver(0x4b, 73);
+        sim.in.gauge.soc = 60;
+        sim.flow(500);
+        assert(code(sim) == 73);
+        sim.in.gauge.temp = e.temp;
+        sim.flow(500);
+        assert(code(sim) == e.code);
+        sim.in.gauge.temp = 250;
+        sim.flow(1000);
+        assert(code(sim) == 73 && sim.s.rehandshakes == 0);
+    }
+    {   // What a trouble took away stays taken in another table.
+        Sim sim;
+        sim.deliver(0x4b, 73);
+        sim.pump[0].ibusMa = 4600;
+        sim.flow(400);
+        assert(code(sim) == 30);
+        sim.pump[0].ibusMa = 1500;
+        sim.in.gauge.temp = 360;
+        sim.flow(1000);
+        assert(code(sim) == 30);
+    }
+    // A source that keeps its first current, whether it asks again or not. Over the temperature's table, by its range or
+    // by the reading ahead of it, it is stopped after 18 samples and gets no such ceiling again until it is unplugged.
+    for (bool asks : {false, true}) {
+        auto hold = [&](Sim &sim, int ma, uint64_t ms) {
+            sim.in.gauge.ma = ma;
+            for (uint64_t t = 0; t < ms && sim.out.status.delivering; t += 500) {
+                sim.flow(500);
+                if (asks) code(sim);
+            }
+        };
+        Sim sim;
+        sim.deliver(0x4b, 73);
+        sim.pump[0].vbatMv = 4300;   // a lower row of the same table, never asked for: as before
+        sim.pump[0].vbusMv = 2 * 4300 + 150;
+        hold(sim, 14600, asks ? 5000 : 30000);
+        assert(sim.s.rehandshakes == 0 && sim.out.status.delivering);
+
+        Sim ahead;
+        ahead.in.gauge.temp = 205;
+        ahead.deliver(0x4b, 73);
+        ahead.in.gauge.temp = 212;
+        hold(ahead, 14600, 30000);
+        assert(ahead.s.rehandshakes == 0);
+        ahead.in.gauge.temp = 205;
+        hold(ahead, 14600, 20000);
+        assert(ahead.s.rehandshakes == 1 && !strcmp(ahead.s.lastRetry, "above-request"));
+
+        Sim cold;
+        cold.in.gauge.soc = 10;
+        cold.in.gauge.temp = 20;
+        cold.deliver(0x4b, 73);
+        hold(cold, 14600, 15000);
+        assert(cold.s.rehandshakes == 0);
+        hold(cold, 14600, 5000);
+        assert(cold.s.rehandshakes == 1 && !strcmp(cold.s.lastRetry, "above-request") && !cold.pump[0].on());
+        cold.negotiate(0x4b, 38);
+        hold(cold, 7600, 30000);
+        assert(cold.s.rehandshakes == 1 && cold.out.status.delivering);
+        cold.detach(true);
+        cold.deliver(0x4b, 38);
+        cold.detach(false);
+        cold.deliver(0x4b, 73);
+    }
+    printf("  temperature: one session across 21 C, cold and warm by their own SOC row, a source that ignores requests\n");
+}
 }  // namespace
 
 int main() {
     frames();
     handshake();
     notSvooc();
+    armFailure();
     slowAdapter();
     delivering();
     full();
@@ -1334,5 +1473,6 @@ int main() {
     declinedAsk();
     suspendStatus();
     eightyWatts();
-    puts("pump session: 31 scenarios ok");
+    temperature();
+    puts("pump session: 32 scenarios ok");
 }

@@ -15,13 +15,14 @@ Git inputs are pinned by URL and commit; downloaded files by SHA-256. SDK settin
 - [kernel-build.lock.toml](kernel-build.lock.toml)
 - [kernel.lock.toml](kernel.lock.toml)
 - [keyboard.lock.toml](keyboard.lock.toml)
-- [metal2vulkan.lock.toml](metal2vulkan.lock.toml)
+- [mesa.lock.toml](mesa.lock.toml)
+- [metal-compiler.lock.toml](metal-compiler.lock.toml)
 - [perf-benchmarks.lock.toml](perf-benchmarks.lock.toml)
 - [sensors.lock.toml](sensors.lock.toml)
 - [stock-license-status.lock.toml](stock-license-status.lock.toml)
 - [vendor-firmware.lock.toml](vendor-firmware.lock.toml)
 
-The builder pinned in kernel-build.lock.toml supplies its own locks for the XNU host toolchain and related build dependencies; metal2vulkan and the Rust nightly toolchain are pinned independently in metal2vulkan.lock.toml.
+The builder pinned in kernel-build.lock.toml supplies its own locks for the XNU host toolchain and related build dependencies. mesa.lock.toml pins the Mesa that the Metal driver and its shader compiler share, metal-compiler.lock.toml the LLVM the compiler reads bitcode with.
 
 erhaistatus.lock.toml pins the release of [ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus), the menu bar app; the build re-signs it with rcodesign and adds the Accessibility entitlement.
 

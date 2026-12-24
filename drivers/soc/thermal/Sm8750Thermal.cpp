@@ -20,6 +20,7 @@
 #include <sys/reboot.h>
 #include <sys/sysctl.h>
 #include <machine/machine_routines.h>
+#include <Sm8750Bandwidth.h>
 #include "Scmi.h"
 #include "PmicAdc.h"
 #include "ErhaiThermalConnectors.h"   // generated from devices/oneplus13/board.toml [thermal] (board-header.py)
@@ -464,7 +465,7 @@ void Sm8750Thermal::scaleCpu(unsigned d, unsigned thermalCeilingLevel, unsigned 
             }
             const int committed = ds.commitFast(schedState.fcSet[d], dom, desired, mach_absolute_time, request);
             if (committed >= 0) {
-                __atomic_store_n(&schedState.curKhz[d], dom.levels[committed].khz, __ATOMIC_RELEASE);
+                setFrequency(d, dom.levels[committed].khz);
                 if (!critical || applied[d] != committed)
                     __atomic_fetch_add(&schedState.levelChanges[d], 1u, __ATOMIC_RELAXED);
                 applied[d] = committed;
@@ -479,7 +480,7 @@ void Sm8750Thermal::scaleCpu(unsigned d, unsigned thermalCeilingLevel, unsigned 
             if (!status) {
                 applied[d] = int(ceiling);
                 __atomic_store_n(&ds.nextLevel, ceiling, __ATOMIC_RELEASE);
-                __atomic_store_n(&schedState.curKhz[d], dom.levels[ceiling].khz, __ATOMIC_RELEASE);
+                setFrequency(d, dom.levels[ceiling].khz);
                 __atomic_fetch_add(&schedState.levelChanges[d], 1u, __ATOMIC_RELAXED);
             }
         }
@@ -705,21 +706,14 @@ bool Sm8750Thermal::prepareHardware() {
         schedState.maxKhz[d] = domains[d].levels[domains[d].count - 1].khz;
         zones.setMaxState(d, domains[d].count - 1);
         const uint32_t initKhz = saved[d] >= 0 ? domains[d].levels[saved[d]].khz : schedState.maxKhz[d];
-        __atomic_store_n(&schedState.curKhz[d], initKhz, __ATOMIC_RELEASE);
+        setFrequency(d, initKhz);
         __atomic_store_n(&schedState.sched[d].nextLevel, saved[d] >= 0 ? uint32_t(saved[d]) : 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&schedState.sched[d].maxLevel, uint32_t(domains[d].count - 1), __ATOMIC_RELEASE);
-        const uint32_t hwRlUs = governor::rateLimitUs(domains[d], schedState.fcSet[d].rateLimitUs);
-        const uint32_t upRlUs = governor::upRateLimitUs(domains[d], schedState.fcSet[d].rateLimitUs);
-        const uint32_t downRlUs = governor::downRateLimitUs(domains[d], schedState.fcSet[d].rateLimitUs);
-        nanoseconds_to_absolutetime(uint64_t(upRlUs) * 1000ULL, &schedState.sched[d].upRateLimitAbs);
-        nanoseconds_to_absolutetime(uint64_t(downRlUs) * 1000ULL, &schedState.sched[d].downRateLimitAbs);
+        const uint32_t rlUs = governor::rateLimitUs(domains[d], schedState.fcSet[d].rateLimitUs);
+        nanoseconds_to_absolutetime(uint64_t(rlUs) * 1000ULL, &schedState.sched[d].rateLimitAbs);
         char name[48];
         snprintf(name, sizeof(name), "cpu%u-rate-limit-us", d);
-        setProperty(name, hwRlUs, 32);
-        snprintf(name, sizeof(name), "cpu%u-up-rate-limit-us", d);
-        setProperty(name, upRlUs, 32);
-        snprintf(name, sizeof(name), "cpu%u-down-rate-limit-us", d);
-        setProperty(name, downRlUs, 32);
+        setProperty(name, rlUs, 32);
     }
     if (fastSwitchReady) {
         for (auto &cd : schedState.coreDomain) cd = -1;
@@ -783,12 +777,13 @@ void Sm8750Thermal::stop(IOService *provider) {
             // No scheduler or timer writer remains. Honor the last write's
             // firmware interval before restoring the boot OPP, with IRQs enabled.
             auto &ds = schedState.sched[d];
-            if (ds.lastUpdate) clock_delay_until(ds.lastUpdate + ds.upRateLimitAbs);
+            if (ds.lastUpdate) clock_delay_until(ds.lastUpdate + ds.rateLimitAbs);
             if (scmi::fastLevelSet(schedState.fcSet[d], domains[d], unsigned(saved[d])))
                 __atomic_store_n(&ds.lastUpdate, mach_absolute_time(), __ATOMIC_RELEASE);
         } else {
             scmi::levelSet(channel, domains[d], d, saved[d]);
         }
+        setFrequency(d, domains[d].levels[saved[d]].khz);
     }
     if (gpuVote.acceptedKhz) gpuCeiling(0);
     __atomic_store_n(&sm8750_thermal_state, -1, __ATOMIC_RELEASE);

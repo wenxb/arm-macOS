@@ -20,12 +20,13 @@ exec </dev/console >/dev/console 2>&1
 # or one host command has run that long: installer-server marks as each command starts and ends, erhai-setup
 # (installer-mark) on every action and progress step, so a slow but working transfer never ends it. A session
 # a host has driven returns to fastboot, where the host can start again; an on-screen session left idle
-# restarts the tablet normally. A kernel hang is covered by the Gunyah watchdog when the platform exposes it.
+# restarts the tablet normally. A damaged partition table (tools/installer/boot_slot.py) holds the session open.
+# A kernel hang is covered by the Gunyah watchdog when the platform exposes it.
 installer-mark
 (
     while sleep 10; do
         read -r up _ </proc/uptime; read -r last </run/installer-active || last=
-        [ -z "$last" ] || [ "$((${up%.*} - last))" -lt "$SESSION_SECONDS" ] || break
+        [ -e /run/installer-hold ] || [ -z "$last" ] || [ "$((${up%.*} - last))" -lt "$SESSION_SECONDS" ] || break
     done
     sync
     if [ -e /run/installer-host ] || ! pidof erhai-installer-ui >/dev/null; then

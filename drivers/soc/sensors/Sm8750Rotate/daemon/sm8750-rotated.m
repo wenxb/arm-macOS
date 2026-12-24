@@ -13,11 +13,12 @@
 //            +[MPDisplayMgr sharedMgr], -displayWithID:, -[MPDisplay canChangeOrientation], -orientation, -setOrientation:, found by
 //            their runtime names and checked against the type encodings they had on macOS 26.6 before any call; if anything differs
 //            the agent rotates nothing and says why. Every rotation is read back with the public CGDisplayRotation;
-//   tells    ErhaiTouch the rotation shown (its "erhai-touch-rotation" property, TouchRotation.h), never one only asked for.
+//   tells    ErhaiTouch and ErhaiAudio the rotation shown (their "erhai-touch-rotation" and "erhai-speaker-rotation"
+//            properties), never one only asked for.
 // Nothing runs unless the kernel boot argument sm8750-rotate is 1 or more (sysctl kern.bootargs):
 //   sm8750-rotate=1   observe: inputs and decisions logged, nothing changed
 //   sm8750-rotate=2   + WindowServer's rotation
-//   sm8750-rotate=3   + ErhaiTouch told
+//   sm8750-rotate=3   + ErhaiTouch and ErhaiAudio told
 //   sm8750-rotate-map=T,L,B,R   degrees for the top/left/bottom/right edge up (default 0,90,180,270: CGDisplayRotation's sense, 90 = the
 //                              panel's left edge up)
 //   sm8750-rotate-settle=MS (600), -interval=MS (1000), -detach=MS (1500)   the policy's times (AutoRotate.h)
@@ -25,7 +26,8 @@
 //   sm8750-rotate-test=1        the edge from the preference TestEdge instead of Sm8750Sensors (a test of everything but the sensor)
 // The user's rotation lock (ErhaiStatus's Lock Rotation sets it the same way): `defaults write org.erhai.sm8750-rotated Locked
 // -bool true`, then `notifyutil -p org.erhai.sm8750-rotated.prefs` (or SIGHUP). Command line, for the USB root shell: --probe
-// (what it sees; changes nothing), --set DEGREES [--touch] (one rotation, read back), --level N (instead of the boot argument),
+// (what it sees; changes nothing), --set DEGREES [--touch] (one rotation, read back; --touch also tells ErhaiTouch and
+// ErhaiAudio; the exit status is the display result), --level N (instead of the boot argument),
 // --stderr (the log on stderr too).
 // Log: os_log subsystem org.erhai.sm8750-rotated (`log show --last 5m --predicate 'subsystem == "org.erhai.sm8750-rotated"'`).
 // Build: tooling/k27/build-sm8750-rotated.sh (the host tests, then arm64, ad-hoc signed by the linker).
@@ -58,6 +60,7 @@
 #define COVER_PROPERTY "erhai-keyboard-attached"
 #define DISPLAY_POWER_PROPERTY "sm8750-display-power"
 #define DISPLAY_MESSAGES_PROPERTY "sm8750-display-power-messages"
+#define SPEAKER_PROPERTY "erhai-speaker-rotation"
 #define UA_DOMAIN CFSTR("com.apple.universalaccess")
 #define LOGINWINDOW_DOMAIN CFSTR("com.apple.loginwindow")
 #define SCREEN_LOCKED_NOTIFICATION CFSTR("com.apple.screenIsLocked")
@@ -335,7 +338,8 @@ typedef struct {
     io_iterator_t matching;
 } Watched;
 static Watched gSensors = {"Sm8750Sensors", 0, 0, 0}, gKeyboard = {"ErhaiKeyboard", 0, 0, 0},
-               gTouch = {"ErhaiTouchHID", 0, 0, 0}, gDisplay = {"NativeGopDisplay", 0, 0, 0};
+               gTouch = {"ErhaiTouchHID", 0, 0, 0}, gDisplay = {"NativeGopDisplay", 0, 0, 0},
+               gAudio = {"ErhaiAudio", 0, 0, 0};
 static IONotificationPortRef gPort;
 
 static int readNumber(io_service_t s, const char *key, long *out)
@@ -394,6 +398,18 @@ static int pushTouch(int degrees)
     }
     if (failures == 3) note("ErhaiTouch did not take %d degrees three times: not told again until the rotation changes", degrees);
     return 1;
+}
+
+// Compared with the angle ErhaiAudio has, not one remembered here: another session's agent may have written it since.
+static void syncAudio(CGDirectDisplayID display, int shown)
+{
+    long current;
+    if (!gAudio.service || !display || !CGDisplayIsBuiltin(display) || shown < 0 || !onConsole()) return;
+    if (readNumber(gAudio.service, SPEAKER_PROPERTY, &current) && current == shown) return;
+    CFNumberRef n = CFNumberCreate(NULL, kCFNumberIntType, &shown);
+    const kern_return_t kr = IORegistryEntrySetCFProperty(gAudio.service, CFSTR(SPEAKER_PROPERTY), n);
+    CFRelease(n);
+    note("ErhaiAudio told %d degrees: %s (%#x)", shown, kr == KERN_SUCCESS ? "taken" : "REFUSED", kr);
 }
 
 // ------------------------------------------------------------------------------------------------------------- the policy
@@ -459,6 +475,7 @@ static void runPolicy(void)
             gLastShown = shown;
         }
         if (shown >= 0) par_observed(&gAgent, shown, now);
+        if (gLevel >= 3) syncAudio(display, shown);
         const int can = gLevel >= 2 && gMp.ready && displayAwake(display) && onConsole();
         lastCan = can;
         const ParDecision d = par_step(&gAgent, now, can);
@@ -579,6 +596,7 @@ static void interest(void *ctx, io_service_t service, natural_t type, void *argu
         IOObjectRelease(w->service);
         w->interest = w->service = 0;
     }
+    if (w == &gAudio) return;
     if (gRunning && (type == kIOMessageServicePropertyChange || type == kIOMessageServiceIsTerminated))
         refreshPolicy(0, 1, (w == &gSensors && type == kIOMessageServiceIsTerminated) || w == &gDisplay);
 }
@@ -667,6 +685,10 @@ static void probe(void)
            readNumber(gTouch.service, PAT_PROPERTY, &v) ? (v == 0 ? "0" : v == 90 ? "90" : v == 180 ? "180" : v == 270 ? "270" : "?") : "absent");
     printf("  NativeGopDisplay: %s, %s %s\n", gDisplay.service ? "found" : "not found", DISPLAY_POWER_PROPERTY,
            readNumber(gDisplay.service, DISPLAY_POWER_PROPERTY, &v) ? (v ? "1 (on)" : "0 (off)") : "absent");
+    if (gAudio.service)
+        printf("  ErhaiAudio: found, %s %s\n", SPEAKER_PROPERTY,
+               readNumber(gAudio.service, SPEAKER_PROPERTY, &v) ? (v == 0 ? "0" : v == 90 ? "90" : v == 180 ? "180" : v == 270 ? "270" : "?") : "absent (route uses 0)");
+    else printf("  ErhaiAudio: not found\n");
     int loginWindow = 0, screenLocked = 0;
     querySession(&loginWindow, &screenLocked);
     const int stockOsk = stockVirtualKeyboardEnabled(loginWindow);
@@ -685,13 +707,16 @@ static int setOnce(int degrees, int touch)
         printf("sm8750-rotated --set %d: display %#x at %d degrees: NOT asked: %s\n", degrees, d, before, why);
         return 1;
     }
-    int shown = before;
+    int shown = degreesShown(d);
     for (int i = 0; i < 30 && shown != degrees; ++i) {
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, false);
         shown = degreesShown(d);
     }
     printf("sm8750-rotated --set %d: display %#x %d -> %d degrees: %s\n", degrees, d, before, shown, shown == degrees ? "shown" : "NOT shown in 3 s");
-    if (touch) pushTouch(shown);
+    if (touch && shown >= 0) {
+        pushTouch(shown);
+        syncAudio(d, shown);
+    }
     return shown == degrees ? 0 : 1;
 }
 
@@ -726,6 +751,7 @@ int main(int argc, char **argv)
         watch(&gKeyboard);
         watch(&gTouch);
         watch(&gDisplay);
+        watch(&gAudio);
         reloadPrefs();
         if (doProbe) {
             probe();
@@ -746,7 +772,7 @@ int main(int argc, char **argv)
         id display = mpDisplay(d);
         note("start: level %d (%s), map %u/%u/%u/%u, settle %u ms, interval %u ms, detach hold %u ms, cover %s; display %#x (vendor %#x "
              "model %#x) at %d degrees; backend %s (canChangeOrientation %d, hasRotationSensor %d)%s",
-             gLevel, gLevel == 1 ? "observe" : gLevel == 2 ? "rotate" : "rotate + touch", (unsigned)config.rot.degrees[0],
+             gLevel, gLevel == 1 ? "observe" : gLevel == 2 ? "rotate" : "rotate + touch + speakers", (unsigned)config.rot.degrees[0],
              (unsigned)config.rot.degrees[1], (unsigned)config.rot.degrees[2], (unsigned)config.rot.degrees[3], config.rot.settle_ms, config.rot.min_interval_ms, config.detach_hold_ms,
              config.cover_lock == PAR_LOCK_HOLD ? "held at 0 while attached" : config.cover_lock == PAR_LOCK_AT_ATTACH ? "0 at attach" : "ignored",
              d, CGDisplayVendorNumber(d), CGDisplayModelNumber(d), degreesShown(d), gMp.why, mpBool(display, gMp.can, -1),

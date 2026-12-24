@@ -324,7 +324,7 @@ IOReturn A830Cp::startRing(uint64_t ring_iova,uint64_t ring_bytes,uint64_t mempt
     if(!s)s=write(A830CpStepRing,regs.cntl,cntl);
     if(!s)s=write64(A830CpStepRing,regs.base,ring_iova);
     if(!s)s=barrier(A830CpStepRing);
-    if(!s)s=read(A830CpStepRing,regs.rptr,&record_.rptr_at_start);
+    if(!s)s=read(A830CpStepRing,A8XX_CP_RB_RPTR,&record_.rptr_at_start);
     if(!s)s=read(A830CpStepRing,regs.wptr,&record_.wptr_at_start);
     return s;
 }

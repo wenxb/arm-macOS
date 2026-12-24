@@ -47,6 +47,7 @@ struct Facts {
     bool stop = false;               // the driver is stopping
     bool inputSuspend = false;       // runtime test hold: keep buck input suspended
     PumpStatus pump;                 // the charge pump session's last report
+    struct { uint32_t seen = 0, mv = 0, ma = 0; } pumpInput; // reported less often than status
 };
 
 struct Source {

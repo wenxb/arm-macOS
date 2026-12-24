@@ -13,10 +13,8 @@ that may or may not be a defect, does not affect the exit status, and goes to th
 rewrite the commits and run it again until none is left. The host tests of tests/host-tests.toml that the commits
 touch run per commit in a temporary worktree; an input they need that is pinned in pins/ is fetched into
 ~/.cache/onepluspad-2pro-macos, and a NOTE line names a test skipped because this host lacks an input no public host
-can fetch. On a macOS host, only tests whose needs carry macos in INPUTS run (all of them at HEAD and touched ones at
-earlier commits), each test's result is logged, and a missing macos input fails rather than skipping. --release, for a
-version, adds the release gate (version, changelog, pending documentation), runs every host test once at HEAD instead,
-and fails on every skipped test except those only a macOS host can run.
+can fetch. --release, for a version, adds the release gate (version, changelog, pending documentation), runs every host
+test once at HEAD instead, and fails on every skipped test.
 
 The second form prints the prompt of the adversarial self-review: the rules of CONTRIBUTING.en.md, the prompt of
 .github/review-prompt.md, the pull request description, the CHECK lines, the commits and the diff. Give its whole
@@ -45,7 +43,7 @@ import tomllib
 
 GATES = ('merge', 'message', 'hygiene', 'docs', 'series', 'dead', 'template', 'ai', 'tests', 'arch', 'pins', 'source',
          'history', 'size', 'release', 'plan')
-LEVELS = ('FAIL', 'PASS', 'NOTE', 'CHECK')
+LEVELS = ('FAIL', 'NOTE', 'CHECK')
 CODE = {'.c', '.cc', '.cpp', '.h', '.hpp', '.m', '.mm', '.py', '.sh', '.S', '.swift'}
 C_FAMILY = {'.c', '.cc', '.cpp', '.h', '.hpp'}
 HASH_COMMENT = {'.py', '.sh'}
@@ -1083,11 +1081,11 @@ def check_patch_series(head):
             by_version[version].add(rel)
     for version in sorted(versions):
         _check_series_dir(head, f'kernel/patches/{version}', by_version[version])
-    for prefix in ('userland/metal/patches', 'userland/turnip/patches'):
-        items = (git('ls-tree', '-r', '--name-only', head, prefix, check=False) or '').splitlines()
-        files = {p[len(prefix) + 1:] for p in items if p.startswith(prefix + '/') and p.endswith('.patch')}
-        if files or git('cat-file', '-e', f'{head}:{prefix}/series', check=False) is not None:
-            _check_series_dir(head, prefix, files)
+    prefix = 'userland/metal/mesa'
+    items = (git('ls-tree', '-r', '--name-only', head, prefix, check=False) or '').splitlines()
+    files = {p[len(prefix) + 1:] for p in items if p.startswith(prefix + '/') and p.endswith('.patch')}
+    if files or git('cat-file', '-e', f'{head}:{prefix}/series', check=False) is not None:
+        _check_series_dir(head, prefix, files)
 
 
 def design_issue_value(text):
@@ -1178,16 +1176,14 @@ def check_ai_disclosure(body_path, commits):
 HEREDOC = re.compile(r'<<-?\s*([\'"]?)(\w+)\1')
 # What a host test can name in "needs": how to obtain each input is the checker's, so a commit from before an input
 # was described is tested like a new one; which commit to fetch is the tested commit's, from its own pins/. An input
-# with a pin is a git object store fetched with that commit; one without is set by a host that has it, and only one
-# marked macos may be missing on the host of a release.
+# with a pin is a git object store fetched with that commit; one without is set by a host that has it, as that of a
+# release does.
 INPUTS = {
-    'MESA_SOURCE': {'pin': ('pins/kernel-build.lock.toml', 'mesa'), 'about': 'a git store of the pinned Mesa commit'},
-    'METAL2VULKAN_SOURCE': {'pin': ('pins/metal2vulkan.lock.toml', 'source'),
-                            'about': 'a git store of the pinned metal2vulkan commit'},
-    'BUILD': {'about': 'tools/build output: its driver inputs hold the Metal headers of the macOS SDK, which Apple '
-                       'serves only after a sign-in'},
-    'METAL_SDK': {'macos': True,
-                  'about': 'macOS SDK for xcrun: the test builds and runs against AppKit or Metal, which only macOS has'},
+    'METAL_MESA_SOURCE': {'pin': ('pins/mesa.lock.toml', 'source'), 'about': "a git store of TurnipMetal's Mesa commit"},
+    'MACOS_SHARED_CACHE': {'about': 'the directory of dyld_shared_cache_arm64e in the macOS this project installs'},
+    'METAL_DRIVER': {'about': 'TurnipMetal as tools/build-support/metal_driver.py links it from the tested commit'},
+    'KERNEL_COLLECTION': {'about': 'the kernel collection tools/build links from the tested commit, with its .natives.json beside it'},
+    'METAL_COMPILER_LAB': {'about': 'what tests/metal/compiler/build.py builds from the tested commit'},
 }
 
 
@@ -1243,15 +1239,8 @@ def fetch_input(rev, name, pin):
     return str(store)
 
 
-def is_macos_test(test):
-    return any(INPUTS.get(need, {}).get('macos') for need in test.get('needs', []))
-
-
 def check_tests(commits, diffs, release):
     # A pull request runs what each commit touches, at that commit; a release runs every test once, at the tree it ships.
-    # On a macOS host, only tests whose needs carry macos run (every such test at HEAD, plus touched ones earlier).
-    macos_host = sys.platform == 'darwin'
-    head_rev = commits[-1][0] if commits else None
     jobs, skipped, fetched = [], defaultdict(list), {}
     for rev, short, _ in commits[-1:] if release else commits:
         text = git('show', f'{rev}:tests/host-tests.toml', check=False)
@@ -1260,11 +1249,7 @@ def check_tests(commits, diffs, release):
         table = tomllib.loads(text)
         changed = {p for f in diffs[rev] for p in (f.old, f.new)}
         for test in table.get('test', []):
-            touched = any(p.startswith(tuple(test['paths'])) for p in changed)
-            if macos_host:
-                if not is_macos_test(test) or (not release and rev != head_rev and not touched):
-                    continue
-            elif not release and not touched:
+            if not release and not any(p.startswith(tuple(test['paths'])) for p in changed):
                 continue
             env, missing = {}, []
             for need in test.get('needs', []):
@@ -1286,14 +1271,12 @@ def check_tests(commits, diffs, release):
                 continue
             if missing:
                 why = '; '.join(f'{n}: {INPUTS.get(n, {}).get("about", "not described")}' for n in missing)
-                fatal = ((macos_host and any(INPUTS.get(n, {}).get('macos') for n in missing))
-                         or (release and not all(INPUTS.get(n, {}).get('macos') for n in missing)))
-                skipped[test['name'], ', '.join(missing), why, fatal].append(short)
+                skipped[test['name'], ', '.join(missing), why].append(short)
             else:
                 jobs.append((rev, short, test, env))
-    for (name, missing, why, fatal), shorts in skipped.items():
-        report('FAIL' if fatal else 'NOTE', 'tests', name, f'skipped at {", ".join(shorts)}: this host has no {why}; '
-               f'set {missing} to run it' + ('; a release runs every test a Linux host can' if fatal else ''))
+    for (name, missing, why), shorts in skipped.items():
+        report('FAIL' if release else 'NOTE', 'tests', name, f'skipped at {", ".join(shorts)}: this host has no {why}; '
+               f'set {missing} to run it' + ('; a release runs every test' if release else ''))
     global tests_run
     tests_run = len(jobs)
     if not jobs:
@@ -1330,8 +1313,6 @@ def check_tests(commits, diffs, release):
                     tail = '\n    '.join(output.rstrip().splitlines()[-20:])
                     report('FAIL', 'tests', f'{short}:{test["name"]}', f'exited with {code}; fix the code (not the test) '
                            f'until it passes. Last lines:\n    {tail}')
-                elif macos_host:
-                    report('PASS', 'tests', f'{short}:{test["name"]}', 'ok')
         if release:
             report('NOTE', 'tests', 'slowest', ', '.join(f'{name} {seconds:.0f} s' for seconds, name in sorted(took)[-5:][::-1]))
     finally:

@@ -12,6 +12,7 @@ static inline int erhaiCameraFrameValid(const Sm8750CameraLiveFrame *f, size_t r
 {
   if (!f) return 0;
   if (f->version != kSm8750CameraLiveVersion || f->slot >= kSm8750CameraSlots) return 0;
+  if (!erhaiIspSensorParams(f->sensor)) return 0;
   if (f->width < 8u || f->height < 8u || (f->width & 3u) != 0u || (f->height & 1u) != 0u) return 0;
   if (f->bayer >= 4u || f->black >= 1023u) return 0;
   if (f->stride < (uint64_t)(f->width / 4u) * 5u) return 0;
@@ -73,5 +74,11 @@ static inline int erhaiCameraRenderBgra(const Sm8750CameraLiveFrame *f,
                                         uint8_t *bgra, size_t bgraStride,
                                         uint32_t dstW, uint32_t dstH)
 {
-  return erhaiCameraRenderBgraEx(f, raw, rawAvail, lin, linCap, awb, bgra, bgraStride, dstW, dstH, 0);
+  if (!raw || !lin || !awb || !bgra || !erhaiCameraFrameValid(f, rawAvail)) return -1;
+  if (dstW < 4u || dstH < 4u || (dstW & 1u) != 0u || (dstH & 1u) != 0u) return -1;
+  if (bgraStride < (uint64_t)dstW * 4u) return -1;
+  const float sensorGain = erhaiIspSensorGain(f->gain, f->gainUnit);
+  return erhaiIspRenderSensor(f->sensor, raw, f->bytes, f->width, f->height, f->stride, f->bayer, f->black,
+                              lin, linCap, awb, sensorGain, NULL,
+                              0 /* BGRA */, bgra, bgraStride, NULL, 0, dstW, dstH);
 }

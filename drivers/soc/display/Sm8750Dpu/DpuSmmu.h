@@ -43,8 +43,9 @@ constexpr uint32_t cba2rOffset(unsigned n) { return 0x1800 + 4 * n; }
 constexpr uint32_t kSctlr = 0x000, kResume = 0x008, kTcr2 = 0x010, kTtbr0Lo = 0x020, kTtbr0Hi = 0x024, kTcr = 0x030, kMair0 = 0x038,
                    kMair1 = 0x03c, kFsr = 0x058, kFarLo = 0x060, kFarHi = 0x064, kFsynr0 = 0x068, kTlbival = 0x608,
                    kTlbiAll = 0x618, kTlbiipas2l = 0x638, kTlbSync = 0x7f0, kTlbStatus = 0x7f4;
-// SCTLR: M translation, CFRE fault reporting (abort), CFIE fault interrupt, CFCFG 1 stall / 0 terminate.
-constexpr uint32_t kSctlrM = 1u << 0, kSctlrCfre = 1u << 5, kSctlrCfie = 1u << 6, kSctlrCfcfg = 1u << 7;
+// SCTLR: M translation, CFRE fault reporting (abort), CFIE fault interrupt, CFCFG 1 stall / 0 terminate, HUPCF 1: the accesses after
+// a fault are served although its status has not been cleared (0: every one of them is terminated, a black panel).
+constexpr uint32_t kSctlrM = 1u << 0, kSctlrCfre = 1u << 5, kSctlrCfie = 1u << 6, kSctlrCfcfg = 1u << 7, kSctlrHupcf = 1u << 8;
 // FSR: TF 1, AFF 2, PF 3, EF 4, TLBMCF 5, TLBLKF 6, ASF 7, UUT 8, SS 30 (a stalled transaction), MULTI 31; write one to clear.
 constexpr uint32_t kFsrFaults = 0xc00001feu, kFsrSs = 1u << 30;
 // TCR (VA64): T0SZ 5:0, IRGN0 9:8, ORGN0 11:10, SH0 13:12, TG0 15:14 (0 = 4 KiB), EPD1 23; for stage 2 also SL0 7:6, PS 18:16.
@@ -291,7 +292,8 @@ inline BankPlan planBank(const SmmuSurvey &s, uint32_t idr0, uint32_t idr2, bool
   return p;
 }
 
-// What the bank is set to: our table, translation on, faults reported and terminated (never a stalled display fetch).
+// What the bank is set to: our table, translation on, a fault reported and terminated (never a stalled display fetch) and that access's
+// alone (HUPCF, as Linux qcom_adreno_smmu_write_sctlr keeps the GPU going).
 inline BankRegs wantRegs(const BankPlan &p, const BankRegs &found, uint64_t tablePa)
 {
   BankRegs w = found;
@@ -304,7 +306,7 @@ inline BankRegs wantRegs(const BankPlan &p, const BankRegs &found, uint64_t tabl
   } else {
     w.tcr = tcrS2(p.pasize);
   }
-  w.sctlr = (found.sctlr & ~kSctlrCfcfg) | kSctlrM | kSctlrCfre | kSctlrCfie;
+  w.sctlr = (found.sctlr & ~kSctlrCfcfg) | kSctlrM | kSctlrCfre | kSctlrCfie | kSctlrHupcf;
   return w;
 }
 constexpr uint16_t installedAsid(uint32_t ttbr0hi) { return uint16_t(ttbr0hi >> 16); }

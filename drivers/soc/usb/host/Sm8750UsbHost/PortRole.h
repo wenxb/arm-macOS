@@ -113,7 +113,7 @@ struct PortSession {
   bool counted = false;              // the presence word was read
   uint32_t detaches = 0;             // its detach count then
 
-  // One pass: the snapshot's freshness, its view and the presence word as read (UsbcPresence::read; nullptr: not published yet).
+  // One pass: the snapshot's freshness, its view and the presence word as read (nullptr: not published yet).
   // Whether a detach came since the last pass.
   bool follow(bool fresh, const PortView &v, const uint32_t *presence)
   {

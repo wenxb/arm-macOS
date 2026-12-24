@@ -3,6 +3,7 @@
 // Bridges Sm8750CameraUserClient ABI 2 live RAW10 frames directly into
 // IOSurface-backed BT.709 420v / BGRA CMSampleBuffers for macOS apps.
 
+#import <AVFoundation/AVError.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreMedia/CoreMedia.h>
@@ -29,12 +30,20 @@ enum {
   kErhaiFormatCount = 4,
 };
 
-// SC820CS live mode streams at fixed 30 fps (drivers/soc/camera/SmartSens.h, CameraTables.h).
+// SC1300CS (2104x1560) and SC820CS (1632x1224) 2x2 binned live modes stream at fixed 30.0 fps
+// (drivers/soc/camera/SmartSens.h, CameraTables.h).
 enum {
   kErhaiFps = 30,
   kErhaiPoolBuffers = 24,
   kErhaiTransportBuiltIn = 'bltn', // kIOAudioDeviceTransportTypeBuiltIn
+  kErhaiTransportOther = 'othr',   // kIOAudioDeviceTransportTypeOther
 };
+
+typedef struct {
+  io_connect_t conn;
+  mach_vm_address_t ringAddr;
+  mach_vm_size_t ringLen;
+} ErhaiLiveSession;
 
 typedef struct {
   uint32_t width;
@@ -378,69 +387,124 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
   return [self isActiveGeneration:gen];
 }
 
-- (void)captureLoopForGeneration:(uint64_t)gen
+- (BOOL)openLiveSession:(ErhaiLiveSession *)outSession error:(NSError **)outError
+{
+  memset(outSession, 0, sizeof(*outSession));
+  io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("Sm8750Camera"));
+  if (!service) {
+    os_log_error(gLog, "Sm8750Camera IOService not found");
+    if (outError) {
+      *outError = [NSError errorWithDomain:NSOSStatusErrorDomain code:AVErrorDeviceNotConnected userInfo:nil];
+    }
+    return NO;
+  }
+
+  io_connect_t conn = 0;
+  kern_return_t kr = IOServiceOpen(service, mach_task_self(), 0, &conn);
+  IOObjectRelease(service);
+  if (kr != KERN_SUCCESS || !conn) {
+    os_log_error(gLog, "Sm8750Camera IOServiceOpen failed: 0x%x", kr);
+    if (outError) {
+      const NSInteger code = (kr == kIOReturnNoMemory) ? AVErrorOutOfMemory : AVErrorUnknown;
+      *outError = [NSError errorWithDomain:NSOSStatusErrorDomain code:code userInfo:nil];
+    }
+    return NO;
+  }
+
+  const uint32_t antiBandingHz = erhaiPreferredAntiBandingHz();
+  kern_return_t propKr = IOConnectSetCFProperty(conn, CFSTR("AntiBandingHz"), (__bridge CFNumberRef)@(antiBandingHz));
+  if (propKr != KERN_SUCCESS) {
+    os_log(gLog, "AntiBandingHz=%u property not applied (0x%x); continuing with kernel default", antiBandingHz, propKr);
+  }
+
+  Sm8750CameraLiveStartArgs startArgs = {kSm8750CameraLiveVersion, _sensor};
+  kr = IOConnectCallStructMethod(conn, kSm8750CameraLiveStart, &startArgs, sizeof(startArgs), NULL, NULL);
+  if (kr != KERN_SUCCESS) {
+    IOServiceClose(conn);
+    NSInteger code = AVErrorUnknown;
+    if (kr == kIOReturnBusy) {
+      code = AVErrorDeviceInUseByAnotherApplication;
+      os_log(gLog, "kSm8750CameraLiveStart(sensor=%u) busy (0x%x): driver live stream unavailable", _sensor, kr);
+    } else {
+      if (kr == kIOReturnNoMemory) code = AVErrorOutOfMemory;
+      os_log_error(gLog, "kSm8750CameraLiveStart(sensor=%u) failed: 0x%x", _sensor, kr);
+    }
+    if (outError) {
+      *outError = [NSError errorWithDomain:NSOSStatusErrorDomain code:code userInfo:nil];
+    }
+    return NO;
+  }
+
+  mach_vm_address_t ringAddr = 0;
+  mach_vm_size_t ringLen = 0;
+  kr = IOConnectMapMemory64(conn, kSm8750CameraMemoryRing, mach_task_self(), &ringAddr, &ringLen,
+                            kIOMapAnywhere | kIOMapReadOnly);
+  if (kr != KERN_SUCCESS || !ringAddr) {
+    os_log_error(gLog, "IOConnectMapMemory64(ring) failed: 0x%x", kr);
+    Sm8750CameraLiveStatus st = {0};
+    size_t stSize = sizeof(st);
+    IOConnectCallStructMethod(conn, kSm8750CameraLiveStop, NULL, 0, &st, &stSize);
+    IOServiceClose(conn);
+    if (outError) {
+      const NSInteger code = (kr == kIOReturnNoMemory) ? AVErrorOutOfMemory : AVErrorUnknown;
+      *outError = [NSError errorWithDomain:NSOSStatusErrorDomain code:code userInfo:nil];
+    }
+    return NO;
+  }
+
+  outSession->conn = conn;
+  outSession->ringAddr = ringAddr;
+  outSession->ringLen = ringLen;
+  return YES;
+}
+
+- (void)closeLiveSession:(ErhaiLiveSession *)session
+                    sent:(uint64_t)sessionSent
+                  stopOk:(BOOL *)outStopOk
+                hwUnsafe:(BOOL *)outHwUnsafe
+            streamFailed:(BOOL *)outStreamFailed
+{
+  Sm8750CameraLiveStatus st = {0};
+  size_t stSize = sizeof(st);
+  kern_return_t kr = IOConnectCallStructMethod(session->conn, kSm8750CameraLiveStop, NULL, 0, &st, &stSize);
+  IOConnectUnmapMemory64(session->conn, kSm8750CameraMemoryRing, mach_task_self(), session->ringAddr);
+  IOServiceClose(session->conn);
+  memset(session, 0, sizeof(*session));
+  os_log(gLog,
+         "ABI 2 live stream stopped sensor=%u sent=%llu stopRc=0x%x state=%u step=%u cleanOff=%u produced=%llu dropped=%llu",
+         _sensor, (unsigned long long)sessionSent, kr, st.state, st.failedStep, st.cleanOff,
+         (unsigned long long)st.produced, (unsigned long long)st.dropped);
+
+  // Fail closed: stop immediately on unconfirmed teardown, hardware/SMMU/guard fault, or failed sensor stream.
+  const BOOL stopOk = (kr == KERN_SUCCESS && stSize == sizeof(st));
+  const BOOL hwUnsafe = (!stopOk || !st.cleanOff || st.guardFault || st.smmuFault);
+  const BOOL streamFailed = (stopOk && (st.state == kSm8750CameraFailed || st.failedStep != 0));
+  if (outStopOk) *outStopOk = stopOk;
+  if (outHwUnsafe) *outHwUnsafe = hwUnsafe;
+  if (outStreamFailed) *outStreamFailed = streamFailed;
+}
+
+- (void)captureLoopForGeneration:(uint64_t)gen initialSession:(ErhaiLiveSession)initialSession
 {
   uint16_t *linBuf = NULL;
   size_t linCap = 0;
   ErhaiIspDenoiseBuf denoiseBuf = {0};
   uint64_t totalSent = 0;
   uint64_t lastPtsNs = 0;
-  unsigned consecutiveOpenFailures = 0;
   unsigned consecutiveReconnects = 0;
-  // Bounded busy/reconnect caps matching Sm8750CameraABI.h / Sm8750Camera.cpp 4000 ms live-stop window (8 x 500 ms).
-  const unsigned kMaxOpenRetries = 8u;
   const unsigned kMaxReconnects = 3u;
+  ErhaiLiveSession session = initialSession;
+  BOOL haveSession = (session.conn != 0);
 
   while ([self isActiveGeneration:gen]) {
     @autoreleasepool {
-    io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("Sm8750Camera"));
-    if (!service) {
-      os_log_error(gLog, "Sm8750Camera IOService not found");
-      break;
+    if (!haveSession) {
+      if (![self openLiveSession:&session error:NULL]) break;
+      haveSession = YES;
     }
-
-    io_connect_t conn = 0;
-    kern_return_t kr = IOServiceOpen(service, mach_task_self(), 0, &conn);
-    IOObjectRelease(service);
-    if (kr != KERN_SUCCESS || !conn) {
-      os_log_error(gLog, "Sm8750Camera IOServiceOpen failed: 0x%x", kr);
-      break;
-    }
-
-    const uint32_t antiBandingHz = erhaiPreferredAntiBandingHz();
-    kern_return_t propKr = IOConnectSetCFProperty(conn, CFSTR("AntiBandingHz"), (__bridge CFNumberRef)@(antiBandingHz));
-    if (propKr != KERN_SUCCESS) {
-      os_log(gLog, "AntiBandingHz=%u property not applied (0x%x); continuing with kernel default", antiBandingHz, propKr);
-    }
-
-    Sm8750CameraLiveStartArgs startArgs = {kSm8750CameraLiveVersion, _sensor};
-    kr = IOConnectCallStructMethod(conn, kSm8750CameraLiveStart, &startArgs, sizeof(startArgs), NULL, NULL);
-    if (kr != KERN_SUCCESS) {
-      IOServiceClose(conn);
-      if (kr == kIOReturnBusy && ++consecutiveOpenFailures <= kMaxOpenRetries) {
-        if (consecutiveOpenFailures == 1u || consecutiveOpenFailures == kMaxOpenRetries) {
-          os_log(gLog, "kSm8750CameraLiveStart(sensor=%u) busy (attempt %u/%u), retrying", _sensor,
-                 consecutiveOpenFailures, kMaxOpenRetries);
-        }
-        if ([self sleepInterruptibleMs:500u generation:gen]) continue;
-        break;
-      }
-      os_log_error(gLog, "kSm8750CameraLiveStart(sensor=%u) failed: 0x%x", _sensor, kr);
-      break;
-    }
-
-    mach_vm_address_t ringAddr = 0;
-    mach_vm_size_t ringLen = 0;
-    kr = IOConnectMapMemory64(conn, kSm8750CameraMemoryRing, mach_task_self(), &ringAddr, &ringLen,
-                              kIOMapAnywhere | kIOMapReadOnly);
-    if (kr != KERN_SUCCESS || !ringAddr) {
-      os_log_error(gLog, "IOConnectMapMemory64(ring) failed: 0x%x", kr);
-      Sm8750CameraLiveStatus st = {0};
-      size_t stSize = sizeof(st);
-      IOConnectCallStructMethod(conn, kSm8750CameraLiveStop, NULL, 0, &st, &stSize);
-      IOServiceClose(conn);
-      break;
-    }
+    const io_connect_t conn = session.conn;
+    const mach_vm_address_t ringAddr = session.ringAddr;
+    const mach_vm_size_t ringLen = session.ringLen;
 
     os_log(gLog, "ABI 2 live stream started sensor=%u ring=%llu bytes", _sensor, (unsigned long long)ringLen);
 
@@ -458,7 +522,7 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
       @autoreleasepool {
         Sm8750CameraLiveFrame f = {0};
         size_t fSize = sizeof(f);
-        kr = IOConnectCallStructMethod(conn, kSm8750CameraLiveWait, NULL, 0, &f, &fSize);
+        kern_return_t kr = IOConnectCallStructMethod(conn, kSm8750CameraLiveWait, NULL, 0, &f, &fSize);
         if (kr == kIOReturnTimeout) continue;
         if (kr != KERN_SUCCESS) {
           if ((kr == kIOReturnNotOpen || kr == kIOReturnAborted) && [self isActiveGeneration:gen]) {
@@ -472,6 +536,7 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
 
         const uint64_t offset = (uint64_t)f.slot * kSm8750CameraSlotBytes;
         const BOOL valid = (fSize == sizeof(f) && f.version == kSm8750CameraLiveVersion &&
+                            f.sensor == _sensor && erhaiIspSensorParams(f.sensor) != NULL &&
                             f.slot < kSm8750CameraSlots && f.width >= 8 && f.height >= 8 &&
                             (f.width & 3u) == 0 && (f.height & 1u) == 0 && f.bayer < 4u && f.black < 1023u &&
                             f.stride >= (uint64_t)(f.width / 4u) * 5u &&
@@ -558,7 +623,6 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
                   CFRelease(sb);
                   ++sessionSent;
                   ++totalSent;
-                  consecutiveOpenFailures = 0;
                   consecutiveReconnects = 0;
                   if (sessionSent == 1 || (sessionSent % 150) == 0) {
                     os_log_debug(gLog,
@@ -599,25 +663,20 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
       }
     }
 
-    Sm8750CameraLiveStatus st = {0};
-    size_t stSize = sizeof(st);
-    kr = IOConnectCallStructMethod(conn, kSm8750CameraLiveStop, NULL, 0, &st, &stSize);
-    IOConnectUnmapMemory64(conn, kSm8750CameraMemoryRing, mach_task_self(), ringAddr);
-    IOServiceClose(conn);
-    os_log(gLog, "ABI 2 live stream stopped sensor=%u sent=%llu stopRc=0x%x state=%u step=%u cleanOff=%u produced=%llu dropped=%llu",
-           _sensor, (unsigned long long)sessionSent, kr, st.state, st.failedStep, st.cleanOff,
-           (unsigned long long)st.produced, (unsigned long long)st.dropped);
+    BOOL hwUnsafe = NO, streamFailed = NO;
+    [self closeLiveSession:&session sent:sessionSent stopOk:NULL hwUnsafe:&hwUnsafe streamFailed:&streamFailed];
+    haveSession = NO;
 
-    // Fail closed: stop immediately on unconfirmed teardown, hardware/SMMU/guard fault, or failed sensor stream.
-    const BOOL stopOk = (kr == KERN_SUCCESS && stSize == sizeof(st));
-    const BOOL hwUnsafe = (!stopOk || !st.cleanOff || st.guardFault || st.smmuFault);
-    const BOOL streamFailed = (stopOk && (st.state == kSm8750CameraFailed || st.failedStep != 0));
     if (needReconnect && !hwUnsafe && !streamFailed &&
         ++consecutiveReconnects <= kMaxReconnects && [self isActiveGeneration:gen]) {
       if ([self sleepInterruptibleMs:350u generation:gen]) continue;
     }
     break;
     }
+  }
+
+  if (haveSession) {
+    [self closeLiveSession:&session sent:0 stopOk:NULL hwUnsafe:NULL streamFailed:NULL];
   }
 
   free(linBuf);
@@ -629,14 +688,15 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
 
 - (BOOL)startStreamAndReturnError:(NSError **)outError
 {
-  (void)outError;
   @synchronized(_lifecycleLock) {
     if (atomic_load(&_activeGen) != 0) return YES;
+    ErhaiLiveSession session = {0};
+    if (![self openLiveSession:&session error:outError]) return NO;
     const uint64_t gen = ++_nextGen;
     os_log(gLog, "startStream sensor=%u gen=%llu", _sensor, (unsigned long long)gen);
     atomic_store(&_activeGen, gen);
     dispatch_group_async(_captureGroup, _captureQueue, ^{
-      [self captureLoopForGeneration:gen];
+      [self captureLoopForGeneration:gen initialSession:session];
     });
   }
   return YES;
@@ -671,18 +731,27 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
 - (instancetype)initWithLocalizedName:(NSString *)name
                              deviceID:(NSUUID *)deviceID
                              streamID:(NSUUID *)streamID
-                               sensor:(uint32_t)sensor;
+                               sensor:(uint32_t)sensor
+                        transportType:(uint32_t)transportType
+                    canBeDefaultInput:(BOOL)canBeDefaultInput;
 @end
 
-@implementation ErhaiCameraDeviceSource
+@implementation ErhaiCameraDeviceSource {
+  uint32_t _transportType;
+  BOOL _canBeDefaultInput;
+}
 
 - (instancetype)initWithLocalizedName:(NSString *)name
                              deviceID:(NSUUID *)deviceID
                              streamID:(NSUUID *)streamID
                                sensor:(uint32_t)sensor
+                        transportType:(uint32_t)transportType
+                    canBeDefaultInput:(BOOL)canBeDefaultInput
 {
   self = [super init];
   if (!self) return nil;
+  _transportType = transportType;
+  _canBeDefaultInput = canBeDefaultInput;
   _device = [CMIOExtensionDevice deviceWithLocalizedName:name
                                                 deviceID:deviceID
                                           legacyDeviceID:deviceID.UUIDString
@@ -705,6 +774,7 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
       CMIOExtensionPropertyDeviceModel,
       CMIOExtensionPropertyDeviceTransportType,
       CMIOExtensionPropertyDeviceIsSuspended,
+      CMIOExtensionPropertyDeviceCanBeDefaultInputDevice,
       nil];
 }
 
@@ -715,8 +785,14 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
   CMIOExtensionDeviceProperties *p = [CMIOExtensionDeviceProperties devicePropertiesWithDictionary:@{}];
   if ([properties containsObject:CMIOExtensionPropertyDeviceModel]) p.model = @"OnePlus 13";
   if ([properties containsObject:CMIOExtensionPropertyDeviceTransportType])
-    p.transportType = @((uint32_t)kErhaiTransportBuiltIn);
+    p.transportType = @(_transportType);
   if ([properties containsObject:CMIOExtensionPropertyDeviceIsSuspended]) p.suspended = @NO;
+  if ([properties containsObject:CMIOExtensionPropertyDeviceCanBeDefaultInputDevice]) {
+    [p setPropertyState:[CMIOExtensionPropertyState
+                            propertyStateWithValue:@(_canBeDefaultInput)
+                                        attributes:CMIOExtensionPropertyAttributes.readOnlyPropertyAttribute]
+            forProperty:CMIOExtensionPropertyDeviceCanBeDefaultInputDevice];
+  }
   return p;
 }
 
@@ -731,9 +807,35 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
 
 // ----------------------------------------------------------------------------- Provider Source
 
+typedef struct {
+  NSString *__unsafe_unretained name;
+  NSString *__unsafe_unretained deviceUUID;
+  NSString *__unsafe_unretained streamUUID;
+  uint32_t sensor;
+  uint32_t transportType;
+  BOOL canBeDefaultInput;
+} ErhaiDeviceSpec;
+
+// AVFCapture enumerates DAL devices from an NSMutableDictionary keyed by uniqueID and picks the first
+// unsuspended 'bltn' device as defaultDeviceWithMediaType:AVMediaTypeVideo, CoreMediaIO consults
+// CMIOExtensionPropertyDeviceCanBeDefaultInputDevice for kCMIOHardwarePropertyDefaultInputDevice, and
+// Chromium ranks 'bltn' (APPLE_USB_OR_BUILT_IN) above 'othr' (OTHER_TRANSPORT). Marking Front Camera
+// 'bltn' + default-eligible and Back Camera 'othr' + non-default keeps Front Camera as the default on
+// a clean state while leaving Back Camera selectable in every app.
+static const ErhaiDeviceSpec kDevices[] = {
+    {@"前置摄像头", @"E4A10001-5C82-40C5-9001-000000000001", @"E4A10001-5C82-40C5-9002-000000000001",
+     kSm8750CameraFront, kErhaiTransportBuiltIn, YES},
+    {@"后置主摄", @"E4A10001-5C82-40C5-9001-000000000002", @"E4A10001-5C82-40C5-9002-000000000002",
+     kSm8750CameraRear, kErhaiTransportOther, NO},
+    {@"超广角摄像头", @"E4A10001-5C82-40C5-9001-000000000003", @"E4A10001-5C82-40C5-9002-000000000003",
+     kSm8750CameraUltrawide, kErhaiTransportOther, NO},
+    {@"长焦摄像头", @"E4A10001-5C82-40C5-9001-000000000004", @"E4A10001-5C82-40C5-9002-000000000004",
+     kSm8750CameraTele, kErhaiTransportOther, NO},
+};
+
 @interface ErhaiCameraProviderSource : NSObject <CMIOExtensionProviderSource>
 @property(nonatomic, strong) CMIOExtensionProvider *provider;
-@property(nonatomic, strong) NSArray<ErhaiCameraDeviceSource *> *devices;
+@property(nonatomic, strong) NSArray<ErhaiCameraDeviceSource *> *deviceSources;
 - (instancetype)initWithClientQueue:(dispatch_queue_t)clientQueue;
 @end
 
@@ -745,40 +847,28 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
   if (!self) return nil;
   _provider = [CMIOExtensionProvider providerWithSource:self clientQueue:clientQueue];
 
-  static const struct {
-    const char *name;
-    const char *devUuid;
-    const char *strUuid;
-    uint32_t sensor;
-  } kDevices[] = {
-      {"前置摄像头", "E4A10001-5C82-40C5-9001-000000000001", "E4A10001-5C82-40C5-9002-000000000001",
-       kSm8750CameraFront},
-      {"后置主摄", "E4A10001-5C82-40C5-9001-000000000002", "E4A10001-5C82-40C5-9002-000000000002",
-       kSm8750CameraRear},
-      {"超广角摄像头", "E4A10001-5C82-40C5-9001-000000000003", "E4A10001-5C82-40C5-9002-000000000003",
-       kSm8750CameraUltrawide},
-      {"长焦摄像头", "E4A10001-5C82-40C5-9001-000000000004", "E4A10001-5C82-40C5-9002-000000000004",
-       kSm8750CameraTele},
-  };
-
-  NSMutableArray<ErhaiCameraDeviceSource *> *list = [NSMutableArray arrayWithCapacity:4];
-  for (size_t i = 0; i < sizeof(kDevices) / sizeof(kDevices[0]); ++i) {
-    NSString *name = [NSString stringWithUTF8String:kDevices[i].name];
-    NSUUID *devId = [[NSUUID alloc] initWithUUIDString:[NSString stringWithUTF8String:kDevices[i].devUuid]];
-    NSUUID *strId = [[NSUUID alloc] initWithUUIDString:[NSString stringWithUTF8String:kDevices[i].strUuid]];
-    ErhaiCameraDeviceSource *dev = [[ErhaiCameraDeviceSource alloc] initWithLocalizedName:name
+  const NSUInteger deviceCount = sizeof(kDevices) / sizeof(kDevices[0]);
+  NSMutableArray<ErhaiCameraDeviceSource *> *devs = [NSMutableArray arrayWithCapacity:deviceCount];
+  for (NSUInteger i = 0; i < deviceCount; ++i) {
+    const ErhaiDeviceSpec *spec = &kDevices[i];
+    NSUUID *devId = [[NSUUID alloc] initWithUUIDString:spec->deviceUUID];
+    NSUUID *strId = [[NSUUID alloc] initWithUUIDString:spec->streamUUID];
+    ErhaiCameraDeviceSource *dev = [[ErhaiCameraDeviceSource alloc] initWithLocalizedName:spec->name
                                                                                  deviceID:devId
                                                                                  streamID:strId
-                                                                                   sensor:kDevices[i].sensor];
+                                                                                   sensor:spec->sensor
+                                                                            transportType:spec->transportType
+                                                                        canBeDefaultInput:spec->canBeDefaultInput];
     if (!dev) return nil;
+
     NSError *err = nil;
     if (![_provider addDevice:dev.device error:&err]) {
-      os_log_error(gLog, "addDevice(%{public}@) failed: %{public}@", name, err);
+      os_log_error(gLog, "addDevice(%{public}@) failed: %{public}@", spec->name, err);
       return nil;
     }
-    [list addObject:dev];
+    [devs addObject:dev];
   }
-  _devices = [list copy];
+  _deviceSources = [devs copy];
   return self;
 }
 

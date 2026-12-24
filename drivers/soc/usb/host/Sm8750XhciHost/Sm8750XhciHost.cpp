@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Sm8750XhciHost: the smallest subclass of this kernel collection's generic Apple xHCI driver that a Qualcomm DWC3 controller needs
 // (path **A2** of docs/drivers/usb-host.md §5.4; the owner approved the binary analysis behind it on 2026-11-14). It adds no
-// instance field and exactly three behavioural overrides of the 427 virtual slots:
+// instance field and exactly four behavioural overrides of the 427 virtual slots:
 //
 //   slot 292  the desired/default power state: always on (3) for a bounded host session. Once the root ports exist, Apple's family
 //             leaves the controller's power to them, and an idle port would let it fall to off; what wakes it on Apple's hardware
 //             is the Type-C transport's cable report, which this provider does not have. Our role manager only creates this
 //             controller while a peripheral is on the cable (docs/drivers/usb-host.md §6.1).
+//   slot 395  the primary interrupt: the original, then the isochronous drain. Only interrupter 0 is wired on this SoC, so the
+//             isochronous transfer events arrive there, and the original primary handler only marks their requests complete.
 //   slot 419  the 64-bit register read: two 32-bit loads, low half first.
 //   slot 421  the 64-bit register write: the high half first, then the low half, each followed by a barrier - Linux's
 //             `write-64-hi-lo-quirk`, which every DWC3 host carries. The base class of this collection reaches a **4-byte** write
@@ -22,13 +24,14 @@
 // The base-class declarations come from OriginalUsbXhciABI.h, generated at build time by tooling/k27/xhci-abi.py from
 // data/usb-xhci/abi-26C62-mac17j.json (slot numbers, PAC diversities and names; no Apple code). The build refuses to link
 // unless the collection is the one that data file was made from and the compiled vtable is slot for slot the original's with only
-// these three entries ours (tooling/k27/build-native-sm8750-xhcihost.sh).
+// these four entries ours (tooling/k27/build-native-sm8750-xhcihost.sh).
 //
 // Linked only with SM8750_USBHOST_A2=1 (tooling/k27/build-native-image.sh); it matches nothing until Sm8750UsbHost's level 6 makes
 // the nub (`sm8750-usbhost=6 sm8750-usbhost-a2=1`), because its only personality's provider class is Sm8750UsbHostNub.
 #include "OriginalUsbXhciABI.h"
 #include "Reg64.h"
 #include <IOKit/IOLib.h>
+#include <libkern/OSAtomic.h>
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
 
@@ -72,6 +75,14 @@ public:
   // Slot 292: the power state this controller asks for while it exists.
   uint32_t XHCI_DESIRED_POWER() override { return 3; }
 
+  // Slot 395: isochronousInterrupt finishes isochronous requests on this work loop once interrupter 2's filter has asked.
+  void XHCI_PRIMARY_INTERRUPT(IOInterruptEventSource *source, int count) override
+  {
+    AppleUSBXHCI::XHCI_PRIMARY_INTERRUPT(source, count);
+    OSBitOrAtomic(1, isochronousWork());
+    isochronousInterrupt(nullptr, 0);
+  }
+
   // Slot 419: a 64-bit register as two 32-bit loads, low half first.
   uint64_t XHCI_READ64(void *base, uint32_t offset) override
   {
@@ -104,8 +115,8 @@ extern "C" {
 // instance size is the original's (a size the static_assert of the generated header already proved at compile time).
 kern_return_t sm8750_xhcihost_start(kmod_info_t *, void *)
 {
-  IOLog("Sm8750XhciHost: linked (AppleUSBXHCI subclass, 3 overrides: desired power, read64, write64; instance size %u bytes, the "
-        "original's); it matches only Sm8750UsbHostNub (sm8750-usbhost=6 sm8750-usbhost-a2=1)\n", unsigned(sizeof(Sm8750XhciHost)));
+  IOLog("Sm8750XhciHost: linked (AppleUSBXHCI subclass, 4 overrides: desired power, primary interrupt, read64, write64; instance size "
+        "%u bytes, the original's); it matches only Sm8750UsbHostNub (sm8750-usbhost=6 sm8750-usbhost-a2=1)\n", unsigned(sizeof(Sm8750XhciHost)));
   return KERN_SUCCESS;
 }
 

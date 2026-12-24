@@ -9,13 +9,15 @@ The OnePlus Pad 2 Pro (OPD2413) with 12 GB or 16 GB of RAM and 256 GB or 512 GB 
 
 The OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are community ports, not verified by the maintainer on a device. They share the OnePlus Pad 2 Pro's board; the installer on the tablet recognises the model by itself, and on the computer route the build takes `--model opd2409` or `--model opd2415`.
 
-How the installer tells the models apart: the project ID follows the Android build that was flashed (an OPD2413 flashed with the global OxygenOS also reports 24976), so it cannot tell the models apart. Where the `super` partition ends in the stock partition table differs between them, and flashing a system does not change it; the installer recognizes the model by it, then checks that the project ID is one of that model's. When installing on the tablet, the "Model" row of the welcome screen is the model it recognized. On the computer route a bundle is built for one model; on another the installer refuses it and names the `--model` to build with.
+How the installer tells the models apart: the project ID follows the Android build that was flashed (an OPD2413 flashed with the global OxygenOS also reports 24976), so it cannot tell the models apart. Where the `super` partition ends in the stock partition table differs between them, and a system update does not change it; the installer recognizes the model by it, then checks that the project ID is one of that model's. When installing on the tablet, the "Model" row of the welcome screen is the model it recognized. On the computer route a bundle is built for one model; on another the installer refuses it and names the `--model` to build with.
 
 | Model | Project ID | Last sector of `super` |
 | --- | --- | --- |
 | OnePlus Pad 2 Pro (OPD2413) | 24926, 24976 | 3617585 |
 | OPPO Pad 4 Pro (OPD2409) | 24924 | 3643623 |
 | OnePlus Pad 3 (OPD2415) | 24976, 24926 | 3228633 |
+
+A tablet flashed from a computer with another model's full package is the exception: one OPD2415 was flashed with the Chinese OPD2413 system and then returned to OxygenOS, and still has the OPD2413's partition table (#572). The installer takes it for an OPD2413. It works from the partition table that is there and writes nothing in the wrong place; the difference is that Wi‑Fi uses the OPD2413's radio board file, which can affect the signal.
 
 The installer accepts only these models with their stock partition tables and refuses any other device. Other SM8750 devices cannot be installed directly either: the code keeps the chip-wide parts apart from each board's, and a port to another device needs that board's parameters and drivers; see [Architecture](ARCHITECTURE.en.md) and [Contributing](../CONTRIBUTING.en.md).
 
@@ -40,7 +42,7 @@ The Release's prebuilt archives contain no Apple files and were never linked wit
 
 Yes. Installation happens on the tablet: the computer runs `fastboot boot installer.img` once, with Google's platform-tools on Windows, macOS or Linux, and the tablet downloads, assembles and writes by itself; see [Installation](INSTALL.en.md#installation). The tablet needs Wi‑Fi with internet access.
 
-Only the computer route (a custom account and partitions, changing the macOS version while keeping the data, building from source) needs x86_64 Linux; see [Building](BUILD.en.md).
+Only the computer route (custom partition sizes, changing the macOS version while keeping the data, building from source) needs x86_64 Linux; see [Building](BUILD.en.md).
 
 ## What if the tablet cannot reach GitHub or downloads slowly
 
@@ -59,15 +61,39 @@ Over-the-air system updates do not work: the system is assembled at installation
 
 Apps can be installed as arm64 downloads from their developers' websites, including apps with only an ad-hoc signature. x86 apps do not run.
 
+## Can I back up with Time Machine
+
+Time Machine is part of macOS. This project neither changes it nor turns off the services it uses, but no complete backup and restore has been tested. Back up and restore something unimportant once before relying on it.
+
+- **Where to**: an SMB share on the local network (a Mac or a NAS), or a disk on the USB-C port. USB runs at USB 2 speed for now, so the first backup takes long, and some docks can trigger a hardware reset; see [known limitations](#what-does-not-work-and-what-are-the-limitations).
+- **What it restores**: as on a Mac with Apple silicon, Time Machine does not restore the system itself. Reinstall the system with this project's installer, then bring accounts, applications and files back from the backup with Migration Assistant.
+- **When you need it**: “Update” on the tablet keeps the user data of macOS. “Reinstall macOS” and a fresh installation erase it; back up first.
+
 ## What are the default account and password
 
-Account `erhai`, password `yzddmr6`, an administrator. Setup Assistant is skipped and the tablet logs in to the desktop automatically.
+The installer lets you set your own administrator account; with "Use default account" it is `erhai`, password `yzddmr6`, also an administrator. Setup Assistant is skipped and the tablet logs in to the desktop automatically.
 
-After installation, change the password by running `passwd` in Terminal. On the computer route you can replace the account settings at build time with `--recipe`; see the [build guide](BUILD.en.md#custom-account-and-files). The build output and the bundle contain account data; keep them on your own computer.
+With the default account, change the password after installation by running `passwd` in Terminal. On the computer route you can replace the account settings at build time with `--recipe`; see the [build guide](BUILD.en.md#custom-account-and-files). The build output and the bundle contain account data; keep them on your own computer.
 
 ## How do I rescue a broken installation
 
 The installer stops at an error, and it has backed up the partition table and the boot partitions to the ESP before writing. The stock bootloaders are never changed, so the tablet can always enter fastboot and run `fastboot boot installer.img` again, and a stopped installation carries on where it stopped. Find the section for the tablet's current state under [Recovery](INSTALL.en.md#recovery); how to read the error screen is under [When something goes wrong](INSTALL.en.md#when-something-goes-wrong). If you cannot solve it, open an issue with the error screen's reason and `EFI/erhai-installer/install.log`; see [How to collect logs](#how-to-collect-logs).
+
+## The tablet stops in fastboot, or starts Android without the boot menu
+
+The boot menu is in slot A's `boot_a`: when the bootloader does not start slot A, the menu does not appear. [Enter fastboot](INSTALL.en.md#entering-fastboot) and run `fastboot getvar current-slot` and `fastboot getvar slot-unbootable:a`:
+
+- **The slot is `a` and `slot-unbootable:a` is `yes`**: the tablet stops in fastboot, and `fastboot boot installer.img` fails with `Load Error` too. Writing `boot_a` from a computer clears slot A's "successful" mark, and without that mark the bootloader starts slot A only 7 times. From 0.15.0 the installer takes care of it: the last step of an installation or update sets the mark, and says so when it cannot.
+- **The slot is `b`**: every start goes straight to stock Android. Users have seen the active slot become B after starting Android once from the boot menu.
+
+On a tablet with macOS installed, both are recovered this way; data and `boot_a` are not touched:
+
+```sh
+fastboot --set-active=a
+fastboot reboot
+```
+
+In the first case the tablet then has 7 starts again. On a layout with Android, start Android once from the boot menu and let it reach its desktop: it sets the "successful" mark, and starts are no longer counted. Without Android, update once to 0.15.0 or later, which sets the mark and keeps the data. A tablet installed from a computer has no "Update" on the welcome screen: use `tools/install update` on the computer, see [Building: upgrading from a computer](BUILD.en.md#upgrading-from-a-computer). Where the welcome screen offers "Update", update on the tablet.
 
 ## What does not work, and what are the limitations
 
@@ -85,8 +111,15 @@ Known limitations:
 - Some USB-C docks and wired keyboards or mice can trigger a hardware reset (#13).
 - The 8 GB RAM version is not supported.
 - On multi-boot layouts without Ubuntu, the boot menu's default system and countdown cannot be changed after installation; see [Boot menu](INSTALL.en.md#boot-menu).
+- Apps cannot create `SecureEnclave` keys that ask for the password or biometrics at every use; creating one fails with an error. Keys without such a condition can be created and are protected by software, see [security](../SECURITY.en.md).
 
 Planned, roughly in this order and without a committed version: scheduled wake; external displays.
+
+## Why does AirDrop fail between devices using the same Apple Account
+
+Between devices signed in to the same Apple Account, AirDrop on macOS 27.3 first needs this device registered with Apple's servers as one of the account's devices. Registration takes a factory hardware attestation from the Secure Enclave. This tablet has none, so the server refuses (`ServerRegistrationUnsupported`, status `6001`), and no setting on the tablet changes that.
+
+When the other device uses a different Apple Account, or the tablet is signed out, no registration is needed and files go both ways in Everyone mode with the 6-digit code. To move files between your own devices without signing out, use file sharing (SMB) or LocalSend.
 
 ## Which settings differ from native macOS
 
@@ -95,10 +128,10 @@ Only what had to change:
 | Setting | Here | Why |
 | --- | --- | --- |
 | Setup Assistant, Keyboard Setup Assistant | Skipped | So the tablet is usable straight after installation |
-| Language, input sources | Simplified Chinese, with Pinyin – Simplified added (ABC stays selected) | Setup Assistant, where you would pick a language, is skipped, so Chinese is the default; change it in System Settings → General → Language & Region and Keyboard → Text Input |
-| Automatic login as `erhai`, administrator | On | Same as above |
+| Language, input sources | The language chosen at installation (Simplified Chinese by default); with Simplified Chinese, Pinyin – Simplified is added (ABC stays selected) | Setup Assistant is skipped, so the language is chosen at installation (on the computer route, by the recipe's `language`; see the [build guide](BUILD.en.md#custom-account-and-files)); other languages get no extra input source. Change both in System Settings → General → Language & Region and Keyboard → Text Input |
+| Automatic login to the account set at installation, an administrator | On | Same as above |
 | Wi‑Fi regulatory country | China (CN) | Set from the language and region chosen at installation (on the computer route, from the recipe's `locale`; see the [build guide](BUILD.en.md#custom-account-and-files)); changing the region in System Settings later does not affect it. To use the tablet in another country, choose that region at installation |
-| SecureToken for the account | Not enabled | The default account logs in with the password check only; accounts created in Users & Groups get a software SecureToken (no security chip behind it, see [SECURITY](../SECURITY.en.md)) |
+| SecureToken for the account | Software-backed | Both the default account and accounts created in Users & Groups get a software SecureToken (no security chip behind it, see [SECURITY](../SECURITY.en.md)), so LocalAuthentication flows such as Find My Mac can verify the local password. On a system updated from 0.14.1 or earlier, the account seeded at installation has none and fails these checks: create another administrator in Users & Groups and use that one, or reinstall macOS (which erases the data on macOS) |
 | Lock delay | One extra system profile setting | Without a security chip the system locks the moment the screen turns off; with this setting, locking follows the native delay |
 | Bluetooth GATT MTU | 512 (stock 527) | The detached official keyboard's HID report map over Bluetooth is 567 bytes, over ATT's 512-byte attribute limit; at an MTU of 517 the system reads only the first 516 bytes and neither keyboard nor trackpad works. Checked at every boot |
 | Background services: watchdogd, mobileactivationd, prngseedd, xprotectd, endpointsecurityd, and modelcatalogd and ModelCatalogAgent, which download Apple Intelligence's models | Off | The first five do harm when they run on this tablet: they keep restarting, keep the programs that call them waiting, or make the kernel fail when they exit. macOS counts every Mac that is not a virtual machine as supporting Apple Intelligence and would download gigabytes of models for a Neural Engine this tablet does not have, so the models are not downloaded and Apple Intelligence's features show their models as unavailable; Spotlight and Siri work as usual. Touch ID, NFC, cellular and the like run as usual and find no hardware, as on a Mac without it. `image/disabled-jobs` lists each with its reason. An upgrade turns them off at boot too, and turns back on at boot a service that a newer version no longer turns off |
@@ -135,9 +168,22 @@ The mapping expires when the system restarts or the keyboard service is removed.
 hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[]}'
 ```
 
+## What if the stylus does not write
+
+The touch controller does not scan for a stylus when the tablet starts. Turn that on once after every start, in Terminal and without `sudo`:
+
+```sh
+erhai-pen on 3
+```
+
+`erhai-pen status` shows the current state and `erhai-pen off` turns it off. The number is the pen's type, from 1 to 6; if you are not sure, try them in turn. What users have reported:
+
+- the OnePlus Pencil Pro and the OPPO Pencil 2 write with type 3;
+- the OnePlus Pencil (non-Pro), the OnePlus Stylo 2 and the OPPO Pencil 2 Pro do not write, or not reliably. Some of them were measured to send nothing to the screen until they get a command over Bluetooth, a step macOS does not have here yet (#245).
+
 ## How to check the version
 
-- In Terminal, run `ioreg -p IODeviceTree -n chosen -r -l`: `system-firmware-version` is the project version and 12-character commit, `firmware-version` the pinned DarwinBoot and UEFI commits.
+- In Terminal, run `ioreg -p IODeviceTree -n chosen -r -l | grep firmware-version`: `system-firmware-version` is the project version and 12-character commit, `firmware-version` the pinned DarwinBoot and UEFI commits.
 - `uname -v` shows the kernel's project version and author. The project's kexts and the camera app also carry the project version and copyright in their Info.plist.
 - `VERSION` in `/Library/Application Support/onepluspad-2pro-macos/` records the project version, commit and UTC build date; the same directory holds the notices and licenses of the project and its components (`NOTICE`, `LICENSE`, `LICENSES`, `components`). Like the project's apps and tools, this directory is in `BOOT.BIN` and is replaced by upgrades; to check the kernel actually loaded, use the two items above.
 
@@ -147,12 +193,13 @@ The project version has a single source, `VERSION` at the source root; the commi
 
 When you open an issue, include the version, the installation layout (`--layout`), the steps to reproduce and the relevant logs:
 
-- **Version**: run `ioreg -p IODeviceTree -n chosen -r -l` in Terminal and copy the `system-firmware-version` line, or attach the contents of `/Library/Application Support/onepluspad-2pro-macos/VERSION`.
+- **Version**: run `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version` in Terminal and copy the output, or attach the contents of `/Library/Application Support/onepluspad-2pro-macos/VERSION`.
 - **System log**: soon after the problem, run `log show --last 10m --style compact > ~/Desktop/system-log.txt` and attach the file.
 - **App crashes**: crash reports are in `/Library/Logs/DiagnosticReports` and `~/Library/Logs/DiagnosticReports`.
 - **Kernel log**: `sudo dmesg > ~/Desktop/kernel-log.txt`.
 - **The tablet restarted by itself**: soon after the restart, run `sudo sysctl -n machdep.sm8750_last_reset machdep.sm8750_last_panic > ~/Desktop/last-reset.txt` and `sudo sysctl -n machdep.sm8750_last_console > ~/Desktop/last-console.txt` and attach both files: the first says how the last session ended (an orderly restart, a kernel panic, a watchdog or boot-guard reset), the second is the kernel log from before the restart.
-- **The desktop suddenly returns to the login window**: WindowServer exited; it is not a restart. Attach the `WindowServer` report from `/Library/Logs/DiagnosticReports` with the matching time and the system log for that period.
+- **Charging is slow or does not start**: after unplugging the charger and before a restart, run `ioreg -r -c ErhaiPower -d 1 | grep LastCharge > ~/Desktop/last-charge.txt`, attach the file and name the charger model. It holds the last charge's path, peak power, duration and the profiles the charger offered.
+- **The desktop suddenly returns to the login window**: WindowServer exited; it is not a restart. The graphics driver of 0.14.1 and earlier could cause this, so update to 0.15.0 or later first. If it still happens, attach the `WindowServer` report from `/Library/Logs/DiagnosticReports` with the matching time and the system log for that period.
 - **Installation or upgrade errors**: attach the error screen's "Stopped at" and reason, and `EFI/erhai-installer/install.log` from the ESP (see [Opening an issue](INSTALL.en.md#opening-an-issue)); on the computer route, the complete terminal output of `tools/install`. Do not attach backup files.
 
 Remove personal information such as serial numbers, Wi‑Fi network names and account names before attaching. Do not report security problems in public issues; see [security](../SECURITY.en.md).

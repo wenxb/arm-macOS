@@ -41,7 +41,7 @@ def stage_common_headers():
     INCLUDE.mkdir(parents=True, exist_ok=True)
     for src in (DRIVERS / 'common/smmu/Sm8750SmmuLock.h', DRIVERS / 'common/smmu/DramStage1.h',
                 DRIVERS / 'common/log/LogLine.h',
-                DRIVERS / 'soc/frametrace/FrameTrace.h', DRIVERS / 'soc/gpu/DisplayHold.h'):
+                DRIVERS / 'soc/frametrace/FrameTrace.h', DRIVERS / 'soc/gpu/GpuFrame.h'):
         dst = INCLUDE / src.name
         if not dst.is_file() or dst.read_bytes() != src.read_bytes():
             dst.write_bytes(src.read_bytes())
@@ -178,21 +178,21 @@ def compile_graphics(root):
     soc = a / 'platform/sm8750'
     kits = root / 'kits'
     board = root / 'board'
-    units = ('UserClient Submit Ring Vm Memory Cpu SmmuMemory SmmuContext GmuContext GpuContext GmuMemory '
-             'Timer Pwrup Firmware FirmwareDefaults Sha256 KernelTime').split()
-    sources = [a / ('NativeAdreno' + n + '.cpp') for n in units]
+    core = root / 'core'
+    units = 'Ring SmmuContext GmuContext GpuContext GmuMemory Pwrup Firmware FirmwareDefaults Sha256 KernelTime'.split()
+    sources = [*sorted(core.glob('*.cpp')), *(a / ('NativeAdreno' + n + '.cpp') for n in units)]
     sources += [a / 'Adreno830Status.cpp']
     sources += [a / ('A830' + n + '.cpp') for n in
                 'Smmu GmuFirmware Gmu Votes Hfi Cp Zap Irq Fence SelfTest PowerState Recovery Dcvs'.split()]
-    sources += [a / 'NativeAdrenoPublish.cpp', a / 'Adreno830Start.cpp']
+    sources += [a / 'Adreno830Start.cpp']
     sources += [soc / ('Sm8750' + n + '.c') for n in 'GpuPower Rpmh SocInfo AossQmp Llcc Tsens'.split()]
+    sources += [soc / 'Sm8750BandwidthVotes.cpp']
     sources += [DRIVERS / 'common/scm/Sm8750Scm.c']
     sources += [kits / 'AdrenoPM4/AdrenoPM4.c', *sorted((kits / 'ArmSmmu4K').glob('ArmSmmu4K*.c'))]
     sources += [board / n for n in ['Sm8750Gpu.cpp', 'Sm8750GpuBoard.cpp', 'Sm8750GpuSurvey.cpp']]
     gpu = DRIVERS / 'soc/gpu'
     compile_driver('Sm8750Gpu', [*sources, gpu / 'VendorFirmware.cpp'],
-                   [a, soc, kits / 'ArmSmmu4K', kits / 'AdrenoPM4', board, INCLUDE, gpu],
-                   ['ADRENO830_MACOS'], descriptor=gpu / 'Sm8750Gpu.json')
+                   [root, core, a, soc, kits / 'ArmSmmu4K', kits / 'AdrenoPM4', board, INCLUDE, gpu], descriptor=gpu / 'Sm8750Gpu.json')
 
 
 def backlight():

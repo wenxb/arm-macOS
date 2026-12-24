@@ -75,7 +75,7 @@ class BuildBoundariesTest(unittest.TestCase):
         self.assertEqual(plistlib.loads(seeded[seed.STAFF])['gid'], ['20'])
         for name, uid in [('alice', '502'), ('someone', '501')]:
             originals[seed.USERS + '/existing.plist'] = plistlib.dumps(dict(name=[name], uid=[uid]))
-            with self.assertRaisesRegex(ValueError, 'user name or UID already present'):
+            with self.assertRaisesRegex(ValueError, 'user name alice or UID 501 already present'):
                 list(seed.files({'user': 'alice', 'password': 'pw'}, originals))
 
     def test_failed_boot_rename_restores_published_payload(self):

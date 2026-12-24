@@ -3,7 +3,7 @@
 
 [English](AGENT-INSTALL.en.md)
 
-本页写给帮用户在一加平板 2 Pro（OPD2413）上构建、安装、升级或恢复 macOS 的 AI 助手。它只给决策顺序：每一步先判断什么、运行哪条命令、看到什么算成功。事实、参数和出错处理都在[安装、升级与恢复](INSTALL.md)，下文链接到对应小节；出错时按[出错信息](BUILD.md#电脑路线的出错信息)处理，不要猜。
+本页写给帮用户在一加平板 2 Pro（OPD2413）上构建、安装、升级或恢复 macOS 的 AI 助手，讲的是电脑路线。不需要自定分区大小或预置文件、也不需要保留数据换系统的，不用构建：让用户按[安装](INSTALL.md#安装)在平板上操作，电脑只运行一次 `fastboot boot installer.img`，语言地区和管理员账户都在平板上设。用平板安装器装的系统没有 `--work`，原厂 Android 的备份在平板的 ESP 上，更新、重装 macOS 和恢复 Android 也在平板上做。本页只给决策顺序：每一步先判断什么、运行哪条命令、看到什么算成功。事实、参数和出错处理都在[安装、升级与恢复](INSTALL.md)，下文链接到对应小节；出错时按[出错信息](BUILD.md#电脑路线的出错信息)处理，不要猜。
 
 ## 做法
 
@@ -35,10 +35,10 @@
 
 1. **要做什么**：
    - 全新安装：清空整台平板；
-   - `update`：系统盘相同的版本之间升级，保留一切；
+   - `update`：升级到新版本，保留 macOS 上的文件和设置、Android 和 Linux；新版本的系统和已装的不同时，连系统一起换；
    - 只重装 macOS：保留 Android 和 Linux，清空 macOS；
    - 恢复：查看状态、续跑中断的安装、恢复原厂 Android。
-2. **型号和存储容量**：一加平板 2 Pro（OPD2413）、OPPO Pad 4 Pro（OPD2409）还是 OnePlus Pad 3（OPD2415），256 GB 还是 512 GB。OPD2409、OPD2415 构建时要加 `--model opd2409` 或 `--model opd2415`；256 GB 构建时要加 `--disk-gib 256`。
+2. **型号和存储容量**：一加平板 2 Pro（OPD2413）、OPPO Pad 4 Pro（OPD2409）还是 OnePlus Pad 3（OPD2415），256 GB 还是 512 GB。OPD2409、OPD2415 构建时要加 `--model opd2409` 或 `--model opd2415`。256 GB 平板的扇区数不都一样：构建前让平板进 fastboot，用 Release 的 `installer.img` 运行只读的 `inspect`，读出 `Disk: N sectors`（见[容量与分区](BUILD.md#容量与分区)）；是 60817408 时构建加 `--disk-gib 256`，否则加 `--disk-sectors N`。
 3. **内存**：12 GB 或 16 GB 可以装，8 GB 不支持。
 4. **布局**：四种之一，见[构建安装包](BUILD.md#构建安装包)的表。`update` 和只重装 macOS 必须用已装的布局。
 5. **分区大小**：全新安装时是否用默认值；只重装 macOS 和 `update` 时，当初安装是否用过 `--android-gib`、`--linux-gib`，值是多少。
@@ -93,7 +93,7 @@ python3 -u tools/build bundle --prebuilt auto --layout macos \
   --inputs ~/erhai-macos/inputs --output ~/erhai-macos/build 2>&1 | tee ~/erhai-macos/build.log
 ```
 
-256 GB 机型加 `--disk-gib 256`；用了 `--android-gib`、`--linux-gib`、`--recipe` 的照样加上。成功的标志是日志里出现 `Bundle: <路径>`。失败时最后是 Python 的错误信息，往上找最后一行 `==>` 判断是哪一步；修好后用同一条命令重跑，已完成的部分会复用。
+256 GB 机型加第 0 步读出扇区数后定下的 `--disk-gib 256` 或 `--disk-sectors N`；用了 `--android-gib`、`--linux-gib`、`--recipe` 的照样加上。成功的标志是日志里出现 `Bundle: <路径>`。失败时最后是 Python 的错误信息，往上找最后一行 `==>` 判断是哪一步；修好后用同一条命令重跑，已完成的部分会复用。
 
 ## 第 3 步：按要做的事执行
 
@@ -137,7 +137,7 @@ python3 -u tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bun
   --work ~/erhai-macos/update --execute 2>&1 | tee ~/erhai-macos/update.log
 ```
 
-成功的标志是一行以 `Root and Data were not written.` 结尾的总结，例如 `ESP boot components updated. boot_a, Root and Data were not written.`。说明见[用 update 升级](BUILD.md#用-update-升级)。
+成功的标志是一行以 `The Data volume was not written.` 或 `boot_a and the Data volume were not written.` 结尾的总结，例如 `ESP boot components updated. boot_a and the Data volume were not written.`。说明见[用 update 升级](BUILD.md#用-update-升级)。
 
 ### 只重装 macOS
 
@@ -164,6 +164,7 @@ python3 -u tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-and
 | 不知道平板现在是什么状态 | 只读的 `inspect`，见[平板开不了机](BUILD.md#平板开不了机) |
 | 安装中途停下 | 按最后的输出对照[安装中途停下](BUILD.md#安装中途停下)的表；安装器打印的 `resume` 命令可以直接用，先去掉执行参数预览 |
 | 升级后进不了系统 | 启动固件会自动改用上一版；仍不行见[平板开不了机](BUILD.md#平板开不了机) |
+| 停在 fastboot 且 `fastboot boot` 报 `Load Error`，或者没有启动菜单、直接进了 Android | `inspect` 和 `resume` 这时都启动不了安装环境。先按[常见问题](FAQ.md#开机停在-fastboot或者没有启动菜单直接进了-android)让引导程序重新启动 A 槽，再用本版运行一次 `update`，它会把 A 槽标记为“启动成功” |
 | 用户要回到原厂 Android | `restore-android`，先预览，得到清盘同意后加 `--erase-android`，见[恢复 Android](BUILD.md#从电脑恢复-android) |
 
 ## 第 4 步：装好以后
@@ -174,4 +175,4 @@ python3 -u tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-and
 ip -o link | grep -i 02:50:49:41:4e:03
 ```
 
-然后请用户在平板的“终端”里运行 `sw_vers`，确认 `27.3` 和 `26C62`，并运行 `passwd` 改掉默认密码。提醒用户保留整个 `--work` 目录和安装包。其余见[装好以后](BUILD.md#装好以后)。
+然后请用户在平板的“终端”里运行 `sw_vers`，确认 `27.3` 和 `26C62`，并运行 `passwd` 改掉默认密码。提醒用户保留整个 `--work` 目录和安装包。安装或升级的日志里有 `WARNING boot_a is not marked as started successfully` 时，把警告里给出的命令转告用户，平板以后停在 fastboot 时要用。其余见[装好以后](BUILD.md#装好以后)。

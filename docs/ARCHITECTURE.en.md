@@ -66,7 +66,7 @@ The bulk of the Apple device tree is generated at build time by `boot/adt/` from
 
 ### XNU
 
-The stock Gunyah hypervisor holds EL2 and cannot be replaced, so XNU runs at EL1. Under Gunyah the CPU offers no 16 KiB pages at EL1 (`TGran16` is 0), while Apple's released kernels use 16 KiB pages; the kernel is therefore a 4 KiB-page arm64e kernel built from Apple's open XNU source, with the patches in `kernel/patches/`. User-space allocations keep their 16 KiB alignment, so stock macOS programs run unchanged.
+The stock Gunyah hypervisor holds EL2 and cannot be replaced, so XNU runs at EL1. Apple's released kernels use 16 KiB pages, and the SM8750's CPU hardware does not support the 16 KiB granule (`TGran16` of `ID_AA64MMFR0_EL1` is 0); the kernel is therefore a 4 KiB-page arm64e kernel built from Apple's open XNU source, with the patches in `kernel/patches/`. User-space allocations keep their 16 KiB alignment, so stock macOS programs run unchanged.
 
 ### Boot guard and fallback
 
@@ -90,7 +90,7 @@ The 12 GB and 16 GB models differ in memory size and reserved regions, and all o
 
 macOS loads its kernel and kernel extensions as one kernel collection. Here the kernel collection is based on Apple's 26C62 `kernelcache.release.mac17j`:
 
-- closed-source Apple kernel extensions such as APFS, AMFI, sandbox, IOHIDFamily and IOUSBHostFamily are kept where they were; the list is `kernel/config/desktop-kc-keep.txt`. Their code is changed in one place only: `AppleUSBXHCI` sends transfer completion events to interrupters 1 and 2, SM8750 wires only interrupter 0 to the interrupt controller, so the build sets those interrupter numbers to 0 (`drivers/soc/usb/host/tooling/k27/xhci-abi.py route-ir0`);
+- closed-source Apple kernel extensions such as APFS, AMFI, sandbox, IOHIDFamily and IOUSBHostFamily are kept where they were; the list is `kernel/config/desktop-kc-keep.txt`. Their code is changed in one place only: `AppleUSBXHCI` sends transfer completion events to interrupters 1 and 2, SM8750 wires only interrupter 0 to the interrupt controller, so the build sets those interrupter numbers to 0 (`drivers/soc/usb/host/tooling/k27/xhci-abi.py route-ir0`), and the handler of interrupter 0 also hands back completed isochronous transfers, those of sound cards and cameras (`Sm8750XhciHost`);
 - Apple's kernel is replaced by the self-built XNU, and the rest of the base is dropped;
 - this project's drivers are linked in on the host by the linker in `tools/build-support/kc/`; the module list is `MODULES` in `tools/build-support/collection.py`.
 
@@ -139,6 +139,34 @@ This project's own components (the user-space parts of the drivers, the graphics
 
 The reason: `update` replaces only files on the ESP and never writes the system disk. With the components in `BOOT.BIN`, replacing `BOOT.BIN` replaces them together with their trust cache, and the user data on the system disk is not touched.
 
+## Graphics
+
+Applications draw through the system's Metal.framework, and this project supplies the device driver it needs, TurnipMetal. This section covers only the structure; why it is designed this way, how it compares with other approaches and what we measured is in [TurnipMetal: design and implementation](METAL.en.md). The driver has four modules:
+
+| Module | Location | Responsible for |
+| --- | --- | --- |
+| Driver | `userland/metal/driver/` | Metal's rules: resources, encoders, barriers. Its objects inherit Metal.framework's own base classes, so the state of command buffers, function libraries, reflection and the shader cache are the system's |
+| Backend | `userland/metal/backend/` | Turning what is to be drawn into Adreno commands: Mesa's Turnip is linked in as a library, with the changes in `userland/metal/mesa/` |
+| Compiler | `userland/metal/compiler/` | Translating a shader's AIR into the GPU's machine code. It is a plug-in that the system's Metal compiler service loads into its own process |
+| Kernel | `drivers/soc/gpu/` | Who owns memory, which jobs are done, which job runs first |
+
+The driver and the backend link into the executable of `TurnipMetal.bundle`; the compiler is `libAdrenoCompiler.dylib` in that bundle. The modules meet only in three header files:
+
+- `userland/metal/backend/adreno.h` (driver and backend): drawing commands are Vulkan functions, called directly; the header holds only what Vulkan has no word for;
+- `drivers/soc/gpu/Sm8750Gpu/gpu_abi.h` (backend and kernel): ten methods and three kinds of object, namely memory, timelines and queues;
+- `userland/metal/shader_abi.h` (compiler and driver): which pipeline state affects machine code, and how a shader finds its resources. Both sides compile this one file, and it is part of the shader cache's identity together with the compiler, so a new version never runs old machine code.
+
+When a pipeline is created, Metal.framework looks in the system's shader cache first; only on a miss does the compiler service run the compiler, and the result goes into the cache.
+
+A frame goes like this:
+
+1. while the application encodes, the driver records the GPU's commands directly, with a barrier only where a later access conflicts with an earlier one;
+2. a submission names the IOSurfaces it uses and how, and the kernel runs a job that reads one after the jobs that write it, across processes too;
+3. when the GPU is done, the kernel writes the progress into a shared page that each process maps read-only; a waiting thread sees it there and finishes the work itself, and with no thread waiting the queue's background thread does;
+4. WindowServer composes the whole screen in the same way, and the display driver waits until the GPU has written that picture before it goes on the screen.
+
+Only the kernel decides when memory can be taken back: what a process frees while the GPU still uses it goes once the GPU is done.
+
 ## Prebuilt archives
 
 This is where the distributable part of the build is separated from the rest. Whatever can be made from this project's source and public toolchains alone (boot firmware, the XNU kernel, the drivers' unlinked object files, userland components, APFS tools) is offered as prebuilt archives in the Release; whatever involves Apple's files or links Apple's kernel extensions with GPL code (the kernel collection, the system disk, the trust caches, `BOOT.BIN`, the bundle) is always made on the user's own tablet or computer. The installation environment `installer.img` is prebuilt too, and embeds the SHA-256 list of this version's other prebuilt archives.
@@ -157,7 +185,7 @@ Building and installing are one flow code with two backends:
 | Writing APFS volumes | `apfs.ko` loaded locally on loop devices (`apfs_vm.Local`) | A disposable helper virtual machine (`apfs_vm.Tools`) |
 | System disk | Assembled in place on the `macos` partition | Assembled as an image file and packed into a sparse bundle |
 
-Both backends take the same checks, partition plan and write steps of `tools/installer/main.py`, and the same assembly steps of `tools/build` and `image/` (the tablet's entry is `tools/build-support/tablet.py`). The tablet installs the Release's prebuilt archives only and builds nothing from source; a custom account and partition sizes, changing the macOS version while keeping the data and source builds are offered by the host backend only.
+Both backends take the same checks, partition plan and write steps of `tools/installer/main.py`, and the same assembly steps of `tools/build` and `image/` (the tablet's entry is `tools/build-support/tablet.py`). The tablet installs the Release's prebuilt archives only and builds nothing from source; custom partition sizes, extra files in the system, changing the macOS version while keeping the data and source builds are offered by the host backend only.
 
 ### Assembling the system disk in place
 
@@ -183,7 +211,9 @@ A clear page reads as zeros, as a hole in the host route's image file does, so t
 
 The backend `erhai-setup` and the interface exchange one JSON message a line: the interface holds every text in both languages, the backend sends identifiers and numbers. `erhai-net` joins Wi‑Fi with the country code of the chosen region.
 
-The ESP carries the same environment (`Image`, `initramfs.img`, `erhai.dtb` and `cmdline` in `EFI/erhai-installer/`, written by `erhai-self-image` after it downloads `installer.img` and checks, piece by piece, that it is the one running), and the boot menu's "Install and update" entry starts it. When the boot guard pauses macOS, the menu selects this entry instead and starts it after an idle wait; the entry itself is never counted or paused.
+The ESP carries the same environment (`Image`, `initramfs.img`, `erhai.dtb` and `cmdline` in `EFI/erhai-installer/`, from this version's `installer.img`, written by `erhai-self-image` after it checks, piece by piece, that the image is the one running), and the boot menu's "Install and update" entry starts it. When the boot guard pauses macOS, the menu selects this entry instead and starts it after an idle wait; the entry itself is never counted or paused.
+
+`installer.img` is fetched right after the ESP is formatted, before the system files, and not at all when the ESP already holds this one. Once the system disk is assembled, the download area is part of it; every step from then on only reads and writes the tablet's own disk, so a lost network cannot waste the 13 GiB. The image and the prebuilt archives arrive in a `.part` file: a connection that drops is retried and taken up where it stopped, and what is there when the retries run out is kept for the next attempt.
 
 ## Installer safety design
 
@@ -197,11 +227,13 @@ The installer assumes any step can be interrupted, so after every step the table
 
 **No parked environment, no trial boot**: `boot_a` is written in the last step and the whole partition is read back. A reset before then starts what `boot_a` held, and running `fastboot boot installer.img` again carries on.
 
-**AVB properties inherited**: the final `boot_a` is sealed with the `os_version` and `security_patch` of the `boot_a` it replaces (`seal_boot_version` in `tools/boot-hook.py`). Whether ABL accepts a boot image depends only on these fields, so no trial boot is needed. The failures left are ABL refusing the image or a broken Stage 0; both stop in fastboot, and the same `fastboot boot` repairs them.
+**AVB properties inherited**: the final `boot_a` is sealed with the `os_version` and `security_patch` of the `boot_a` it replaces (`seal_boot_version` in `tools/boot-hook.py`). Whether ABL accepts a boot image depends only on these fields, so no trial boot is needed. The failures left are ABL refusing the image, a broken Stage 0, and a power cut while `boot_a` is written. The remedy is the same: enter fastboot and run the same `fastboot boot` again. A half-written `boot_a` cannot pass on its properties, so the layout is read from the records on the ESP and the properties come from the stock `boot_a` in the ESP's backup; without that backup the installer refuses to write, and the computer route with `--android-backup` is needed.
+
+**Marking slot A**: on both routes, installations and updates end by marking `boot_a` as started successfully in the GPT of the disk that holds it, also when this run did not write `boot_a`; without the mark, ABL starts slot A only 7 times and then stops in fastboot. Only the eight A/B attribute bits of the `boot_a` entry and the two CRCs over them change (`tools/installer/boot_slot.py`). Before that, both copies of the table must be intact and equal, `boot_a` must be where the kernel has it and slot A must be the active one, and the sectors about to change are saved to `EFI/erhai-installer/backup/lun4-gpt/` on the ESP. The two copies are written one after the other, the second only once the first reads back correctly. If a check fails nothing is written; the installation still counts as complete, and the installer says what to do.
 
 **Writing the system disk**: assembled in place, with the store's header written last; see [Assembling the system disk in place](#assembling-the-system-disk-in-place).
 
-**Resumable**: every finished step is recorded in `EFI/erhai-installer/state.json` on the ESP, and the log is copied to `install.log`. Started again, the environment puts the stopped operation first on the welcome screen; resuming requires the tablet's partition table to match the saved plan exactly, does only the unfinished steps and removes the state file at the end.
+**Resumable**: every finished step is recorded in `EFI/erhai-installer/state.json` on the ESP, and the log is copied to `install.log`. Started again, the environment puts the stopped operation first on the welcome screen. If the partition table matches the saved plan and the layout is the same, only the unfinished steps are done; otherwise the installation is planned anew. Another region, or an account of your own entered then or now, assembles the system disk again. The state file is removed at the end.
 
 **Updates**: files on the ESP are first written as `.NEW`, synced, then renamed into place; the old `BOOT.BIN` and `UniXNU.efi` stay as `.PREV`. When `boot_a` has to change, it inherits the AVB properties the same way and is read back after writing; on failure the original `boot_a` and ESP files are restored.
 
@@ -219,10 +251,10 @@ The installer assumes any step can be interrupted, so after every step the table
 | XNU kernel (EL1, 4 KiB pages) | `kernel/patches/<xnu version>/` | One topic-named patch per change; order is only that of `series` |
 | SoC-common drivers and shared infrastructure | `drivers/soc/`, `drivers/common/` | `drivers/soc/` depends only on the SM8750 SoC; infrastructure shared by drivers is in `drivers/common/` |
 | Board device drivers | `drivers/board/<board>/` | Drivers for devices found only on this board |
-| macOS userland and system disk | `userland/`, `image/` | Userland tools, graphics stack patches, system disk assembly and the project image |
+| macOS userland and system disk | `userland/`, `image/` | Userland tools, the Metal driver, system disk assembly and the project image |
 | External inputs and host tools | `pins/`, `tools/` | External inputs with URL, version and SHA-256 in `pins/`; build, install and check tools in `tools/` |
 
-Drivers are source maintained directly in the tree. Directories imported whole from upstream carry an `ORIGIN.toml` at their root with the source commit, and `tools/upstream-diff` compares them with upstream; metal2vulkan and Mesa are not copied into the repository, and this project's changes to them are the patch series under `userland/metal/patches/` and `userland/turnip/patches/`. Hardware addresses, timings and power-up sequences follow this model's mainline Linux drivers and device tree.
+Drivers are source maintained directly in the tree. Directories imported whole from upstream carry an `ORIGIN.toml` at their root with the source commit, and `tools/upstream-diff` compares them with upstream; Mesa and LLVM are not copied into the repository but fetched by the build as pinned in `pins/`, and the changes to Mesa are the patch series under `userland/metal/mesa/`. Hardware addresses, timings and power-up sequences follow this model's mainline Linux drivers and device tree.
 
 ## How each subsystem is implemented
 
@@ -230,7 +262,7 @@ Drivers are source maintained directly in the tree. Directories imported whole f
 | --- | --- | --- | --- |
 | CPU, memory and thermal | macOS: XNU, `IOPlatformExpert`; Linux: `scmi-cpufreq`, `tsens-v2`, `qcom-spmi-adc5-gen3` | All eight CPU cores enabled; usable memory follows the memory map computed at boot, about 14.8 GiB on the 16 GB model (see [Memory map at boot](#memory-map-at-boot)); Sm8750Thermal reads hardware temperatures, scales frequency with load and keeps thermal protection | `kernel/`, `boot/darwin/`, `drivers/soc/thermal/` |
 | System root volume | macOS: `IOBlockStorageDevice`; Linux: `ufs-qcom` | macOS is read from internal UFS storage | `drivers/soc/ufs/`, `drivers/common/ramblock/` |
-| Display and graphics | macOS: Metal; Linux: `drm/msm`, Turnip | Rendered by the Adreno 830 GPU (Turnip, following upstream Mesa, commit in `[mesa]` of `pins/kernel-build.lock.toml`; with persistent `ir3` disk shader cache and prebuilt builtin shader packs) with native 4-LM DPU zero-copy flips, `DMA4+DMA5` hardware cursor plane and neutral PCC color matrix; measured panel scan rate about 119.876 Hz | `drivers/soc/gpu/`, `drivers/soc/display/`, `userland/turnip/`, `userland/metal/` |
+| Display and graphics | macOS: Metal; Linux: `drm/msm`, Turnip | Rendered by the Adreno 830 GPU, see [Graphics](#graphics), with native 4-LM DPU zero-copy flips, `DMA4+DMA5` hardware cursor plane and neutral PCC color matrix; measured panel scan rate about 119.876 Hz | `drivers/soc/gpu/`, `drivers/soc/display/`, `userland/metal/` |
 | Applications | macOS: XNU, AppKit | Command-line programs and AppKit graphical apps, including ad-hoc signed applications | `kernel/`, `image/` |
 | Touchscreen | macOS: `IOHIDDevice`; Linux: `nt36536` | Controller initialization, firmware communication, native multi-touch HID input and the automatic `erhai-osk` on-screen keyboard | `devices/oneplus13/drivers/touch/`, `userland/osk/` |
 | Active pen | macOS: `IOHIDDevice`; Linux: `nt36536` | HID pen input, pressure, tilt and scan controls | `devices/oneplus13/drivers/touch/`, `userland/stylus/` |
@@ -242,12 +274,13 @@ Drivers are source maintained directly in the tree. Directories imported whole f
 | Backlight | Linux: `ktz8866` | System brightness control, synchronized dual backlights (two KTZ8868) and display off/on | `devices/oneplus13/drivers/backlight/` |
 | Sensors (auto-brightness and auto-rotation) | macOS: `IOHIDEventService` | Ambient-light sensor exposed as a native HID event service to CoreBrightness for automatic brightness; accelerometer-driven four-edge screen rotation with synchronized touch coordinate mapping | `drivers/soc/sensors/`, `drivers/soc/adsp/` |
 | Low Power Mode | macOS: Low Power Mode; Linux: the power-saver profile of Ubuntu on the same tablet | With Low Power Mode on in System Settings, Sm8750Policy switches to its power-saving profile: Sm8750Thermal caps both CPU clusters at about 2.4 GHz (the prime cluster at its nearest level, about 2.25 GHz) and Sm8750Gpu caps the GPU at 342 MHz, as Ubuntu's power-saver profile on the same tablet does | `drivers/common/policy/`, `drivers/soc/thermal/`, `drivers/soc/gpu/` |
+| Memory bandwidth | Linux: `drivers/interconnect/qcom`, `dpu_core_perf.c`, `icc-bwmon.c`; the vendor device tree's `qcom,memlat` | Each user of the memory says how much it needs: the display by its refresh rate, the two CPU clusters by their frequencies. Sm8750Gpu adds the averages up and takes the highest peak as one vote for the memory controller; more for the display is voted at once, more for a cluster once it has lasted 8 ms, less after 64 ms. The GPU's GMU votes for the GPU itself. `sysctl machdep.sm8750_bandwidth` shows what each needs and the current vote | `drivers/common/include/Sm8750Bandwidth.h`, `drivers/soc/gpu/`, `drivers/soc/thermal/`, `drivers/soc/display/` |
 | Sleep and wake | macOS: `IOPMrootDomain`; Linux: `pm8941-pwrkey` | `s2idle` deep sleep (core power domain off) with power-key wake, hall-lid screen-off and automatic Wi‑Fi rejoin; wakes scheduled by the system do not fire yet | `kernel/`, `devices/oneplus13/drivers/input/`, `drivers/soc/power/` |
 | USB-C | macOS: `IOUSBHostFamily`; Linux: `ucsi_glink`, `dwc3` | Type-C UCSI role notifications and xHCI host controller loan/return switching; CDC-NCM networking and kernel logs are on by default, while the USB root shell, input injection and `erhai-bt-probe` require `--development`, see [Security](../SECURITY.en.md) | `drivers/soc/usb/`, `drivers/soc/power/`, `userland/usb-shell/` |
 | Video codecs | macOS: VideoToolbox; Linux: `qcom/iris` | Iris VPU 3.5 driver attached to VideoToolbox by default: hardware decode for H.264, HEVC (8/10-bit), VP9 and AV1 plus hardware encode for H.264 and HEVC (8/10-bit); Chrome 158 or earlier decodes in software | `drivers/soc/video/`, `userland/video-service/` |
 | External displays | Linux: `drm/msm/dp`, `phy-qcom-qmp-combo` | USB-C port state is available; actual DP link training and external scanout remain unimplemented | `drivers/soc/dp/` |
-| Cameras | macOS: CoreMediaIO, AVFoundation; Linux: `qcom/camss`, `sc1300cs`, `sc820cs` | The front camera is registered as a system camera through a CoreMediaIO extension (`ErhaiCameraExtension`) that any app can use, at 30 fps with 50/60 Hz anti-banding; fixed-focus front/rear PNG capture through `ErhaiCamera.app` / `erhai-camera`; the rear camera is not in the system and there is no autofocus | `drivers/soc/camera/`, `userland/camera/`, `userland/camera-extension/` |
-| Torch | Linux: `leds-qcom-flash` | First rear LED pair lit steady at its rated 500 mA (second LED pair is open on this board), derated by the module temperature at turn-on; controlled with `erhai-torch` | `drivers/soc/torch/`, `userland/torch/` |
+| Cameras | macOS: CoreMediaIO, AVFoundation; Linux: `qcom/camss`, `sc1300cs`, `sc820cs` | Front and rear cameras registered as system cameras through a CoreMediaIO extension (`ErhaiCameraExtension`, `Front Camera` as default and `Back Camera`; one active stream at a time with immediate busy reporting on the other) that any app can use, at 30 fps with 50/60 Hz anti-banding; fixed-focus front/rear PNG capture through `ErhaiCamera.app` / `erhai-camera`; no concurrent dual-camera streaming or autofocus | `drivers/soc/camera/`, `userland/camera/`, `userland/camera-extension/` |
+| Torch | Linux: `leds-qcom-flash` | Both rear LED pairs lit steady at their rated 500 mA each (the second pair reads open on the maintainer's tablet, where only the first lights), derated by the module temperature at turn-on; controlled from the status panel and with `erhai-torch`, by root and the console user | `drivers/soc/torch/`, `userland/torch/` |
 
 ## Names
 

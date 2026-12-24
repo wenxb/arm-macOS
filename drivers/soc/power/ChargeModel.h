@@ -18,7 +18,18 @@
 #include "ChargeSupply.h"
 
 namespace erhaipower {
+struct ChargeSummary {
+    Supply::Path path = Supply::Base;
+    Supply::Reason reason = Supply::InUse;
+    unsigned pdos = 0;
+    decltype(Facts::port.pdo) pdo = {};
+    uint16_t ppsMinMv = 0, ppsMaxMv = 0, ppsLimitMa = 0, ppsMv = 0, ppsMa = 0;
+    uint64_t peakMw = 0, durationMs = 0;
+};
+
 struct ChargeModel {
+    ChargeSummary charging, lastCharge;
+    uint64_t chargeStarted = 0;
     uint32_t fixedMv = 9000, maxInputUA = 3000000, pumpSourceUA = 2000000, otgBoostMa = 0; // board values (otgBoostMa == 0: no OTG source)
     uint32_t wlsBppIclUA = 750000, wlsEppIclUA = 1200000, wlsEppPlusIclUA = 1500000;
     Cell cell;
@@ -85,16 +96,14 @@ struct ChargeModel {
             holdSince != 0 || supply.ppsDirty ||
             (online && !wireless && (r.open || r.closing || r.reserved || r.pps.reserved || pumpFirst));
     }
-    // Genuine Type-C / UCSI disconnect or OTG host role cancels vooc_online_keep immediately.
-    bool typecDisconnected(const Facts &f) const {
-        return (f.port.known && (!f.port.connected || !f.port.sink)) || (otgBoostMa != 0 && otgRequest);
+    // The connector's own plug detection decides, as in the stock driver (oplus_wired_get_hw_detect). The port cannot: a
+    // USB-A brick's cable pulls CC up from VBUS, so it reads empty whenever the brick cuts VBUS. OTG ends a source too.
+    bool unplugged(const Facts &f) const {
+        return (f.usb.cidKnown && !f.usb.cid) || (otgBoostMa != 0 && otgRequest);
     }
     bool voocKeepActive(const Facts &f, uint64_t now) const {
-        return voocOnlineKeepUntil != 0 && now < voocOnlineKeepUntil && !typecDisconnected(f);
+        return voocOnlineKeepUntil != 0 && now < voocOnlineKeepUntil && !unplugged(f);
     }
-    // A kept pump tail outlives the source's power: the plug is detected,
-    // nothing arrives. Past the reset window that source charges nothing.
-    bool unpowered(uint64_t now) const { return holdSince && now >= holdSince + PumpRoute::voocOnlineKeepMs; }
     // A computer port needs no wake lock; a pump source that came back from
     // its reset as one, or a pump tail, does.
     bool computerPort(const Facts &f) const {
@@ -120,7 +129,11 @@ struct ChargeModel {
         otgRequest = otgReady = otgVbus = otgMaTried = false;
     }
     // After a system sleep the firmware may have changed anything.
-    void wake() { levers.forget(); }
+    void wake(uint64_t slept) {
+        levers.forget();
+        // The policy clock excludes sleep, but a connected source spans it.
+        if (online) charging.durationMs += slept;
+    }
 
     void ack(int result, uint64_t now) {
         if (!levers.inFlight) return;
@@ -143,7 +156,10 @@ struct ChargeModel {
         if (w.lever == QcDetect) { supply.qcProbed = true; supply.qcProbedAt = now; }
         if (w.lever == OtgMa) otgMaTried = true;
         if (w.lever == WlsAiclEn) wlsAiclTried = true;
-        if (levers.scripted) levers.script.answered(!result);
+        if (levers.scripted) {
+            levers.script.answered(!result);
+            if (!levers.script.active()) recordPpsPair();
+        }
         // Offline, the input votes are restored once and then forgotten; the
         // pump path's votes only once released (a suspension that outlived
         // the removal would stop the next charge).
@@ -168,7 +184,7 @@ struct ChargeModel {
         // session closes, nothing is written.
         const bool hold = edges(f, s, now);
         if (detaching && f.usb.known && !supply.pump.open && !supply.pump.closing) {
-            if (!keepTail(f, now)) endAttachment(f, now);
+            if (!keepTail()) endAttachment(f, now);
             else if (!holdSince) detaching = false;    // back, with its tail
         }
         ppsCaps(f, s);
@@ -182,7 +198,10 @@ struct ChargeModel {
         // until the session is stopped).
         PumpRoute &r = supply.pump;
         pumpFirst = false;
-        if (online && !wireless && f.usb.known) pumpRoute(f, s, now);
+        if (online && !wireless && f.usb.known) {
+            observeInput(f, s);
+            pumpRoute(f, s, now);
+        }
         else if ((!online || wireless) && ppsRevert(f, now)) supply.leave();   // offline/wireless the revert needs no VBUS
         const bool session = online && (r.open || r.closing);
         if (online && !session) supervise(f, now);
@@ -223,6 +242,8 @@ struct ChargeModel {
             p.qcDetect = qcDetect(f, s, allowed, now);
             pumpReason(f, s);
             ppsReason(f, s);
+            if (online && supply.reason != Supply::InUse && supply.reason != Supply::Offline)
+                charging.reason = supply.reason;
         }
         if (releasing && levers.cellDone(p)) { cell = {}; releasing = false; }
         ppsWrites(f, p, now);
@@ -246,6 +267,18 @@ struct ChargeModel {
     }
 
 private:
+    void recordPpsPair() {
+        if (ppsScript != PpsScript::Entry && ppsScript != PpsScript::Request) return;
+        const PumpRoute &r = supply.pump;
+        const Script &sc = levers.script;
+        if (!online || !r.open || r.kind != PumpWant::Pps || sc.refused) return;
+        for (unsigned i = 0; i < sc.count; ++i) {
+            const Write &w = sc.steps[i];
+            if (w.lever == PpsMv) charging.ppsMv = uint16_t(w.value);
+            if (w.lever == PpsMa) charging.ppsMa = uint16_t(w.value);
+        }
+    }
+
     // qcom_battmgr_otg_init and qcom_battmgr_otg_worker. First (before any
     // charging write): the boost off as soon as the sink is gone. Last: source
     // detection enabled once per service generation; the boost on only after
@@ -289,6 +322,29 @@ private:
         pumpWant.buckSampled = false;
         pumpWant.buckUA = 0;
     }
+    // The readings belong to the path before this decision can withdraw it.
+    void observeInput(const Facts &f, const Source &s) {
+        if (s.listed) {
+            charging.pdos = f.port.pdos;
+            for (unsigned i = 0; i < f.port.pdos; ++i) charging.pdo[i] = f.port.pdo[i];
+        }
+        if (ppsApdo) {
+            charging.ppsMinMv = ppsMinMv; charging.ppsMaxMv = ppsMaxMv; charging.ppsLimitMa = ppsLimitMa;
+        }
+        const bool pump = supply.path == Supply::Pump || supply.path == Supply::Pps;
+        const bool delivering = f.pump.seen == pumpWant.sequence && f.pump.delivering;
+        if ((pump ? delivering : raised(f)) && Supply::better(supply.path, charging.path))
+            charging.path = supply.path;
+
+        // Measured input, never the adapter rating. Round mV x mA or uV x uA to mW.
+        uint64_t mw = 0;
+        if (pump) {
+            if (delivering && f.pumpInput.seen == f.pump.seen)
+                mw = (uint64_t(f.pumpInput.mv) * f.pumpInput.ma + 500) / 1000;
+        } else if (f.usb.ibusKnown && f.usb.ibusUA > 0 && int32_t(f.usb.vbusUV) > 0)
+            mw = (uint64_t(f.usb.vbusUV) * f.usb.ibusUA + 500000000) / 1000000000;
+        if (mw > charging.peakMw) charging.peakMw = mw;
+    }
     // The model ends an attachment for the pump session: it detaches.
     void nextAttachment(uint64_t now) {
         pumpWant.attachment++;
@@ -324,9 +380,11 @@ private:
             // A failure that the source's own reset caused is no failure of
             // the pump path; one the session had before is kept through it.
             // PPS has no backoff: the fixed contract takes over.
-            if (st.end == PumpStatus::Tail) startTail(now);
+            if (st.end == PumpStatus::Tail) startTail(f, now);
             else if (!svooc) r.pps.fellBack = true;
             else if (!st.sourceLost) r.fail(now);
+            // The far end of the cable can move to another port within the hold: one that stays silent is not the brick.
+            if (svooc && st.end == PumpStatus::Declined && !st.responded) r.evidence = false;
         }
         if (r.open) {
             if (st.seen == r.openSeq && st.end != PumpStatus::Running) withdraw(now);
@@ -346,12 +404,12 @@ private:
         else if (now >= r.closingAt + PumpRoute::closeMs(r.kind)) { pumpCloseTimeouts++; closed(); }
     }
     // A normal pump end hands the cell to the buck tail (qcom_battmgr_tail_owned).
-    void startTail(uint64_t now) {
+    void startTail(const Facts &f, uint64_t now) {
         PumpRoute &r = supply.pump;
+        r.tailWarm = f.battery.temp >= PumpRoute::warmTemp;
         r.tail = r.tailServed = true;
         r.tailOff = false;
         r.tailKind = r.kind;
-        r.tailAt = now;
         if (cell.phase == Cell::Off) cell.start(now);
         cell.pumpDone(now);
     }
@@ -373,16 +431,10 @@ private:
         if (supply.path == Supply::Pump || supply.path == Supply::Pps) supply.leave();
         supply.aiclDone = false;
     }
-    // qcom_battmgr_keep_serial_tail: a reset after a normal SUPERVOOC end is
-    // no removal while the plug is detected or VBUS is above 2.5 V, unless
-    // Type-C / UCSI reports an actual disconnect.
-    bool keepTail(const Facts &f, uint64_t now) const {
-        if (typecDisconnected(f)) return false;
-        const PumpRoute &r = supply.pump;
-        return r.tail && r.tailKind == PumpWant::Svooc &&
-            (now < r.tailAt + PumpRoute::voocOnlineKeepMs || (f.usb.cidKnown && f.usb.cid) ||
-             f.usb.vbusUV >= PumpRoute::presentUV);
-    }
+    // qcom_battmgr_keep_serial_tail: the reset after a normal SUPERVOOC end
+    // is no removal. One that outlasts the hold is, also with the plug in: a
+    // source without power may come back as another one, hours later.
+    bool keepTail() const { return supply.pump.tail && supply.pump.tailKind == PumpWant::Svooc; }
     void noteSvoocEvidence(const Facts &f) {
         if (!online) return;
         PumpRoute &r = supply.pump;
@@ -390,13 +442,13 @@ private:
         const bool fresh = st.seen == pumpWant.sequence || (r.open && st.seen == r.openSeq);
         // Only the PHY can confirm a SUPERVOOC source for this attachment.
         if (st.ready && fresh && (st.responded || (r.kind == PumpWant::Svooc && st.delivering)))
-            r.evidence = true;
+            r.evidence = r.answered = true;
     }
     // Linux's offline pass, here once the session is closed: what was learnt
     // about this attachment goes, so evidence never reaches the next source.
     // Kept until removal: a protection lock, failures with their backoff, and
-    // SUPERVOOC evidence across a 3 s vooc_online_keep VBUS dip while Type-C
-    // remains connected (c4a700495bb7).
+    // SUPERVOOC evidence across a 3 s vooc_online_keep VBUS dip while the
+    // plug stays in (c4a700495bb7).
     void endAttachment(const Facts &f, uint64_t now) {
         const PumpRoute old = supply.pump;
         PumpRoute &r = supply.pump;
@@ -449,9 +501,6 @@ private:
         // A report from before the session saw the current want may still
         // describe the previous attachment.
         const bool fresh = st.seen == pumpWant.sequence;
-        // Only the PHY can confirm a SUPERVOOC source for this attachment.
-        if (st.ready && fresh && (st.responded || (svooc && st.delivering)))
-            r.evidence = true;
         // One protection latch in the session ends both profiles.
         if (fresh && (st.ready || st.ppsReady) && st.faulted) r.blocked = true;
         // Another adapter type is another chance, unless it is a known pump
@@ -752,8 +801,8 @@ private:
         if (f.battery.fccKnown && fcc.known && fcc.value != f.battery.fccUA && now >= correctAt[1]) {
             fcc = {}; correctAt[1] = now + Levers::retryMs;
         }
-        const bool disconnected = typecDisconnected(f);
-        if (disconnected) voocOnlineKeepUntil = 0;
+        const bool out = unplugged(f);
+        if (out) voocOnlineKeepUntil = 0;
         if (!f.usb.known && !f.wls.known) return holdSince != 0;
         if (s.online == online && s.wireless == wireless) {
             wirelessEpp = s.wirelessEpp;
@@ -770,10 +819,10 @@ private:
         // A SUPERVOOC adapter cuts VBUS to 0.2-0.6 V for 1.15-1.56 s during
         // handshake -> fast-charge, re-handshake or fast-charge -> buck tail
         // transitions (OnePlus Linux c4a700495bb7). Keep online for the 3 s
-        // vooc_online_keep window unless Type-C / UCSI disconnected; while a
+        // vooc_online_keep window unless the plug came out; while a
         // session is closing, hold only until its pumps turn off.
         const PumpRoute &r = supply.pump;
-        const bool svoocHold = !disconnected &&
+        const bool svoocHold = !out &&
             (r.evidence || ((r.open || r.closing) && r.kind == PumpWant::Svooc) ||
              (r.tail && r.tailKind == PumpWant::Svooc));
         if (online && !wireless && !holdSince && (svoocHold || r.open || r.closing)) {
@@ -783,7 +832,7 @@ private:
             detaching = true;
             withdraw(now);
         }
-        if (online && holdSince && (voocKeepActive(f, now) || keepTail(f, now) || r.closing)) return true;
+        if (online && holdSince && (voocKeepActive(f, now) || r.closing)) return true;
         holdSince = 0;
         voocOnlineKeepUntil = 0;
         levers.forget();
@@ -794,12 +843,16 @@ private:
         wlsAiclTried = false; wlsRampStep = 0; wlsRampAt = 0; wlsTargetIclUA = 0;
         detaching = false;
         if (online) {
+            charging = {};
+            chargeStarted = now;
             attachmentEnded = false;
             if (releasing) { cell = {}; releasing = false; }
             return false;
         }
         // Removal (qcom_battmgr_pd_update): withdraw the cell decisions
         // (buck_release) and restore the input votes.
+        lastCharge = charging;
+        lastCharge.durationMs += now - chargeStarted;
         if (!attachmentEnded) nextAttachment(now);
         attachmentEnded = true;
         supply.unplug();
@@ -818,6 +871,11 @@ private:
         if (now < cell.nextSample) return;
         stallOff = false;
         if (!held) {
+            // A pump session at a warm cell ends at 4.13 V, short of full: the pumps come back once it has cooled
+            // (WARM_FULL_VOTER). Not at the stock 43 C, as full current alone lifts the reading by 4 C.
+            if (supply.pump.tail && supply.pump.tailWarm && cell.phase != Cell::FfcWait && cell.phase != Cell::Full &&
+                sample.temp < PumpRoute::cooledTemp && sample.mv <= cell.rechargeMv)
+                cell.recharge(now);
             cell.update(sample, now);
             cell.chargeTime(now);
         } else {

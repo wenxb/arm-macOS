@@ -23,7 +23,9 @@ struct Hardware {
   uint64_t clock=0;
   std::string log;
   void barrier() {}
-  void stage(int,const char *) {}
+  // The kernel's stage(): the stage word is kept, and one line is written for a stage that failed.
+  int stageWord=0;
+  void stage(int n,const char *what) {stageWord=n;if(n>=0)return;char b[160];std::snprintf(b,sizeof b,"FAILED at stage %d: %s",-n,what);log+=b;log+='\n';}
   void sleepMs(unsigned n) {clock+=uint64_t(n)*1000;}
   uint64_t nowUs() const {return clock;}
   void note(const char *fmt,...) {
@@ -216,8 +218,19 @@ static void productionWorkTests() {
   }
   CHECK(pristine);
   CHECK(history.commands.total==f.peer.headers.size());
-  CHECK(f.peer.hw.log.find("V4 TX stage 5 ")!=std::string::npos);
-  CHECK(f.peer.hw.log.find("V4 TX stage 6 ")!=std::string::npos);
+  // The post-PSC property (0x03000184) is sent, and the output port's START after it: read from every packet the peer
+  // received, since the command history keeps only the last 40.
+  {
+    int property=-1,start=-1;
+    for(size_t i=0;i<f.peer.wire.size();++i) {
+      const auto &w=f.peer.wire[i];if(w.size()<14)continue;
+      const uint32_t *p=w.data()+8;   // the first packet of the message
+      if(p[1]==0x03000184&&property<0)property=int(i);
+      if(p[1]==Start&&p[4]==2&&property>=0&&start<0)start=int(i);
+    }
+    CHECK(property>=0);   // was: the log holds "V4 TX stage 5"
+    CHECK(start>property);   // was: the log holds "V4 TX stage 6"
+  }
   CHECK(f.peer.hw.log.find("V4 property ")==std::string::npos);
   // FBD ownership, retained TX/RX evidence, publication loan and STOP/CLOSE
   // must remain real after removing the unrelated diagnostic writes/text.

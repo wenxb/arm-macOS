@@ -168,5 +168,9 @@ constexpr uint32_t kDsiTimingWords[3] = {0x1e4, 0x1e8, 0x1ec};
 // ------------------------------------------------------------------------------------------------------- the panel's modes
 constexpr unsigned modeHtotal(const Mode &m) { return kPanelWidth + m.hfp + m.hsync + m.hbp; }
 constexpr unsigned modeVtotal(const Mode &m) { return kPanelHeight + m.vfp + m.vsync + m.vbp; }
+// What the scanout reads of the DRAM, kB/s over all its channels, as Linux votes it: dpu_plane.c _dpu_plane_calc_bw for a frame of
+// 4 bytes a pixel, and sm8750_perf_data's bw_inefficiency_factor. A compressed frame may compress nothing.
+constexpr uint32_t scanoutKbps(const Mode &m) { return uint32_t(uint64_t(kPanelWidth) * modeVtotal(m) * m.hz * 4 * 120 / 100 / 1000); }
+constexpr uint32_t kScanoutPeakKbps = 800000;   // of each channel: its min_dram_ib
 
 }  // namespace sm8750dpu

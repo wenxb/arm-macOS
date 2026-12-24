@@ -20,6 +20,7 @@ constexpr uint32_t kHalfSupportV = 1;
 constexpr int64_t kInitPhaseRound = 0x4000;
 // RGB8, separable filter from the coefficient LUT, blend, scaler enabled; base is opaque.
 constexpr uint32_t kOpModeSeparableOpaque = (1u << 31) | (2u << 16) | (1u << 14) | 1u;
+constexpr uint32_t kPixelExtension = 1u << 31;   // SRC_OP_MODE: the explicit pixel-extension region
 constexpr uint32_t kLutY = 0x100, kLutCtrl = 0xa4c, kLutSwap = 1u;
 
 inline int64_t floorShift(int64_t v, unsigned shift)
@@ -143,7 +144,7 @@ unsigned program(Hw &hw, uint64_t b, const Saved &s, uint32_t sw, uint32_t sh,
   const uint32_t preload = (y.preload << 24) | (x.preload << 16) | (y.preload << 8) | x.preload;
   hw.wr(b + 0x000, size);
   hw.wr(b + 0x008, ((sy + y.first) << 16) | (sx + x.first));
-  hw.wr(b + 0x038, s.value[2] | (1u << 31));  // explicit pixel-extension region
+  hw.wr(b + 0x038, s.value[2] | kPixelExtension);
   for (unsigned c = 0; c < 3; ++c) {
     const uint32_t ext = 0x100 + c * 0x10;
     hw.wr(b + ext, lrExt);

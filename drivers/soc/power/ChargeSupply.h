@@ -51,7 +51,6 @@ struct PumpRoute {
     // a SUPERVOOC VBUS dip (0.2-0.6 V for 1.15-1.56 s) is not a removal within 3 s.
     static constexpr uint64_t voocOnlineKeepMs = 3000;
     static constexpr uint64_t resetMs = voocOnlineKeepMs;
-    static constexpr uint32_t presentUV = 2500000;    // ... nor later with VBUS above this
     // A withdrawn session that has not reported closed within this is taken
     // as closed: the pumps' own watchdog has stopped them by then (1 s for
     // SUPERVOOC; 5 s for PPS, whose stop fence ends after 5001 ms).
@@ -71,7 +70,8 @@ struct PumpRoute {
     uint32_t openSeq = 0;             // PumpWant::sequence of this session's open
     bool acked = false;               // a report made with this session open was seen
     bool resulted = false;            // this session's result was taken
-    bool evidence = false;            // the source answered SVOOC during this attachment
+    bool evidence = false;            // the source answered SVOOC, in this attachment or before its own reset
+    bool answered = false;            // ... in this attachment
     bool blocked = false;             // a protection ended the pump path, both profiles, until removal
     bool backoff = false;
     unsigned failures = 0;
@@ -85,9 +85,10 @@ struct PumpRoute {
     uint64_t reserveUntil = 0;
     // The buck tail after a normal end, until a recharge or a removal.
     bool tail = false, tailServed = false;
+    bool tailWarm = false;            // the cell was warm at the end, by the session's own hysteresis (44, back at 43 C)
+    static constexpr int warmTemp = 430, cooledTemp = 400;
     bool tailOff = false;             // the buck output off was acknowledged after it
     PumpWant::Kind tailKind = PumpWant::Svooc;
-    uint64_t tailAt = 0;
     uint32_t detected = ~0u;          // the adapter type a failure count belongs to
     uint64_t detectedAt = 0;
     bool guessTried = false;          // the one try at a guessed source was made
@@ -249,9 +250,10 @@ struct Supply {
     }
 
     // A known pump source at 5 V gets the board's 10 W vote and an AICL
-    // rerun: back from the pump it may be classified as a computer port.
+    // rerun: back from the pump it may be classified as a computer port. After
+    // its own reset not before it answered again: it may be one.
     bool serialVote(const Facts &f) const {
-        return path == Base && !iclTouched && !suspended && pump.evidence &&
+        return path == Base && !iclTouched && !suspended && pump.answered &&
             f.usb.vbusUV >= PumpRoute::idleMinUV && f.usb.vbusUV <= PumpRoute::idleMaxUV;
     }
 

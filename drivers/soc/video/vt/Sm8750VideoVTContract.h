@@ -65,8 +65,11 @@ inline int pixelBufferAttributes(vtwire::Plist &p, uint32_t width, uint32_t heig
   const zerocopy::DirectAttributes a = zerocopy::directAttributes(width, height, codedWidth, codedHeight, depth);
   int keys[8] = {p.string("Width"), p.string("Height"), p.string("PixelFormatType"),
                  p.string("BytesPerRowAlignment"), p.string("PlaneAlignment"), p.string("IOSurfaceProperties"), 0, 0};
+  // CoreVideo allocates the larger of this and the size it computes from the planes.
+  const int allocKey = p.string("IOSurfaceAllocSize"), allocSize = p.integer(a.allocationBytes);
+  const int iosurface = p.dict(&allocKey, &allocSize, 1);
   int values[8] = {p.integer(width), p.integer(height), p.array(&fmt, 1),
-                   p.integer(a.bytesPerRowAlignment), p.integer(a.planeAlignment), p.dict(nullptr, nullptr, 0), 0, 0};
+                   p.integer(a.bytesPerRowAlignment), p.integer(a.planeAlignment), iosurface, 0, 0};
   unsigned count = 6;
   if (a.extendedPixelsBottom) { keys[count] = p.string("ExtendedPixelsBottom"); values[count] = p.integer(a.extendedPixelsBottom); ++count; }
   if (a.extendedPixelsRight) { keys[count] = p.string("ExtendedPixelsRight"); values[count] = p.integer(a.extendedPixelsRight); ++count; }

@@ -41,7 +41,7 @@ DMA 使用受管、物理连续的内存，每页检查 `pmap_valid_address`；�
 
 ## 专用 App、CLI 与 CoreMediaIO 相机扩展
 
-安装文件包含 `Applications/ErhaiCamera.app`、`usr/local/bin/erhai-camera`、`usr/local/libexec/ErhaiCameraExtension.systemextension` 与 `Library/LaunchDaemons/org.erhai.camera.extension.plist`。完整桌面配方将其装入只读项目映像并合入 Static TrustCache：专用 App/CLI 与 `ErhaiCameraExtension.systemextension` 共用 `drivers/soc/camera/ErhaiCameraIsp.h`（复用 `CameraIsp.h` 基础原语）执行同一套实时去马赛克、白平衡、色彩校正与色调映射；专用 App/CLI 携带 `org.erhai.camera.client` entitlement 通过 ABI 2 访问驱动输出 BGRA，扩展作为按需拉起的首方 LaunchDaemon（运行用户 `_cmiodalassistants`）向系统 CoreMediaIO 暴露内置前置摄像头并输出 BT.709 `420v`（带去噪）/`BGRA`，启动流时从 `/Library/Preferences/org.erhai.camera.extension.plist` 的 `AntiBandingHz`（`0`/`50`/`60`，缺省时读取系统地区并默认 `50`）向 UserClient 下发抗频闪工频。
+安装文件包含 `Applications/ErhaiCamera.app`、`usr/local/bin/erhai-camera`、`usr/local/libexec/ErhaiCameraExtension.systemextension` 与 `Library/LaunchDaemons/org.erhai.camera.extension.plist`。完整桌面配方将其装入只读项目映像并合入 Static TrustCache：专用 App/CLI 与 `ErhaiCameraExtension.systemextension` 共用 `drivers/soc/camera/ErhaiCameraIsp.h`（复用 `CameraIsp.h` 基础原语及按传感器索引的参数表）执行同一套实时去马赛克、白平衡、色彩校正与色调映射；专用 App/CLI 携带 `org.erhai.camera.client` entitlement 通过 ABI 2 访问驱动输出 BGRA，扩展作为按需拉起的首方 LaunchDaemon（运行用户 `_cmiodalassistants`）向系统 CoreMediaIO 暴露内置前后摄像头（默认 `Front Camera`，另提供 `Back Camera`）并输出 BT.709 `420v`（带去噪）/`BGRA`，单路内核流已被占用时立即返回设备正忙错误而不打断现有流，启动流时从 `/Library/Preferences/org.erhai.camera.extension.plist` 的 `AntiBandingHz`（`0`/`50`/`60`，缺省时读取系统地区并默认 `50`）向 UserClient 下发抗频闪工频。
 
 App 提供前后摄选择、连续取帧预览与 PNG 保存。CLI 支持 `--probe`、`--rear PNG`、`--front PNG` 和 `--frames N`；后者取 N 帧后保存最后一帧，不生成视频。
 
@@ -49,6 +49,6 @@ CLI 的 `--probe` 会依次启动双摄取帧，不是 L1 survey。窗口关闭�
 
 ## 支持范围
 
-当前路径提供前后摄固定焦点抓帧与用户态 ISP，并通过 CoreMediaIO 扩展向系统应用暴露前置摄像头；后置摄像头系统扩展发布、双摄仲裁与自动对焦马达尚未实现。
+当前路径提供前后摄固定焦点抓帧与用户态 ISP，并通过 CoreMediaIO 扩展向系统应用暴露前置与后置摄像头（同一时刻单路取流，另一路繁忙时立即报错）；双摄并发取流与自动对焦马达尚未实现。
 
 来源与许可已记录在仓库顶层 [NOTICE](../../../NOTICE) 和各源文件中；组件来源细节见本目录的 `NOTICE.md`。

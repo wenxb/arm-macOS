@@ -163,7 +163,7 @@ const char *ss_accel_blocker(const SsConditions *c);
 void ss_sleep(SsEngine *e, int asleep);
 /* One QMI message the stream's port received. */
 void ss_receive(SsEngine *e, int stream, const uint8_t *data, uint32_t length);
-/* Time and the next requests: call it after every input and at least every 250 ms while ss_deadline asks. */
+/* Time and the next requests: call it after every input and when ss_deadline asks. */
 void ss_tick(SsEngine *e);
 /* When ss_tick has something to do next (absolute ms), 0 when only an input can change anything. */
 uint64_t ss_deadline(const SsEngine *e);

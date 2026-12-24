@@ -1,0 +1,344 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Every family of AIR's arithmetic, conversion and simdgroup functions, run and compared with values worked out here."""
+import math
+import struct
+import unittest
+
+import air
+import lab
+
+inf, nan = math.inf, math.nan
+F, H, I = 'float', 'half', 'i32'
+GENERAL = [0.0, -0.0, 0.1, -0.1, 0.5, 1.0, -1.0, 1.5, 2.5, -2.5, 3.75, -7.25, 100.0, 1e-4, 1000.5]
+UNIT = [0.0, -0.0, 0.1, -0.1, 0.25, -0.3, 0.5, -0.5, 0.75, -0.99, 1.0, -1.0, 1e-3]
+POSITIVE = [1e-4, 0.1, 0.5, 1.0, 1.5, 2.0, 10.0, 100.0, 1000.0]
+SMALL = [0.0, 0.01, -0.01, 0.1, -0.2, 0.3, 0.5, -0.7, 1.0, -1.5, 2.0, 4.0, -4.0]
+WHOLE = [0, 1, -1, 2, 7, -8, 255, 256, -32768, 65535, 0x12345678, -0x80000000, 0x7fffffff]
+
+
+def signed(x, bits):
+    x &= (1 << bits) - 1
+    return x - (1 << bits) if x >> (bits - 1) else x
+
+
+def unsigned(x, bits=32):
+    return x & ((1 << bits) - 1)
+
+
+def c_round(x):
+    return math.copysign(math.floor(abs(x) + 0.5), x)
+
+
+def rint(x):
+    return math.copysign(float(round(x)), x)
+
+
+def fract(x):
+    return min(x - math.floor(x), float.fromhex('0x1.fffffep-1'))
+
+
+def clamp(x, low, high):
+    return min(max(x, low), high)
+
+
+def pairs(xs, ys):
+    return [(x, y) for x in xs for y in ys]
+
+
+def bits(x, at, n):
+    return x >> at & ((1 << n) - 1)
+
+
+def single(x):
+    return struct.unpack('<f', struct.pack('<f', x))[0]
+
+
+# name: ([types of the operands], type of the result, operands, expected value, relative tolerance)
+UNARY = {
+    'fabs': (GENERAL, abs, 0), 'floor': (GENERAL, math.floor, 0), 'ceil': (GENERAL, math.ceil, 0), 'trunc': (GENERAL, math.trunc, 0),
+    'rint': (GENERAL, rint, 0), 'round': (GENERAL + [0.49999997], c_round, 0), 'fract': (GENERAL + [-1e-9], fract, 1e-5),
+    'sign': (GENERAL, lambda x: (x > 0) - (x < 0), 0), 'saturate': (GENERAL + [nan], lambda x: 0 if x != x else clamp(x, 0, 1), 0),
+    'sqrt': (POSITIVE + [0.0], math.sqrt, 1e-6), 'rsqrt': (POSITIVE, lambda x: 1 / math.sqrt(x), 1e-6),
+    'exp': (SMALL, math.exp, 1e-5), 'exp2': (SMALL, lambda x: 2 ** x, 1e-5), 'exp10': (SMALL, lambda x: 10 ** x, 2e-5),
+    'log': (POSITIVE, math.log, 1e-5), 'log2': (POSITIVE, math.log2, 1e-5), 'log10': (POSITIVE, math.log10, 1e-5),
+    'sin': (GENERAL, math.sin, 1e-4), 'cos': (GENERAL, math.cos, 1e-4), 'tan': (SMALL, math.tan, 1e-4),
+    'sinpi': (SMALL + [2.5, 1e6 + 0.5], lambda x: math.sin(math.pi * math.fmod(x, 2)), 1e-5), 'cospi': (SMALL, lambda x: math.cos(math.pi * x), 1e-5),
+    'tanpi': ([0.0, 0.1, -0.2, 0.25, 0.4, 1.2], lambda x: math.tan(math.pi * x), 1e-5),
+    'asin': (UNIT, math.asin, 1e-5), 'acos': (UNIT, math.acos, 1e-5), 'atan': (GENERAL, math.atan, 1e-6),
+    'sinh': (SMALL, math.sinh, 1e-5), 'cosh': (SMALL, math.cosh, 1e-5), 'tanh': (SMALL + [20.0, -90.0, 1e-3], math.tanh, 1e-5),
+    'asinh': (SMALL + [100.0, 1e-3], math.asinh, 1e-5), 'acosh': ([1.0, 1.5, 2.0, 10.0, 100.0], math.acosh, 1e-5),
+    'atanh': ([0.0, 0.01, 0.1, -0.2, 0.3, 0.5, -0.9, 0.99], math.atanh, 1e-5),
+}
+CASES = {f'{prefix}{name}.f32': ([F], F, [(x,) for x in xs], f, tolerance) for name, (xs, f, tolerance) in UNARY.items() for prefix in ('', 'fast_')}
+CASES |= {f'{name}.f16': ([H], H, [(x,) for x in xs if abs(x) < 9 and (x == 0 or abs(x) > 1e-2) and x == x], f, 4e-3)
+          for name, (xs, f, _) in UNARY.items() if name not in ('exp10', 'round', 'fract', 'tan', 'tanpi')}
+CASES |= {
+    'atan2.f32': ([F, F], F, pairs([0.0, 1.0, -1.0, 0.3, -5.0], [1.0, -1.0, 0.5, -4.0, 0.0]), math.atan2, 1e-6),
+    'pow.f32': ([F, F], F, pairs([0.5, 1.0, 2.0, 10.0], [-2.0, 0.0, 0.5, 3.0]) + [(-2.0, 3.0), (-2.0, 2.0), (-2.0, 0.0), (0.0, 2.0)], math.pow, 1e-5),
+    'fast_powr.f32': ([F, F], F, pairs([0.5, 1.0, 2.0, 10.0], [-2.0, 0.5, 3.0]), math.pow, 1e-5),
+    'fmod.f32': ([F, F], F, pairs([5.5, -5.5, 0.25, 7.0], [2.0, -2.0, 0.75, 3.0]), math.fmod, 1e-5),
+    'fmin.f32': ([F, F], F, pairs([1.0, -2.0, nan], [0.5, 3.0]), lambda x, y: y if x != x else min(x, y), 0),
+    'fmax.f32': ([F, F], F, pairs([1.0, -2.0, nan], [0.5, 3.0]), lambda x, y: y if x != x else max(x, y), 0),
+    'fdim.f32': ([F, F], F, pairs([1.0, -2.0], [0.5, 3.0]), lambda x, y: max(x - y, 0), 0),
+    'fmin3.f32': ([F, F, F], F, [(3, 1, 2), (1, 2, 3), (2, 3, 1)], min, 0), 'fmax3.f32': ([F, F, F], F, [(3, 1, 2), (1, 2, 3), (2, 3, 1)], max, 0),
+    'fmedian3.f32': ([F, F, F], F, [(3, 1, 2), (1, 2, 3), (2, 3, 1), (1, 1, 5)], lambda *x: sorted(x)[1], 0),
+    'clamp.f32': ([F, F, F], F, [(x, -1.0, 2.0) for x in GENERAL], clamp, 0),
+    'mix.f32': ([F, F, F], F, [(1.0, 5.0, a) for a in (0.0, 0.25, 0.5, 1.0, 2.0)], lambda x, y, a: x + (y - x) * a, 1e-6),
+    'fma.f32': ([F, F, F], F, [(1 + 2 ** -12, 1 - 2 ** -12, -1.0), (2.0, 3.0, 4.0)], lambda x, y, z: x * y + z, 0),
+    'ldexp.f32': ([F, I], F, pairs([1.0, -0.75, 3.0], [0, 1, -3, 10]), math.ldexp, 0),
+    'abs.s.i32': ([I], I, [(x,) for x in WHOLE], lambda x: signed(abs(x), 32), 0),
+    'abs_diff.u.i32': ([I, I], I, [(1, 5), (5, 1), (-1, 1)], lambda x, y: signed(abs(unsigned(x) - unsigned(y)), 32), 0),
+    'abs_diff.s.i32': ([I, I], I, [(1, 5), (5, 1), (-1, 1)], lambda x, y: abs(x - y), 0),
+    'min.s.i32': ([I, I], I, pairs(WHOLE, [3, -3]), min, 0), 'max.s.i32': ([I, I], I, pairs(WHOLE, [3, -3]), max, 0),
+    'min.u.i32': ([I, I], I, pairs(WHOLE, [3, -3]), lambda x, y: signed(min(unsigned(x), unsigned(y)), 32), 0),
+    'max.u.i32': ([I, I], I, pairs(WHOLE, [3, -3]), lambda x, y: signed(max(unsigned(x), unsigned(y)), 32), 0),
+    'min3.s.i32': ([I, I, I], I, [(3, -1, 2), (1, 2, 3)], min, 0), 'max3.u.i32': ([I, I, I], I, [(3, -1, 2), (1, 2, 3)], lambda *x: signed(max(map(unsigned, x)), 32), 0),
+    'median3.s.i32': ([I, I, I], I, [(3, -1, 2), (1, 2, 3), (2, 3, 1)], lambda *x: sorted(x)[1], 0),
+    'clamp.s.i32': ([I, I, I], I, [(x, -10, 300) for x in WHOLE], clamp, 0),
+    'clamp.u.i32': ([I, I, I], I, [(x, 10, 300) for x in WHOLE], lambda x, a, b: clamp(unsigned(x), a, b), 0),
+    'add_sat.s.i32': ([I, I], I, pairs(WHOLE, [1, -1]), lambda x, y: clamp(x + y, -2 ** 31, 2 ** 31 - 1), 0),
+    'add_sat.u.i32': ([I, I], I, pairs(WHOLE, [1, -1]), lambda x, y: signed(min(unsigned(x) + unsigned(y), 2 ** 32 - 1), 32), 0),
+    'sub_sat.s.i32': ([I, I], I, pairs(WHOLE, [1, -1]), lambda x, y: clamp(x - y, -2 ** 31, 2 ** 31 - 1), 0),
+    'sub_sat.u.i32': ([I, I], I, pairs(WHOLE, [1, -1]), lambda x, y: signed(max(unsigned(x) - unsigned(y), 0), 32), 0),
+    'hadd.s.i32': ([I, I], I, pairs(WHOLE, [1, -1]), lambda x, y: (x + y) >> 1, 0),
+    'hadd.u.i32': ([I, I], I, pairs(WHOLE, [1, -1]), lambda x, y: signed((unsigned(x) + unsigned(y)) >> 1, 32), 0),
+    'rhadd.u.i16': (['i16', 'i16'], 'i16', [(1, 2), (-1, 3), (7, 7)], lambda x, y: signed((unsigned(x, 16) + unsigned(y, 16) + 1) >> 1, 16), 0),
+    'mul_hi.s.i32': ([I, I], I, pairs(WHOLE, [3, -0x40000000]), lambda x, y: (x * y) >> 32, 0),
+    'mul_hi.u.i32': ([I, I], I, pairs(WHOLE, [3, -0x40000000]), lambda x, y: signed((unsigned(x) * unsigned(y)) >> 32, 32), 0),
+    'mad_hi.s.i32': ([I, I, I], I, [(x, 0x40000000, 5) for x in WHOLE], lambda x, y, z: signed(((x * y) >> 32) + z, 32), 0),
+    'rotate.i32': ([I, I], I, pairs([0x12345678, 1], [0, 1, 4, 31, 32, 33]), lambda x, n: signed(unsigned(x) << n % 32 | unsigned(x) >> (32 - n % 32), 32), 0),
+    'popcount.i32': ([I], I, [(x,) for x in WHOLE], lambda x: bin(unsigned(x)).count('1'), 0),
+    'popcount.i64': (['i64'], 'i64', [(0,), (-1,), (0x123456789abcdef,)], lambda x: bin(unsigned(x, 64)).count('1'), 0),
+    'reverse_bits.i32': ([I], I, [(x,) for x in WHOLE], lambda x: signed(int(f'{unsigned(x):032b}'[::-1], 2), 32), 0),
+    'reverse_bits.i16': (['i16'], 'i16', [(1,), (0x1234,), (-2,)], lambda x: signed(int(f'{unsigned(x, 16):016b}'[::-1], 2), 16), 0),
+    'extract_bits.u.i32': ([I, I, I], I, [(x, o, n) for x in (0x12345678, -1) for o, n in ((0, 0), (0, 32), (4, 8), (31, 1), (16, 16))], lambda x, o, n: signed(bits(unsigned(x), o, n), 32), 0),
+    'extract_bits.s.i32': ([I, I, I], I, [(x, o, n) for x in (0x12345678, -1, 0x00f0) for o, n in ((0, 0), (0, 32), (4, 4), (4, 8), (31, 1))], lambda x, o, n: signed(bits(unsigned(x), o, n), n) if n else 0, 0),
+    'insert_bits.u.i32': ([I, I, I, I], I, [(-1, 0x5a, o, n) for o, n in ((0, 0), (0, 32), (4, 8), (24, 8))],
+                          lambda x, y, o, n: signed(unsigned(x) & ~(((1 << n) - 1) << o) | (y & ((1 << n) - 1)) << o, 32), 0),
+    'llvm.bswap.i32': ([I], I, [(x,) for x in WHOLE], lambda x: signed(int.from_bytes(unsigned(x).to_bytes(4, 'little'), 'big'), 32), 0),
+    'llvm.fshl.i32': ([I, I, I], I, [(0x12345678, -2, n) for n in (0, 1, 8, 31)], lambda x, y, n: signed((unsigned(x) << 32 | unsigned(y)) << n >> 32, 32), 0),
+    'llvm.fshr.i32': ([I, I, I], I, [(0x12345678, -2, n) for n in (0, 1, 8, 31, 32)], lambda x, y, n: signed((unsigned(x) << 32 | unsigned(y)) >> n % 32, 32), 0),
+    'llvm.usub.sat.i32': ([I, I], I, [(1, 5), (5, 1), (-1, 1)], lambda x, y: signed(max(unsigned(x) - unsigned(y), 0), 32), 0),
+}
+ZERO_IS_DEFINED = {f'{name}.{t}': ([t], t, [(x,) for x in (0, 1, 2, 255, 0x1000, -1, -2 ** (n - 1))], f, 0) for t, n in (('i16', 16), ('i32', 32), ('i64', 64)) for name, f in (
+    ('clz', lambda x, n=n: n - unsigned(x, n).bit_length()), ('ctz', lambda x, n=n: n if not x else (unsigned(x, n) & -unsigned(x, n)).bit_length() - 1))}
+
+
+def saturated(x, low, high):
+    return 0 if x != x else clamp(math.trunc(clamp(x, -1e30, 1e30)), low, high)
+
+
+EXTREMES = [0.0, 1.9, -1.9, 127.6, -128.9, 300.0, -300.0, 40000.0, -40000.0, 70000.0, 3e9, -3e9, 6e9, nan, inf, -inf]
+for kind, low, high in (('s', lambda n: -2 ** (n - 1), lambda n: 2 ** (n - 1) - 1), ('u', lambda n: 0, lambda n: 2 ** n - 1)):
+    for n in (8, 16, 32):
+        CASES[f'convert.{kind}.i{n}.f.f32'] = ([F], f'i{n}', [(x,) for x in EXTREMES], lambda x, n=n, a=low(n), b=high(n): signed(saturated(x, a, b), n), 0)
+CASES |= {
+    'convert.f.f32.s.i32': ([I], F, [(x,) for x in WHOLE], single, 0), 'convert.f.f32.u.i32': ([I], F, [(x,) for x in WHOLE], lambda x: single(unsigned(x)), 0),
+    'convert.f.f32.s.i8': (['i8'], F, [(-128,), (5,)], float, 0), 'convert.f.f16.u.i16': (['i16'], H, [(3,), (1000,), (-1,)], lambda x: float(unsigned(x, 16)) if x > 0 else inf, 0),
+    'convert.s.i32.s.i16': (['i16'], I, [(-5,), (7,)], int, 0), 'convert.u.i32.u.i16': (['i16'], I, [(-5,), (7,)], lambda x: unsigned(x, 16), 0),
+    'convert.f.f16.f.f32': ([F], H, [(0.1,), (65504.0,), (1e9,), (-2.5,)], lambda x: inf if x > 65520 else struct.unpack('<e', struct.pack('<e', x))[0], 0),
+}
+
+
+def unorm(x, n):
+    return round(clamp(x, 0, 1) * ((1 << n) - 1))
+
+
+def snorm(x, n):
+    return round(clamp(x, -1, 1) * ((1 << (n - 1)) - 1)) & ((1 << n) - 1)
+
+
+def joined(values, sizes):
+    word, at = 0, 0
+    for v, n in zip(values, sizes):
+        word |= v << at
+        at += n
+    return word
+
+
+def srgb(x):
+    return 12.92 * x if x <= 0.0031308 else 1.055 * x ** (1 / 2.4) - 0.055
+
+
+def linear(x):
+    return x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4
+
+
+V4, V3, V2 = '<4 x float>', '<3 x float>', '<2 x float>'
+COLOURS = [(0.0, 0.25, 0.5, 1.0), (-0.5, 2.0, 0.1, 0.95), (0.002, 0.71, 0.31, 0.41)]
+WORDS = [0, -1, 0x12345678, -0x7f7f7f80]
+CASES |= {
+    'pack.unorm4x8.v4f32': ([V4], I, [(c,) for c in COLOURS], lambda c: signed(joined([unorm(x, 8) for x in c], [8] * 4), 32), 0),
+    'pack.snorm4x8.v4f32': ([V4], I, [(c,) for c in COLOURS], lambda c: signed(joined([snorm(x, 8) for x in c], [8] * 4), 32), 0),
+    'pack.unorm2x16.v2f32': ([V2], I, [(c[:2],) for c in COLOURS], lambda c: signed(joined([unorm(x, 16) for x in c], [16] * 2), 32), 0),
+    'pack.unorm.rgb10a2.v4f32': ([V4], I, [(c,) for c in COLOURS], lambda c: signed(joined([unorm(x, n) for x, n in zip(c, (10, 10, 10, 2))], (10, 10, 10, 2)), 32), 0),
+    'pack.unorm.rgb565.v3f32': ([V3], 'i16', [(c[:3],) for c in COLOURS], lambda c: signed(unorm(c[0], 5) | unorm(c[1], 6) << 5 | unorm(c[2], 5) << 11, 16), 0),
+    'pack.unorm4x8.srgb.v4f32': ([V4], I, [(c,) for c in COLOURS], lambda c: signed(joined([unorm(srgb(clamp(x, 0, 1)), 8) for x in c[:3]] + [unorm(c[3], 8)], [8] * 4), 32), 0),
+    'unpack.unorm4x8.v4f32': ([I], V4, [(w,) for w in WORDS], lambda w: tuple(bits(unsigned(w), 8 * n, 8) / 255 for n in range(4)), 1e-6),
+    'unpack.snorm4x8.v4f32': ([I], V4, [(w,) for w in WORDS], lambda w: tuple(max(signed(w >> 8 * n, 8) / 127, -1) for n in range(4)), 1e-6),
+    'unpack.unorm2x16.v2f32': ([I], V2, [(w,) for w in WORDS], lambda w: tuple(bits(unsigned(w), 16 * n, 16) / 65535 for n in range(2)), 1e-6),
+    'unpack.snorm2x16.v2f32': ([I], V2, [(w,) for w in WORDS], lambda w: tuple(max(signed(w >> 16 * n, 16) / 32767, -1) for n in range(2)), 1e-6),
+    'unpack.unorm.rgb10a2.v4f32': ([I], V4, [(w,) for w in WORDS], lambda w: (*(bits(unsigned(w), 10 * n, 10) / 1023 for n in range(3)), (unsigned(w) >> 30) / 3), 1e-6),
+    'unpack.unorm4x8.srgb.v4f32': ([I], V4, [(w,) for w in WORDS], lambda w: (*(linear(bits(unsigned(w), 8 * n, 8) / 255) for n in range(3)), (unsigned(w) >> 24) / 255), 1e-4),
+    'unpack.unorm.rg11b10f.v3f32': ([I], V3, [(0x3c0 | 0x380 << 11 | 0x1c0 << 22,)], lambda w: (1.0, 0.5, 0.5), 0),
+    'unpack.unorm.rgb9e5.v3f32': ([I], V3, [(0x100 | 0x80 << 9 | 0x1ff << 18 | 16 << 27,)], lambda w: (1.0, 0.5, 511 / 256), 0),
+    'dot.v3f32': ([V3, V3], F, [((1, 2, 3), (4, -5, 6))], lambda x, y: sum(a * b for a, b in zip(x, y)), 0),
+}
+
+
+class Builtins(unittest.TestCase):
+    def evaluate(self, body, inputs, outputs, columns, declarations='', threads=1, extra=()):
+        bitcode = air.assemble(air.kernel(body, inputs, outputs, declarations, extra=extra))
+        nir, header = lab.compile(bitcode, lab.COMPUTE)
+        count = len(columns[0])
+        buffers = [lab.Buffer(air.pack(t, c)) for t, c in zip(inputs, columns)] + [lab.Buffer(bytes(air.stride(t) * count)) for t in outputs]
+        self.assertEqual(count % threads, 0)
+        lab.dispatch(nir, header, lab.record(header, lab.Heap(), {n: b.address for n, b in enumerate(buffers)}), (count // threads, 1, 1), (threads, 1, 1))
+        return [air.unpack(t, b.bytes()) for t, b in zip(outputs, buffers[len(inputs):])]
+
+    def assertClose(self, got, want, tolerance, name):
+        for g, w in zip(got, want) if isinstance(want, tuple) else [(got, want)]:
+            w = single(w) if isinstance(w, float) else w
+            if w != w:
+                self.assertNotEqual(g, g, name)
+            elif g != w:
+                self.assertLessEqual(abs(g - w), tolerance * max(abs(w), 1e-2), f'{name}: got {g}, want {w}')
+
+    def check(self, table, operand='', flags=''):
+        for name, (inputs, result, rows, expected, tolerance) in table.items():
+            with self.subTest(name):
+                function = name if name.startswith('llvm.') else 'air.' + name
+                arguments = ', '.join(f'{t} %x{n}' for n, t in enumerate(inputs)) + operand
+                got, = self.evaluate(f'%r0 = call {flags} {result} @{function}({arguments})', inputs, [result], list(zip(*rows)),
+                                     f'declare {result} @{function}({", ".join(inputs)}{operand and ", i1"})')
+                for row, g in zip(zip(*(air.unpack(t, air.pack(t, column)) for t, column in zip(inputs, zip(*rows)))), got):
+                    self.assertClose(g, expected(*row), tolerance, f'{name}{row}')
+
+    def test_arithmetic(self):
+        self.check(CASES)
+
+    def test_fast_math_chooses_the_number_beside_nan(self):
+        self.check({name: CASES[name] for name in ('fmin.f32', 'fmax.f32', 'saturate.f32')}, flags='fast')
+
+    def test_counts_of_zero(self):
+        self.check(ZERO_IS_DEFINED, ', i1 false')
+
+    def test_unknown_function(self):
+        with self.assertRaisesRegex(lab.Refused, r'air\.no_such_function\.f32'):
+            self.evaluate('%r0 = call float @air.no_such_function.f32(float %x0)', [F], [F], [[1.0]], 'declare float @air.no_such_function.f32(float)')
+
+    def test_integers_of_other_widths(self):
+        values = [0, 1, 2, 3, 6, 29, -1, 0x12345678]
+        got = self.evaluate("""%two = trunc i32 %x0 to i2
+%five = trunc i32 %x0 to i5
+%other = xor i5 %five, -1
+%high = lshr i5 %other, 2
+%r1 = zext i5 %high to i32
+br label %start
+start:
+switch i2 %two, label %after [ i2 1, label %one
+i2 -2, label %minus ]
+one:
+br label %after
+minus:
+br label %after
+after:
+%small = phi i2 [ -1, %start ], [ 0, %one ], [ 1, %minus ]
+%r0 = zext i2 %small to i32""", ['i32'], ['i32', 'i32'], [values])
+        self.assertEqual([[{1: 0, 2: 1}.get(v & 3, 3) for v in values], [(~v & 31) >> 2 for v in values]], got)
+        with self.assertRaisesRegex(lab.Refused, 'The instruction add .* widths'):
+            self.evaluate('%a = trunc i32 %x0 to i5\n%b = add i5 %a, 1\n%r0 = zext i5 %b to i32', ['i32'], ['i32'], [[1]])
+
+    def test_types_without_a_register(self):
+        """Those that LLVM's own passes make of others, each cast from one that there is and back."""
+        for whole, given in (('<3 x i64>', '<6 x i32>'), ('<3 x i32>', '<12 x i8>'), ('<4 x i32>', 'i128')):
+            with self.subTest(given), self.assertRaisesRegex(lab.Refused, f'The type {given} is not supported'):
+                body = f'%w = insertelement {whole} zeroinitializer, {whole[5:-1]} 7, i32 0\n%c = bitcast {whole} %w to {given}\n%d = bitcast {given} %c to {whole}\n%e = extractelement {whole} %d, i32 0\n'
+                self.evaluate(body + ('%r0 = trunc i64 %e to i32' if 'i64' in whole else '%r0 = add i32 %e, 0'), [], ['i32'], [[0]])
+
+    def test_two_results(self):
+        sine, cosine = self.evaluate('%c = alloca float\n%r0 = call float @air.sincos.f32(float %x0, ptr %c)\n%r1 = load float, ptr %c', [F], [F, F], [GENERAL],
+                                     'declare float @air.sincos.f32(float, ptr)')
+        for x, s, c in zip(GENERAL, sine, cosine):
+            self.assertClose(s, math.sin(x), 1e-4, x)
+            self.assertClose(c, math.cos(x), 1e-4, x)
+
+    def test_any_and_all(self):
+        rows = [(0, 0, 0), (1, 0, 1), (1, 1, 1)]
+        any_, all_ = self.evaluate('%b = icmp ne <3 x i32> %x0, zeroinitializer\n%r0 = call i1 @air.any.v3i1(<3 x i1> %b)\n%r1 = call i1 @air.all.v3i1(<3 x i1> %b)', ['<3 x i32>'],
+                                   ['i1', 'i1'], [rows], 'declare i1 @air.any.v3i1(<3 x i1>)\ndeclare i1 @air.all.v3i1(<3 x i1>)')
+        self.assertEqual(any_, [0, 1, 1])
+        self.assertEqual(all_, [0, 0, 1])
+
+    def test_simdgroup(self):
+        """Against the lanes the driver reports, whatever their number."""
+        count = 64
+        values = [(7 * n) % 23 - 5 for n in range(count)]
+        calls = {
+            'simd_sum.s.i32': ('i32', '', lambda v, lane: sum(v)), 'simd_product.s.i32': ('i32', '', lambda v, lane: signed(math.prod(v), 32)),
+            'simd_min.s.i32': ('i32', '', lambda v, lane: min(v)), 'simd_max.s.i32': ('i32', '', lambda v, lane: max(v)),
+            'simd_prefix_exclusive_sum.s.i32': ('i32', '', lambda v, lane: sum(v[:lane])), 'simd_prefix_inclusive_sum.s.i32': ('i32', '', lambda v, lane: sum(v[:lane + 1])),
+            'simd_broadcast.s.i32': ('i32', ', i16 2', lambda v, lane: v[2]), 'simd_broadcast_first.s.i32': ('i32', '', lambda v, lane: v[0]),
+            'simd_shuffle_xor.s.i32': ('i32', ', i16 1', lambda v, lane: v[lane ^ 1]), 'simd_shuffle_rotate_down.s.i32': ('i32', ', i16 3', lambda v, lane: v[(lane + 3) % len(v)]),
+            'simd_shuffle_rotate_up.s.i32': ('i32', ', i16 3', lambda v, lane: v[(lane - 3) % len(v)]),
+            'simd_shuffle_down.s.i32': ('i32', ', i16 1', lambda v, lane: v[lane + 1] if lane + 1 < len(v) else None),
+            'simd_shuffle_up.s.i32': ('i32', ', i16 1', lambda v, lane: v[lane - 1] if lane else None),
+            'quad_sum.s.i32': ('i32', '', lambda v, lane: sum(v[lane & ~3:(lane & ~3) + 4])), 'quad_broadcast.s.i32': ('i32', ', i16 3', lambda v, lane: v[lane | 3]),
+            'quad_shuffle.s.i32': ('i32', ', i16 1', lambda v, lane: v[lane & ~3 | 1]), 'quad_shuffle_xor.s.i32': ('i32', ', i16 2', lambda v, lane: v[lane ^ 2]),
+            'quad_shuffle_rotate_down.s.i32': ('i32', ', i16 1', lambda v, lane: v[lane & ~3 | (lane + 1) & 3]),
+        }
+        body = '%a = trunc i32 %lane to i16\n%b = add i16 %a, 0\n%r0 = add i32 %lane, 0\n'
+        declarations, outputs = '', [I]
+        for n, (name, (t, operand, _)) in enumerate(calls.items(), 1):
+            body += f'%r{n} = call {t} @air.{name}({t} %x0{operand})\n'
+            declarations += f'declare {t} @air.{name}({t}{", i16" if operand else ""})\n'
+            outputs.append(t)
+        # Past the end of its segment of lanes, a shuffle takes the fill value.
+        fills = {'simd_shuffle_and_fill_down.s.i32': (4, lambda v, lane: v[lane + 1] if lane % 4 < 3 else v[lane - 3] + 100),
+                 'simd_shuffle_and_fill_up.s.i32': (4, lambda v, lane: v[lane - 1] if lane % 4 else v[lane + 3] + 100),
+                 'quad_shuffle_and_fill_down.s.i32': (4, lambda v, lane: v[lane + 1] if lane % 4 < 3 else v[lane - 3] + 100),
+                 'quad_shuffle_and_fill_up.s.i32': (2, lambda v, lane: v[lane - 1] if lane % 2 else v[lane + 1] + 100)}
+        body += '%fill = add i32 %x0, 100\n'
+        for n, (name, (segment, _)) in enumerate(fills.items(), len(outputs)):
+            body += f'%r{n} = call i32 @air.{name}(i32 %x0, i32 %fill, i16 1, i16 {segment})\n'
+            declarations += f'declare i32 @air.{name}(i32, i32, i16, i16)\n'
+            outputs.append(I)
+        results = self.evaluate(body, [I], outputs, [values], declarations, threads=count, extra=[('i32 %lane', '!"air.thread_index_in_simdgroup"')])
+        lanes = results[0]
+        size = max(lanes) + 1
+        self.assertGreaterEqual(size, 4)
+        for (name, expected), got in zip([(k, v[2]) for k, v in calls.items()] + [(k, v[1]) for k, v in fills.items()], results[1:]):
+            with self.subTest(name):
+                for i, lane in enumerate(lanes):
+                    group = values[i - lane:i - lane + size]
+                    want = expected(group, lane)
+                    if want is not None:
+                        self.assertEqual(got[i], want, f'{name} in lane {lane}')
+
+    def test_ballots(self):
+        body = '''%b = icmp sgt i32 %x0, 0
+%m = call i64 @air.simd_ballot.i64(i1 %b)
+%r0 = trunc i64 %m to i32
+%any = call i1 @air.simd_any(i1 %b)
+%all = call i1 @air.simd_all(i1 %b)
+%qany = call i1 @air.quad_any(i1 %b)
+%qall = call i1 @air.quad_all(i1 %b)
+%first = call i1 @air.simd_is_first()
+%r1 = zext i1 %any to i32
+%r2 = zext i1 %all to i32
+%r3 = zext i1 %qany to i32
+%r4 = zext i1 %qall to i32
+%r5 = zext i1 %first to i32
+%r6 = add i32 %lane, 0'''
+        declarations = 'declare i64 @air.simd_ballot.i64(i1)\ndeclare i1 @air.simd_is_first()\n' + ''.join(f'declare i1 @air.{n}(i1)\n' for n in ('simd_any', 'simd_all', 'quad_any', 'quad_all'))
+        values = [1, 0, 1, 1, 1, 1, 1, 1] * 8
+        mask, any_, all_, quad_any, quad_all, first, lanes = self.evaluate(body, [I], [I] * 7, [values], declarations, threads=64, extra=[('i32 %lane', '!"air.thread_index_in_simdgroup"')])
+        size = max(lanes) + 1
+        for i, lane in enumerate(lanes):
+            group, quad = values[i - lane:i - lane + size], values[i & ~3:(i & ~3) + 4]
+            self.assertEqual(unsigned(mask[i]), joined(group, [1] * size) & 0xffffffff)
+            self.assertEqual((any_[i], all_[i], quad_any[i], quad_all[i], first[i]), (any(group), all(group), any(quad), all(quad), lane == 0))
+
+
+if __name__ == '__main__':
+    unittest.main()

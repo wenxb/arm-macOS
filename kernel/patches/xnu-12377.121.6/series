@@ -161,3 +161,6 @@ local/arm64-print-what-a-CPU-that-stops-taking-interrupts-was-doin.patch
 local/codesign-pass-exec-and-the-caller-in-launch-constraint-data.patch
 local/vm-build-the-footprint_suspend-sysctls-only-in-DEBUG-kernels.patch
 local/arm64-el0-timebase-fasttrap.patch
+local/vm-preserve-transient-shared-cache-page-faults.patch
+local/arm64-wake-the-reader-of-the-ramoops-console-ring.patch
+local/arm64-let-a-driver-hold-a-wake-interrupt-line-while-awake.patch

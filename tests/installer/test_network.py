@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """The HTTP proxy typed on the Wi-Fi screen: the server's checks of it, and every request of the session through it
-(erhai-net's clock, the release's archives, Apple's members and FCS key, the installer's own image)."""
+(erhai-net's clock, the release's assets, Apple's members and FCS key). A network that fails while Apple's FCS key or a
+release asset is fetched, and the environment's own image among those."""
+import gzip
+import hashlib
+import http.client
+import http.server
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -15,6 +21,7 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
+import urllib.error
 import urllib.request
 
 REPO = Path(__file__).resolve().parents[2]
@@ -32,6 +39,11 @@ pathlib.Path.read_text = lambda self, *a, **k: read(pathlib.Path(files.get(str(s
 sys.argv = sys.argv[3:]
 runpy.run_path(sys.argv[0], run_name='__main__')
 '''
+
+
+ASSEMBLY = runpy.run_path(str(REPO / 'tools/build-support/tablet.py'))
+HOOK = runpy.run_path(str(REPO / 'tools/boot-hook.py'))
+FCS_METADATA = {'com.apple.wkms.fcs-key-url': b'https://wkms-public.apple.com/fcs-keys/key'}
 
 
 class Proxy(threading.Thread):
@@ -75,6 +87,197 @@ def erhai_net():
     return module
 
 
+class DecryptionKey(unittest.TestCase):
+    """fcs_key_pem over a network that ANSWERS as listed: an exception, or the key's bytes."""
+
+    def setUp(self):
+        self.get = runpy.run_path(str(REPO / 'tools/apple_aea.py'))['fcs_key_pem']
+        sleep = mock.patch.object(self.get.__globals__['time'], 'sleep')
+        self.sleep = sleep.start()
+        self.addCleanup(sleep.stop)
+
+    def opener(self, answers):
+        self.asked = []
+
+        def open_(request, timeout):
+            self.asked.append(request.full_url)
+            answer = answers[min(len(self.asked), len(answers)) - 1]
+            if isinstance(answer, Exception):
+                raise answer
+            reply = io.BytesIO(answer)
+            reply.geturl = lambda: request.full_url
+            return reply
+        return open_
+
+    def test_a_lost_connection_is_tried_again(self):
+        lost = [http.client.RemoteDisconnected('Remote end closed connection without response'),
+                urllib.error.URLError(ConnectionResetError(104, 'Connection reset by peer')),
+                http.client.IncompleteRead(b'-----')]
+        self.assertEqual(self.get(FCS_METADATA, self.opener([*lost, b'PEM'])), b'PEM')
+        self.assertEqual((len(self.asked), self.sleep.call_count), (4, 3))
+
+    def test_the_error_names_the_server_and_what_is_missing(self):
+        lost = http.client.RemoteDisconnected('Remote end closed connection without response')
+        with self.assertRaises(OSError) as caught:
+            self.get(FCS_METADATA, self.opener([lost]))
+        self.assertGreater(len(self.asked), 1)
+        # setup_server.fail shows the first 300 characters.
+        for part in ('decryption key', 'wkms-public.apple.com', 'closed connection', 'image itself is kept', 'try again'):
+            self.assertIn(part, str(caught.exception)[:300])
+
+    def test_a_refusal_is_not_repeated(self):
+        refused = urllib.error.HTTPError('https://wkms-public.apple.com/', 404, 'Not Found', {}, None)
+        with self.assertRaises(OSError):
+            self.get(FCS_METADATA, self.opener([refused]))
+        self.assertEqual(len(self.asked), 1)
+
+
+class Asset(http.server.BaseHTTPRequestHandler):
+    """A release asset, over connections that close after server.each bytes."""
+
+    def do_GET(self):
+        server, at = self.server, 0
+        if (asked := self.headers.get('Range')) and server.ranges:
+            at = int(asked.removeprefix('bytes=').rstrip('-'))
+        server.asked.append(at)
+        if server.refuse or at >= len(server.content):
+            self.send_error(server.refuse or 416)
+            return
+        self.send_response(206 if at else 200)
+        self.send_header('Content-Length', str(len(server.content) - at))
+        self.end_headers()
+        self.wfile.write(server.content[at:at + server.each])
+
+    def log_message(self, *args):
+        pass
+
+
+class ReleaseAssets(unittest.TestCase):
+    def setUp(self):
+        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Asset)
+        self.server.content, self.server.each, self.server.ranges = os.urandom(1 << 20), 1 << 30, True
+        self.server.refuse, self.server.asked = None, []
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.url = f'http://127.0.0.1:{self.server.server_port}/asset'
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.dir = Path(folder.name)
+        self.aea = ASSEMBLY['_fetch_inputs']()['apple_aea']
+        sleep = mock.patch.object(self.aea, 'time', mock.Mock())
+        sleep.start()
+        self.addCleanup(sleep.stop)
+
+    def get(self):
+        self.signs = []
+        self.progress = ASSEMBLY['Progress'](lambda *a: self.signs.append(a), 'download', 1 << 30)
+        return ASSEMBLY['_get'](self.url, self.dir / 'asset', self.progress,
+                                hashlib.sha256(self.server.content).hexdigest())
+
+    def fetched(self, asked):
+        self.assertEqual(self.get().read_bytes(), self.server.content)
+        self.assertEqual(self.server.asked, asked)
+        self.assertEqual(self.progress.done, len(self.server.content))
+        self.assertEqual([p.name for p in self.dir.iterdir()], ['asset'])
+
+    def test_a_closed_connection_is_taken_up_where_it_stopped(self):
+        self.server.each = 300 << 10
+        self.fetched([0, 300 << 10, 600 << 10, 900 << 10])
+
+    def test_a_connection_that_always_closes_soon_still_gets_there(self):
+        self.server.each = (1 << 20) // (3 * self.aea.RETRIES)
+        self.assertEqual(self.get().read_bytes(), self.server.content)
+
+    def test_a_later_attempt_takes_up_what_an_earlier_one_left(self):
+        (self.dir / 'asset.part').write_bytes(self.server.content[:4096])
+        self.fetched([4096])
+        # Stopped between the last byte and the check.
+        (self.dir / 'asset').rename(self.dir / 'asset.part')
+        self.server.asked.clear()
+        self.fetched([1 << 20])
+
+    def test_a_server_without_ranges_sends_it_again(self):
+        self.server.ranges = False
+        (self.dir / 'asset.part').write_bytes(bytes(4096))
+        self.fetched([0])
+
+    def test_a_part_of_another_file_is_fetched_whole(self):
+        (self.dir / 'asset.part').write_bytes(bytes(4096))
+        self.fetched([4096, 0])
+
+    def test_what_does_not_match_is_not_kept(self):
+        with mock.patch.object(hashlib, 'sha256', return_value=mock.Mock(hexdigest=lambda: 'other')), \
+                self.assertRaisesRegex(ValueError, 'expected other'):
+            self.get()
+        self.assertEqual((self.server.asked, list(self.dir.iterdir())), ([0], []))
+
+    def test_the_error_says_what_is_missing_and_that_the_rest_is_kept(self):
+        self.server.shutdown()
+        self.server.server_close()
+        (self.dir / 'asset.part').write_bytes(self.server.content[:4096])
+        with self.assertRaisesRegex(OSError, 'asset: the download keeps failing .*refused.*try again.*kept'):
+            self.get()
+        self.assertEqual((self.dir / 'asset.part').stat().st_size, 4096)
+        self.assertGreater(len(self.signs), self.aea.RETRIES)
+
+    def test_a_refusal_is_not_repeated(self):
+        self.server.refuse = 404
+        with self.assertRaisesRegex(OSError, 'Not Found'):
+            self.get()
+        self.assertEqual(self.server.asked, [0])
+
+    @unittest.skipUnless(os.path.exists('/dev/full'), 'needs /dev/full')
+    def test_a_full_disk_is_reported_as_such(self):
+        (self.dir / 'asset.part').symlink_to('/dev/full')
+        with self.assertRaisesRegex(RuntimeError, 'asset: .*No space left'):
+            self.get()
+        self.assertEqual(self.server.asked, [0])
+
+
+class SelfImage(unittest.TestCase):
+    """The environment knows its own files, on the ESP and in the release's image."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.dir = Path(folder.name)
+        self.files = {'Image': b'kernel' * 999, 'initramfs.img': b'initramfs' * 999, 'erhai.dtb': b'dtb' * 999}
+        digest = {name: hashlib.sha256(data).hexdigest() for name, data in self.files.items()}
+        self.line = 'rdinit=/init erhai.initrd_sha256=' + digest['initramfs.img']
+        self.image = self.dir / 'installer.img'
+        self.image.write_bytes(HOOK['write_v2_boot'](gzip.compress(self.files['Image']), self.files['initramfs.img'],
+                                                     self.files['erhai.dtb'], self.line.encode(), 0, (0, 0, 0, 0)))
+        (self.dir / 'meta.json').write_text(json.dumps(dict(kernel_sha256=digest['Image'], dtb_sha256=digest['erhai.dtb'])))
+        (self.dir / 'cmdline').write_text('androidboot.mode=normal ' + self.line + '\n')
+
+    def run_tool(self, *args):
+        return subprocess.run([sys.executable, '-c', SELF_IMAGE, self.dir / 'meta.json', self.dir / 'cmdline',
+                               REPO / 'boot/installer/erhai-self-image', *args], capture_output=True, text=True)
+
+    def test_files_from_its_image_are_the_ones_it_knows(self):
+        env = self.dir / 'env'
+        self.assertEqual(self.run_tool(env).returncode, 1)
+        self.assertEqual(self.run_tool(env, '--from', self.image).returncode, 0)
+        self.assertEqual({p.name: p.read_bytes() for p in env.iterdir()},
+                         {**self.files, 'cmdline': self.line.encode() + b'\n'})
+        self.assertEqual(self.run_tool(env).returncode, 0)
+        for name in (*self.files, 'cmdline'):
+            with self.subTest(damaged=name):
+                whole = (env / name).read_bytes()
+                (env / name).write_bytes(whole[:-9])
+                self.assertEqual(self.run_tool(env).returncode, 1)
+                (env / name).write_bytes(whole)
+
+    def test_another_versions_image_is_refused(self):
+        data = bytearray(self.image.read_bytes())
+        data[data.index(b'dtbdtb')] ^= 1
+        self.image.write_bytes(data)
+        result = self.run_tool(self.dir / 'env', '--from', self.image)
+        self.assertIn('erhai.dtb differs from the running environment', result.stderr)
+        self.assertFalse((self.dir / 'env').exists())
+
+
 class SessionProxy(unittest.TestCase):
     def setUp(self):
         environment = mock.patch.dict(os.environ)
@@ -110,26 +313,19 @@ class SessionProxy(unittest.TestCase):
         self.assertEqual(self.join(f'http://127.0.0.1:{self.proxy.port}'), 'confirm')
 
         erhai_net().set_clock()
-        assembly = runpy.run_path(str(REPO / 'tools/build-support/tablet.py'))
-        with self.assertRaises(OSError):
-            assembly['_get']('https://release.example/erhai-prebuilt.tar.zst', self.dir / 'archive',
-                             assembly['Progress'](None, 'download', 1))
+        aea = ASSEMBLY['_fetch_inputs']()['apple_aea']
+        with mock.patch.object(aea, 'RETRIES', 1), self.assertRaises(OSError):
+            ASSEMBLY['_get']('https://release.example/installer.img', self.dir / 'installer.img',
+                             ASSEMBLY['Progress'](None, 'download', 1))
         with self.assertRaises(OSError):
             runpy.run_path(str(REPO / 'tools/fetch-inputs.py'))['request']('https://updates.cdn-apple.com/r.ipsw', 0, 1)
-        with self.assertRaises(OSError):
-            runpy.run_path(str(REPO / 'tools/apple_aea.py'))['fcs_key_pem'](
-                {'com.apple.wkms.fcs-key-url': b'https://wkms-public.apple.com/fcs-keys/key'})
-        meta, cmdline = self.dir / 'meta.json', self.dir / 'cmdline'
-        meta.write_text(json.dumps(dict(url='https://release.example/installer.img')))
-        cmdline.write_text('erhai.initrd_sha256=00\n')
-        image = subprocess.run([sys.executable, '-c', SELF_IMAGE, meta, cmdline, REPO / 'boot/installer/erhai-self-image',
-                                self.dir / 'installer.img'], capture_output=True, text=True)
-        self.assertNotEqual(image.returncode, 0)
+        fcs_key_pem = runpy.run_path(str(REPO / 'tools/apple_aea.py'))['fcs_key_pem']
+        with mock.patch.dict(fcs_key_pem.__globals__, RETRIES=1), self.assertRaises(OSError):
+            fcs_key_pem(FCS_METADATA)
 
         self.assertEqual([line.split()[:2] for line in self.proxy.lines], [
             ['HEAD', 'http://connectivitycheck.gstatic.com/generate_204'], ['CONNECT', 'release.example:443'],
-            ['CONNECT', 'updates.cdn-apple.com:443'], ['CONNECT', 'wkms-public.apple.com:443'],
-            ['CONNECT', 'release.example:443']])
+            ['CONNECT', 'updates.cdn-apple.com:443'], ['CONNECT', 'wkms-public.apple.com:443']])
 
     def test_an_empty_field_takes_the_proxy_away(self):
         self.assertEqual(self.join(f'127.0.0.1:{self.proxy.port}'), 'confirm')

@@ -34,7 +34,7 @@ Whichever slot is active (A or B), do not switch slots with `fastboot --set-acti
 | Computer | Windows, macOS or Linux; it only runs `fastboot boot` once |
 | Programs | `fastboot` from Google's [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) |
 | Connection | A USB-C data cable |
-| Network | A Wi‑Fi network with internet access (open, WPA2 or WPA3 Personal). The tablet downloads this release's prebuilt archives and `installer.img` from GitHub (`github.com`, `objects.githubusercontent.com`), about 120 MiB, and the system files from Apple (`updates.cdn-apple.com`), about 13 GiB. The Wi‑Fi screen states how much this installation downloads. For networks that cannot reach GitHub, see [The tablet cannot reach GitHub or downloads slowly](FAQ.en.md#what-if-the-tablet-cannot-reach-github-or-downloads-slowly) |
+| Network | A Wi‑Fi network with internet access (open, WPA2 or WPA3 Personal). The tablet downloads this release's prebuilt archives and `installer.img` from GitHub (`github.com`, `objects.githubusercontent.com`), about 120 MiB, and from Apple the system files (`updates.cdn-apple.com`) and their decryption keys (`wkms-public.apple.com`), about 13 GiB. The Wi‑Fi screen states how much this installation downloads. For networks that cannot reach GitHub, see [The tablet cannot reach GitHub or downloads slowly](FAQ.en.md#what-if-the-tablet-cannot-reach-github-or-downloads-slowly) |
 | Charger | Connected throughout the installation |
 
 ### Entering fastboot
@@ -77,12 +77,13 @@ The interface is touch-driven; the "English" or "中文" button on the welcome s
 
 1. **Welcome**: on the right, the tablet's model, memory and storage, installed systems, battery and bootloader state; on the left, the "Project version". On a tablet without this project, tap "Start"; with it installed, this screen has option cards instead, see [After installation](#after-installation).
 2. **Choose a layout**: a card for each of the four layouts, its bar drawn to the systems' sizes; see [Layouts](#layouts) below. The row underneath is "Language and region": 简体中文 · 中国大陆, 繁體中文 · 台灣, English · US, English · UK, 日本語 · 日本 and 한국어 · 대한민국. It sets the installed system's language, region and time zone, and the country whose rules Wi‑Fi follows. Then tap "Continue".
-3. **Connect to Wi‑Fi**: choose a network from the list on the left, type the password on the on-screen keyboard and tap "Connect". When it fails the screen says "The password is not correct.", "Joined, but no network address was assigned." or "The connection timed out.".
-4. **Confirm installation**: "Will be erased", in amber, lists what is erased, "Kept" what stays, and below them the size each system gets and "About N minutes"; layouts with Linux add a line saying that Ubuntu only gets its partitions reserved and is installed later with the OnePlus Linux project. Read it, then **hold "Hold 2 s to start" for two seconds** to begin; "Back" goes back to change something.
-5. **Installing**: on the left the percentage, the time left and a progress bar; on the right the steps: Check the tablet, Partition storage, Download (with the amount downloaded, the total and the rate), Assemble the system disk and Install the boot files. Keep the charger connected and do not power off.
-6. **Installation complete**: tap "Restart into macOS", or wait 10 seconds for the automatic restart. Layouts with Linux repeat here that Ubuntu is installed later with the OnePlus Linux project.
+3. **macOS administrator**: enter your own username and password (the password twice), or tap "Use default account" for the public `erhai` / `yzddmr6`. A username starts with a lowercase letter and has up to 31 lowercase letters, digits and underscores.
+4. **Connect to Wi‑Fi**: choose a network from the list on the left, type the password on the on-screen keyboard and tap "Connect". When it fails the screen says "The password is not correct.", "Joined, but no network address was assigned." or "The connection timed out.".
+5. **Confirm installation**: "Will be erased", in amber, lists what is erased, "Kept" what stays, and below them the size each system gets and "About N minutes"; layouts with Linux add a line saying that Ubuntu only gets its partitions reserved and is installed later with the OnePlus Linux project. Read it, then **hold "Hold 2 s to start" for two seconds** to begin; "Back" goes back to change something.
+6. **Installing**: on the left the percentage, the time left and a progress bar; on the right the steps: Check the tablet, Partition storage, Download (with the amount downloaded, the total and the rate), Assemble the system disk and Install the boot files. Keep the charger connected and do not power off.
+7. **Installation complete**: tap "Restart into macOS", or wait 10 seconds for the automatic restart. Layouts with Linux repeat here that Ubuntu is installed later with the OnePlus Linux project.
 
-The installed system's account is `erhai` with the password `yzddmr6`, logged in automatically, in the language of the region chosen in step 2. Nothing is written before "Confirm installation"; left on any screen for 15 minutes without a touch, the tablet restarts normally into the system it had.
+The installed system logs in to the account of step 3 automatically, in the language of the region chosen in step 2. Automatic login makes the system keep the password in a recoverable form, so do not use one you use elsewhere. Nothing is written before "Confirm installation"; left on any screen for 15 minutes without a touch, the tablet restarts normally into the system it had.
 
 ### Layouts
 
@@ -95,7 +96,7 @@ The installer shrinks Android's `userdata` to 16 GiB; layouts with Linux split t
 | Ubuntu + macOS | macOS, with partitions reserved for Ubuntu | Linux system 60 GiB, data about 162 GiB, macOS about 221 GiB | Linux system 60 GiB, data about 41 GiB, macOS about 100 GiB |
 | Android + Ubuntu + macOS | Stock Android and macOS, with partitions reserved for Ubuntu | Android 16 GiB, Linux as above, macOS about 221 GiB | Android 16 GiB, Linux as above, macOS about 100 GiB |
 
-The macOS column is the size of the system disk; there is also a 1 GiB `macos_esp` and an 8 MiB `macos_nvram`. The layouts with Ubuntu only reserve its partitions, see [Layouts with Linux: Ubuntu](#layouts-with-linux-ubuntu). Custom partition sizes and a custom account are offered on the computer route only, see [Building](BUILD.en.md#custom-account-and-files).
+The macOS column is the size of the system disk; there is also a 1 GiB `macos_esp` and an 8 MiB `macos_nvram`. The layouts with Ubuntu only reserve its partitions, see [Layouts with Linux: Ubuntu](#layouts-with-linux-ubuntu). Custom partition sizes are offered on the computer route only, see [Building](BUILD.en.md#capacity-and-partitions).
 
 ### Partitions written
 
@@ -107,7 +108,7 @@ The macOS column is the size of the system disk; there is also a 1 GiB `macos_es
 | `macos_nvram` | Zeroed |
 | `macos` | The system disk is assembled directly on the partition |
 | `linux_rootfs`, `linux_data` | Layouts with Linux: created, nothing written into them |
-| Active slot's `boot_<slot>` (`boot_a` or `boot_b`) | Written last, then the whole partition is read back and compared |
+| Active slot's `boot_<slot>` (`boot_a` or `boot_b`) | Written last, then the whole partition is read back and compared; then marked as started successfully in the partition table of the disk that holds it: only the A/B attribute bits of the active `boot_<slot>` entry and the checksums change, and the sectors before the change are kept on the ESP |
 | Active slot's `init_boot_<slot>`, `vendor_boot_<slot>` | Not written. Layouts with Android require them to be stock, or the installation is refused |
 | Stock bootloaders and firmware (xbl, abl, tz, hyp, aop, devcfg, uefi), Android system partitions, the other slot, vbmeta, persist and calibration partitions, dtbo, recovery, misc | Not written |
 
@@ -115,18 +116,20 @@ Before writing, the installer backs up the partition table and the active slot's
 
 ### Power loss or reset midway
 
-`boot_a` is written in the last step. A power loss, reset or forced restart before then starts the system `boot_a` held, which may not boot; how far the installation got is recorded in `EFI/erhai-installer/state.json` on the ESP. Then:
+`boot_a` is written in the last step. A power loss, reset or forced restart before then starts the system `boot_a` held, which may not boot; after a power loss while `boot_a` itself is being written the tablet cannot start from it, and the steps are the same. How far the installation got is recorded in `EFI/erhai-installer/state.json` on the ESP. Then:
 
 1. [enter fastboot](#entering-fastboot) and run `fastboot -s SERIAL boot installer.img` again;
 2. the first option on the welcome screen is the operation that stopped; choose it, go through the following screens again and hold to start;
-3. once the installer has checked that the partition table is the one it planned, it carries on where it stopped; finished steps are not repeated.
+3. once the installer has checked that the partition table is the one it planned, it carries on where it stopped; finished steps are not repeated. The layout screen has the previous layout and region selected: another region assembles the system disk again, another layout starts the installation over.
+
+The "macOS administrator" screen does not remember the account entered before: enter it again; "Use default account" installs the default one. An account of your own, entered then or now, also assembles the system disk again. Assembling again uses the files already downloaded if the disk was not finished; if it was, about 13 GiB are downloaded again.
 
 If the welcome screen does not offer the stopped operation (it stopped right after the partition table changed, before the ESP existed), choose the same operation again from the start.
 
 ## After installation
 
 - **Booting**: the macOS-only layout boots straight into macOS; multi-boot layouts show the boot menu and enter macOS after 5 seconds.
-- **Account**: `erhai` logs in automatically, password `yzddmr6`, an administrator. Change the password with `passwd` in Terminal.
+- **Account**: the account set during installation logs in automatically and is an administrator. With the default account, change the password by running `passwd` in Terminal. To move to another account later, first create an administrator in Users & Groups and check that it can log in, then delete the old one: its home folder goes with it, and automatic login, the Accessibility Keyboard and input sources have to be set up again in the new account.
 - **Checking the version**: in Terminal, `sw_vers` should show `ProductVersion` `27.3` and `BuildVersion` `26C62`; `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version` shows this project's version and 12-digit commit.
 - **Install and update**: the boot menu has a new entry "Install and update". It starts the same installation environment from the ESP, without a computer. Its welcome screen offers these (only those this tablet can use):
 
@@ -151,13 +154,15 @@ The update downloads only the one Apple file the kernel collection needs and thi
 | --- | --- |
 | `BOOT.BIN`, `UniXNU.efi` on the ESP | The old ones are kept as `BOOT.PREV.BIN` and `UniXNU.prev.efi`, then the new ones are written |
 | `VERSION`, `Ext4Dxe.efi` and the installation environment on the ESP | Replaced |
-| `boot_a` | Unchanged when it equals the new version's; otherwise the new one is written and read back, and on failure the original `boot_a` and ESP files are restored |
+| `boot_a` | Unchanged when it equals the new version's; otherwise the new one is written and read back, and on failure the original `boot_a` and ESP files are restored. Either way it is marked as started successfully, as on a fresh installation |
 | Menu configuration, device identity, sensor calibration pack | Kept |
-| The macOS system disk (your files and settings), Android, Ubuntu, the partition table | Not touched |
+| The macOS system disk (your files and settings), Android, Ubuntu, the partition layout | Not touched |
 
 The project's own components (graphics driver, Wi‑Fi and Bluetooth services, camera app, command line tools, peripheral firmware) are all in `BOOT.BIN`, so an update replaces them too; see [Architecture](ARCHITECTURE.en.md#project-image). When the new version fails to boot repeatedly, the boot firmware falls back to the previous `BOOT.PREV.BIN` by itself.
 
-The tablet's "Update" needs the scan of the system that the installer keeps on the ESP (`EFI/DARWIN/scan/`), which only systems installed with the tablet installer on this page have.
+The system disk stays as it is, and so do the accounts on it: on a system installed with 0.14.x or earlier, the account created during installation still cannot pass the password check of Find My Mac after an update. An administrator created in Users & Groups can; after reinstalling macOS, so can the account created during installation.
+
+The tablet's "Update" needs the scan of the system that the installer keeps on the ESP (`EFI/DARWIN/scan/`), which only systems installed with the tablet installer on this page have. A system installed from a computer, whatever its version, has no "Update" on the welcome screen: upgrade it with `tools/install update` on the computer, which also keeps your data; see [Building: upgrading from a computer](BUILD.en.md#upgrading-from-a-computer).
 
 ### Upgrading from 0.13.x
 
@@ -209,13 +214,14 @@ The stock bootloaders are never changed, so the tablet can always [enter fastboo
 
 - **macOS fails twice in a row**: the boot firmware first falls back to the previous `BOOT.PREV.BIN`; if that fails too, it stops in the boot menu with the notice `macOS failed twice in a row; Install and update selected`, "Install and update" selected, and starts it after a short idle wait. There you can choose "Reinstall macOS" or "Restore Android", or pick another system in the menu.
 - **The menu does not appear**: hold the power key to force a restart, [enter fastboot](#entering-fastboot), run `fastboot -s SERIAL boot installer.img` and choose an operation on the welcome screen.
+- **It stops in fastboot and `fastboot boot` fails with `Load Error`, or it starts Android without the menu**: make the bootloader start slot A again, as the [FAQ](FAQ.en.md#the-tablet-stops-in-fastboot-or-starts-android-without-the-boot-menu) describes.
 - **An installation or update stopped midway**: see [Power loss or reset midway](#power-loss-or-reset-midway).
 
 **Do not erase `boot_a` yourself**: this tablet's ABL refuses `fastboot boot` when `boot_a` has no AVB footer (`Load Error`), and the installation environment cannot start.
 
 ### Restoring Android
 
-Choose "Restore Android" on the installer's welcome screen; the confirmation says "Will be erased: Everything on this tablet". Hold to start. No Wi‑Fi is needed. The installer checks that the backup on the ESP belongs to this tablet and this disk, writes back the stock `init_boot_a`, `vendor_boot_a` and `boot_a`, restores the partition table from before the installation, erases `userdata` and `metadata`, and restarts into Android, which goes through its first-boot setup again. Erased Android files and the earlier Linux and macOS cannot be recovered. The bootloader stays unlocked.
+Choose "Restore Android" on the installer's welcome screen; the confirmation says "Will be erased: Everything on this tablet". Hold to start. No Wi‑Fi is needed. The installer checks that the backup on the ESP belongs to this tablet and this disk, writes back the stock `init_boot_a`, `vendor_boot_a` and `boot_a`, restores the partition table from before the first installation (the stock one, when the saved one already has the macOS partitions), erases `userdata` and `metadata`, and restarts into Android, which goes through its first-boot setup again. Erased Android files and the earlier Linux and macOS cannot be recovered. The bootloader stays unlocked.
 
 This option appears only when the ESP holds the installer's backup. A tablet installed from a computer has its backup in the computer's `--work` directory; restore it with `tools/install restore-android`, see [Building: restoring Android](BUILD.en.md#restoring-android-from-a-computer).
 

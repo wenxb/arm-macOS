@@ -582,6 +582,27 @@ def read_uefi_input(data):
     return dict(shim=shim, dtb=b'', version=0, addresses=(0x8000, 0x1000000, 0x100, 0x1F00000), avb=avb)
 
 
+def list_socs(dtb):
+    """The Linux release's device tree with every SoC of the board ([boot] socs) as its root qcom,msm-id: ABL boots a tree
+    only on a SoC the tree lists (edk2-abl LocateDeviceTree.c, GetSocDtb)."""
+    socs = tomllib.loads(DEFAULT_BOARD.read_text())['boot']['socs']
+    value = b''.join(struct.pack('>II', *soc) for soc in socs)
+    _, total, off_struct, off_strings, _, _, _, _, _, size_struct = struct.unpack_from('>10I', dtb)
+    pos = off_struct + 8  # FDT_BEGIN_NODE and the root's empty name
+    while True:
+        tag, length, name = struct.unpack_from('>III', dtb, pos)
+        need(tag == 3, 'the device tree names no SoC (qcom,msm-id)')
+        end = align(pos + 12 + length, 4)
+        if dtb.startswith(b'qcom,msm-id\0', off_strings + name):
+            grown = 12 + len(value) - (end - pos)
+            out = bytearray(dtb[:pos] + struct.pack('>III', 3, len(value), name) + value + dtb[end:])
+            struct.pack_into('>I', out, 4, total + grown)
+            struct.pack_into('>I', out, 12, off_strings + grown)
+            struct.pack_into('>I', out, 36, size_struct + grown)
+            return bytes(out)
+        pos = end
+
+
 def ensure_splash_dtb(dtb, base, size):
     """Ensure /reserved-memory/splash_region { label = "cont_splash_region"; reg = <base size>; } exists once."""
     magic, _, off_struct, off_strings, off_rsv, version, last, boot_cpu, size_strings, size_struct = \

@@ -111,6 +111,7 @@ inline uint32_t moveToward(uint32_t util, uint32_t target, uint64_t f)
 // Hardware rate limit matching Linux drivers/cpufreq/scmi-cpufreq.c + drivers/cpufreq/cpufreq.c
 // cpufreq_policy_transition_delay_us(): FC rate_limit if nonzero, else SCMI domain rate_limit_us
 // if nonzero, else 1.5x max-OPP transition latency (defaulting to CPUFREQ_DEFAULT_TRANSITION_LATENCY_NS = 1000 us).
+// It holds for rising and falling alike (kernel/sched/cpufreq_schedutil.c sugov_should_update_freq).
 constexpr uint32_t kDefaultLatencyUs = 1000;
 inline uint32_t rateLimitUs(const scmi::Domain &dom, uint32_t fcRateLimitUs = 0)
 {
@@ -121,24 +122,6 @@ inline uint32_t rateLimitUs(const scmi::Domain &dom, uint32_t fcRateLimitUs = 0)
                              : kDefaultLatencyUs;
   const uint32_t delayUs = latUs + (latUs >> 1);
   return delayUs ? delayUs : kDefaultLatencyUs;
-}
-
-// Asymmetric schedutil rate limits (Linux kernel/sched/cpufreq_schedutil.c up/down_rate_limit_us):
-// 500 us ramp-up keeps burst/touch response immediate while cutting 45 us SCMI doorbell churn;
-// 5 ms ramp-down avoids inter-frame dips without holding idle background wakes above OPP0.
-constexpr uint32_t kMinUpRateLimitUs = 500;
-constexpr uint32_t kDownRateLimitUs = 5000;
-
-inline uint32_t upRateLimitUs(const scmi::Domain &dom, uint32_t fcRateLimitUs = 0)
-{
-  const uint32_t hw = rateLimitUs(dom, fcRateLimitUs);
-  return hw > kMinUpRateLimitUs ? hw : kMinUpRateLimitUs;
-}
-
-inline uint32_t downRateLimitUs(const scmi::Domain &dom, uint32_t fcRateLimitUs = 0)
-{
-  const uint32_t hw = rateLimitUs(dom, fcRateLimitUs);
-  return hw > kDownRateLimitUs ? hw : kDownRateLimitUs;
 }
 
 // Kept in the thread's perfcontrol state (<= 64 B); only the core switching the thread touches it.
@@ -189,9 +172,9 @@ class Tracker {
     return (until && now < until) ? inputBoostTargetKhz(domain) : 0u;
   }
 
-  // A switch on core `cpu` at `now`; nullptr for the idle thread.
+  // A switch on core `cpu` at `now`; nullptr for the idle thread. `on` had been runnable for `onWait`.
   void contextSwitch(unsigned cpu, uint64_t now, ThreadLoad *off, ThreadLoad *on,
-                     uint32_t curKhz = 0, uint32_t maxKhz = 0, bool floorEligible = true)
+                     uint32_t curKhz = 0, uint32_t maxKhz = 0, bool floorEligible = true, uint64_t onWait = 0)
   {
     if (cpu >= kCores) return;
     CoreLoad &core = cores[cpu];
@@ -224,12 +207,7 @@ class Tracker {
         off->fiUtil = moveToward(off->fiUtil, scale, f);
       }
       off->stamp = now;
-      if (off->fiUtil >= off->fiEst) {
-        off->fiEst = off->fiUtil;
-      } else {
-        const uint32_t diff = off->fiEst - off->fiUtil;
-        if (diff >= kUtilOne / 100) off->fiEst -= diff >> 2;
-      }
+      if (off->fiUtil > off->fiEst) off->fiEst = off->fiUtil;
       leftWall = off->util >> 10;
       leftFi = off->fiUtil >> 10;
       const uint32_t peakWall = leftWall > rqWallSlot ? leftWall : rqWallSlot;
@@ -274,6 +252,12 @@ class Tracker {
         on->util = kUtilOne / 2;
         on->fiUtil = kUtilOne / 2;
       } else if (now > on->stamp) {
+        // The estimate follows a lower load once per sleep, not per preemption (kernel/sched/fair.c dequeue_entity,
+        // util_est_update): a thread runnable all the time it was off the core did not sleep.
+        if (now - on->stamp > onWait && on->fiEst > on->fiUtil) {
+          const uint32_t diff = on->fiEst - on->fiUtil;
+          if (diff >= kUtilOne / 100) on->fiEst -= diff >> 2;
+        }
         const uint64_t f = remains(now - on->stamp, halfLife);
         on->util = fade(on->util, f);
         on->fiUtil = fade(on->fiUtil, f);
@@ -397,19 +381,33 @@ inline unsigned loadLevel(const scmi::Domain &dom, unsigned current, unsigned pe
 
 enum class FastRequest { Demand, RiseOnly, SetUnknown, Clamp };
 
+// The DRAM's rate that a cluster needs at a frequency, up to each entry's: sun-v2.dtsi qcom_memlat, ddr, gold and prime.
+struct MemoryStep {
+  uint32_t khz, mhz;
+};
+constexpr MemoryStep kMemorySteps[2][7] = {
+  {{748800, 547}, {960000, 1353}, {1363200, 1555}, {1785600, 2092}, {2572800, 3187}, {3072000, 3686}, {UINT32_MAX, 3686}},
+  {{614400, 547}, {1017600, 1353}, {1689600, 2092}, {2246400, 3187}, {2841600, 3686}, {3513600, 4224}, {UINT32_MAX, 4761}},
+};
+// kB/s of each channel, which is 4 bytes wide.
+constexpr uint32_t memoryKbps(unsigned domain, uint32_t khz)
+{
+  const MemoryStep *step = kMemorySteps[domain];
+  while (step->khz < khz) ++step;
+  return step->mhz * 4000;
+}
+
 // Per-domain schedutil state shared between IRQ-disabled csw fast-switch and the 100 ms poll loop.
 struct SchedutilDomain {
-  uint64_t upRateLimitAbs = 0;
-  uint64_t downRateLimitAbs = 0;
+  uint64_t rateLimitAbs = 0;
   uint64_t lastUpdate = 0;
   uint32_t nextLevel = 0;
   uint32_t maxLevel = 0;   // atomic upper OPP ceiling (thermal / cap* / fixed* / mode 0/1)
 
-  bool shouldUpdate(uint64_t now, bool rising = true) const
+  bool shouldUpdate(uint64_t now) const
   {
     const uint64_t prev = __atomic_load_n(&lastUpdate, __ATOMIC_ACQUIRE);
-    const uint64_t limit = rising ? upRateLimitAbs : (downRateLimitAbs ? downRateLimitAbs : upRateLimitAbs);
-    return !prev || (now >= prev && now - prev >= limit);
+    return !prev || (now >= prev && now - prev >= rateLimitAbs);
   }
 
   unsigned clampLevel(unsigned target) const
@@ -426,10 +424,9 @@ struct SchedutilDomain {
   {
     target = clampLevel(target);
     const unsigned current = __atomic_load_n(&nextLevel, __ATOMIC_RELAXED);
-    const bool rising = target > current;
-    if ((request == FastRequest::RiseOnly && !rising) ||
+    if ((request == FastRequest::RiseOnly && target <= current) ||
         (request == FastRequest::Demand && target == current) ||
-        (request != FastRequest::Clamp && !shouldUpdate(clock(), rising)) ||
+        (request != FastRequest::Clamp && !shouldUpdate(clock())) ||
         !scmi::fastLevelSet(fc, dom, target)) return -1;
     __atomic_store_n(&lastUpdate, clock(), __ATOMIC_RELEASE);
     __atomic_store_n(&nextLevel, uint32_t(target), __ATOMIC_RELEASE);

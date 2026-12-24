@@ -7,9 +7,15 @@
 
 The OnePlus Pad 2 Pro runs macOS directly, with touch, a pressure-sensitive stylus and the magnetic keyboard; the CPU performance of its Snapdragon 8 Elite sits between Apple M2 and M3.
 
+Not a virtual machine, a remote desktop or an emulator: the macOS kernel runs directly on the tablet's hardware.
+
 [![release](https://img.shields.io/github/v/release/yzddmr6/onepluspad-2pro-macos?include_prereleases&label=release&color=orange)](https://github.com/yzddmr6/onepluspad-2pro-macos/releases) ![macOS](https://img.shields.io/badge/macOS-27.3-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
 
-[Highlights](#highlights) · [Status](#status) · [Install](#install) · [FAQ](#faq) · [How it works](#how-it-works) · [Sponsor](#sponsor) · [中文](README.md)
+[Highlights](#highlights) · [Screenshots](#screenshots) · [Status](#status) · [Install](#install) · [FAQ](#faq) · [How it works](#how-it-works) · [Sponsor](#sponsor) · [Changelog](CHANGELOG.en.md) · [中文](README.md)
+
+<a href="docs/images/front-page/desktop.en.jpg"><img src="docs/images/front-page/tablet.en.jpg" alt="The macOS desktop on the OnePlus Pad 2 Pro" width="100%"></a>
+
+<sub>The screen is a capture from the device, the body is an illustration · <a href="docs/images/front-page/desktop.en.jpg">full size</a> (3392 × 2400)</sub>
 
 </div>
 
@@ -30,44 +36,76 @@ Currently supports 256 GB and 512 GB OnePlus Pad 2 Pro (OPD2413) models with 12 
 
 Current limitations are listed under [Status](#status).
 
-Technical details are in the article [“安卓平板移植 macOS：你的下一台 Mac，何必是 Mac？”](https://mp.weixin.qq.com/s/4pZE2k48yLtNTpnrZCMwJA) (in Chinese) on the WeChat official account 熵减矩阵.
+Technical details are in the article [“安卓平板移植 macOS：你的下一台 Mac，何必是 Mac？”](https://mp.weixin.qq.com/s/4pZE2k48yLtNTpnrZCMwJA), and recent progress in [“开源 20 天连更 35 版：安卓平板移植原生 macOS 最新进展！”](https://mp.weixin.qq.com/s/rrhk9ibBdNiO0-_27TwEnw), both in Chinese on the WeChat official account 熵减矩阵.
 
 Demos and development updates are published on Xiaohongshu (RED) as [yzddmr6](https://xhslink.cn/o/7ioJZ8wAado).
+
+## Screenshots
+
+All captured on the tablet; click one to enlarge it.
+
+| System Settings · About | System Information · Hardware |
+| :---: | :---: |
+| <a href="docs/images/front-page/settings.en.jpg"><img src="docs/images/front-page/settings.en.jpg" alt="System Settings · About" width="400"></a><br>Model, chip and memory as the tablet has them; signing in to an Apple Account works | <a href="docs/images/front-page/system-information.en.jpg"><img src="docs/images/front-page/system-information.en.jpg" alt="System Information · Hardware" width="400"></a><br>Eight cores (2 performance + 6 efficiency); the firmware version is this project's |
+| **Menu bar · status panel** | **Installing and updating on the tablet** |
+| <a href="docs/images/front-page/menu-bar.en.jpg"><img src="docs/images/front-page/menu-bar.en.jpg" alt="Menu bar · status panel" width="340"></a><br>CPU, memory, network and charging at a glance, every hardware reading one tap away, quick controls, and switching systems in one click | <a href="docs/images/front-page/installer.en.jpg"><img src="docs/images/front-page/installer.en.jpg" alt="Installing and updating on the tablet" width="400"></a><br>The computer runs one command, the rest happens on the tablet's touch screen; updates keep your data |
 
 ## Status
 
 ✅ supported　🟡 partially supported　❌ not yet supported
+
+### System and performance
 
 | Status | Feature | Notes |
 | :---: | --- | --- |
 | ✅ | System | macOS 27.3 (26C62), boots straight to the desktop; runs arm64 apps, including ad-hoc signed ones |
 | ✅ | Performance | All eight CPU cores enabled; about 14.8 GiB usable on the 16 GB model |
 | ✅ | Storage | Installed on the internal storage; data persists across restarts |
-| ✅ | Display and graphics | Adreno 830 hardware acceleration, 120 Hz refresh rate, hardware cursor and five HiDPI scales |
+| ✅ | Multi-boot | Coexists with Ubuntu and Android; switches via the bilingual EN/ZH touch UniXNU boot picker, the menu bar or `boot-switch` |
+| ✅ | Menu bar | [ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus): clean icon bar; Bento popover shows CPU, memory, charging protocol/power and expandable full telemetry; quick controls for auto-rotation, keeping awake and reversing mouse and trackpad scrolling separately; restarts into Ubuntu or Android in one click; checks for updates |
+| ✅ | Apple Account and iCloud | Signing in to an Apple Account, the App Store and core iCloud services (push notifications, Calendar, Find My, iCloud Drive) works; Advanced Data Protection requiring Apple's security chip is not supported |
+| ❌ | Online system updates, FileVault | Not yet supported |
+| ❌ | x86 apps | Only arm64 apps are supported |
+
+### Display and input
+
+| Status | Feature | Notes |
+| :---: | --- | --- |
+| ✅ | Display and graphics | Adreno 830 hardware acceleration with [TurnipMetal](docs/METAL.en.md), this project's own Metal driver, 120 Hz refresh rate, hardware cursor and five HiDPI scales |
 | ✅ | Brightness and rotation | Brightness control, native auto-brightness and auto-rotation in all four orientations, with touch following; Auto-Rotate is a one-click switch at the top of the menu bar panel |
 | ✅ | Touchscreen | Native multi-touch: direct finger operation, scrolling with momentum, pinch zoom and multi-finger gestures; shows the on-screen keyboard automatically when the keyboard cover is detached with no external keyboard connected, hides it when reattached, and works on the lock screen and at the login window |
-| ✅ | Stylus | Writing with pressure and tilt; charges the stylus while it is attached to the tablet |
-| ✅ | Keyboard cover | Command on both sides of the space bar, Option outside it ([Left Alt+C to copy, Left Alt+V to paste](docs/FAQ.en.md#how-do-i-copy-and-paste-on-the-official-keyboard-cover)), the magnifier key as fn, media keys, Caps Lock indicator and trackpad |
+| ✅ | Stylus | Writing with pressure and tilt, once it is [turned on](docs/FAQ.en.md#what-if-the-stylus-does-not-write) in Terminal after each start; charges the stylus while it is attached to the tablet |
+| ✅ | Keyboard cover | Command on both sides of the space bar, Option outside it ([Left Alt+C to copy, Left Alt+V to paste](docs/FAQ.en.md#how-do-i-copy-and-paste-on-the-official-keyboard-cover)), the magnifier key as 🌐 when pressed and fn when held, media keys, Caps Lock indicator and trackpad |
 | ✅ | Trackpad | The keyboard cover's trackpad works as a native trackpad: tap, drag, secondary click, scrolling with momentum, zoom; three or four fingers switch desktops and open Mission Control; adjustable in the Trackpad pane of System Settings |
+| ❌ | External displays | Video output is not yet supported |
+
+### Network and peripherals
+
+| Status | Feature | Notes |
+| :---: | --- | --- |
 | ✅ | Wi‑Fi | Connects to 5 GHz open, WPA2, WPA3 and enterprise (802.1X) networks from the system Wi‑Fi menu |
-| ✅ | Audio | Playback on six speakers; recording on the two built-in microphones, 48 kHz stereo |
+| ✅ | Bluetooth | Classic and LE Bluetooth; pairs with keyboards, mice and headphones, and keeps pairings across restarts |
+| 🟡 | AirDrop | Sends and receives files with nearby Macs and iPhones, only in Everyone mode with a 6-digit code; when the other device uses the same Apple Account, sign out on the tablet first |
+| 🟡 | USB-C peripherals | External USB devices and docks (keyboards, mice, the Magic Trackpad, flash drives, class-compliant digital headsets and sound cards, serial devices) and wired iPhones, including 5 V OTG power and powered docks; plugging in some docks or wired keyboards and mice can trigger a hardware reset |
+
+### Power
+
+| Status | Feature | Notes |
+| :---: | --- | --- |
 | ✅ | Battery and charging | Battery level, with low-battery warnings and automatic sleep before the battery runs out; SUPERVOOC chargers (up to 80 W) and USB PD chargers with PPS charge directly through the two charge pumps, other USB PD and QC chargers at 9 V; charging stops when full, with the charge voltage and current following the cell temperature. A computer's USB port supplies too little power, so the battery still drains |
 | ✅ | Low Power Mode | When turned on in System Settings, both CPU clusters run at up to about 2.4 GHz (the prime cluster about 2.25 GHz) and the GPU at up to 342 MHz |
 | 🟡 | Sleep and wake | Deep sleep, with the chip's core power domain off; the display and its link are powered off in sleep; Wi‑Fi reconnects after wake; closing the cover turns the screen off. Only the power key wakes the tablet from sleep; wakes scheduled by the system do not fire yet |
 | ✅ | Thermal protection | Reads hardware temperatures and throttles automatically when overheating |
-| 🟡 | Camera | The front camera is a system camera that FaceTime, Photo Booth, browsers and other apps can use; the rear camera takes photos only through the ErhaiCamera app; fixed focus |
-| ✅ | Flashlight | Run `erhai-torch on` or `erhai-torch off` in Terminal |
-| ✅ | Multi-boot | Coexists with Ubuntu and Android; switches via the bilingual EN/ZH touch UniXNU boot picker, the menu bar or `boot-switch` |
-| ✅ | Menu bar | [ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus): clean icon bar; Bento popover shows CPU, memory, charging protocol/power and expandable full telemetry; quick controls for auto-rotation, keeping awake and reversing mouse and trackpad scrolling separately; restarts into Ubuntu or Android in one click; checks for updates |
-| 🟡 | USB-C peripherals | External USB devices and docks (keyboards, mice, flash drives), including 5 V OTG power and powered docks; plugging in some docks or wired keyboards and mice can trigger a hardware reset |
-| ✅ | Bluetooth | Classic and LE Bluetooth; pairs with keyboards, mice and headphones, and keeps pairings across restarts |
-| 🟡 | AirDrop | Sends and receives files with nearby Macs and iPhones; requires signing out of the Apple Account on the tablet, and connects only in Everyone mode with a 6-digit code |
+
+### Audio and video
+
+| Status | Feature | Notes |
+| :---: | --- | --- |
+| ✅ | Audio | Playback on six speakers; recording on the two built-in microphones, 48 kHz stereo |
+| 🟡 | Camera | Both cameras are system cameras that FaceTime, Photo Booth, browsers and other apps can select, the front one by default; one of them can be used at a time; fixed focus |
+| ✅ | Flashlight | Run `erhai-torch on` or `erhai-torch off` in Terminal; no administrator rights are needed |
 | ✅ | Video playback | Hardware decoding for H.264, HEVC (8-bit and 10-bit), VP9 and AV1, including 4K, through VideoToolbox; used by default in Safari, and for H.264 video in Chrome 159 or later; Chrome 158 or earlier decodes in software |
 | ✅ | Video encoding | Hardware encoding for H.264 (`avc1`), HEVC 8-bit (`hvc1`) and HEVC 10-bit Main 10 (`P010`), from 640×480 up to 4K, through VideoToolbox |
-| ✅ | Apple Account and iCloud | Signing in to an Apple Account, the App Store and core iCloud services (push notifications, Calendar, Find My, iCloud Drive) works; Advanced Data Protection requiring Apple's security chip is not supported |
-| ❌ | External displays | Video output is not yet supported |
-| ❌ | Online system updates, FileVault | Not yet supported |
-| ❌ | x86 apps | Only arm64 apps are supported |
 
 **Roadmap**: scheduled wake; external displays.
 
@@ -75,7 +113,7 @@ Demos and development updates are published on Xiaohongshu (RED) as [yzddmr6](ht
 
 ### Install or upgrade with an AI agent
 
-If you work with an AI coding assistant, paste the prompt below (full Chinese contract in [AI agent install and upgrade guide](docs/AGENT-INSTALL.md)):
+If you work with an AI coding assistant, paste the prompt below (full procedure in the [AI assistant install procedure](docs/AGENT-INSTALL.en.md)):
 
 ```text
 请先完整阅读 https://raw.githubusercontent.com/yzddmr6/onepluspad-2pro-macos/main/docs/AGENT-INSTALL.md，逐项向我确认机型容量（256/512 GB、12/16 GB）、安装还是无损升级、目标系统布局与自定义分区大小，确认后再帮我在当前主机构建并刷入一加平板 2 Pro 原生 macOS。
@@ -99,9 +137,9 @@ Put the tablet in fastboot mode and connect it to the computer with the cable. `
    fastboot -s DEVICE_SERIAL boot installer.img
    ```
 
-2. **Install on the tablet**: on the touch interface, choose a layout (macOS only, Android + macOS, Ubuntu + macOS or Android + Ubuntu + macOS) and a language and region, join Wi‑Fi, and hold for 2 seconds on the confirmation screen. The tablet downloads, assembles and writes by itself; layouts with Ubuntu only reserve its partitions, and Ubuntu is installed later with the [OnePlus Pad 2 Pro Ubuntu project](https://github.com/yzddmr6/onepluspad-2pro-mainline). Before writing, the installer backs up the partition table and boot partitions to the ESP.
+2. **Install on the tablet**: on the touch interface, choose a layout (macOS only, Android + macOS, Ubuntu + macOS or Android + Ubuntu + macOS) and a language and region, set an administrator account, join Wi‑Fi, and hold for 2 seconds on the confirmation screen. The tablet downloads, assembles and writes by itself; layouts with Ubuntu only reserve its partitions, and Ubuntu is installed later with the [OnePlus Pad 2 Pro Ubuntu project](https://github.com/yzddmr6/onepluspad-2pro-mainline). Before writing, the installer backs up the partition table and boot partitions to the ESP.
 
-3. **First boot**: boots macOS by default (multi-boot layouts display the UniXNU menu; on macOS only, hold a Volume key at power-on to open the menu). See the [FAQ](docs/FAQ.en.md#what-are-the-default-account-and-password) for the default account and password, and change it after first login. "Install and update" in the boot menu updates, reinstalls macOS and restores Android.
+3. **First boot**: boots macOS by default (multi-boot layouts display the UniXNU menu; on macOS only, hold a Volume key at power-on to open the menu). See the [FAQ](docs/FAQ.en.md#what-are-the-default-account-and-password) for the default account and password if you chose them, and change the password after first login. "Install and update" in the boot menu reinstalls macOS and restores Android; upgrading to a new version needs that version's `installer.img`, see [Upgrade](docs/INSTALL.en.md#upgrade).
 
 Multi-boot, upgrades and restoring Android are covered in [Install, upgrade and recovery](docs/INSTALL.en.md); building and installing from a computer in [Building](docs/BUILD.en.md).
 
@@ -111,7 +149,7 @@ Multi-boot, upgrades and restoring Android are covered in [Install, upgrade and 
 - [Will it erase my data, and can I go back to Android](docs/FAQ.en.md#will-it-erase-my-data-and-can-i-go-back-to-android) (erases all user data; "Restore Android" in "Install and update" goes back to stock Android)
 - [Why is there no system image to download](docs/FAQ.en.md#why-is-there-no-system-image-to-download) (the tablet downloads Apple's files itself during installation and assembles them on the device; the result contains Apple files and GPL/APSL-linked code and cannot be distributed; the Release provides the installation environment and prebuilt archives without Apple files)
 - [Can I use the App Store and iCloud](docs/FAQ.en.md#can-i-use-the-app-store-and-icloud) (App Store and core iCloud services work; Advanced Data Protection requiring Apple's security chip is unsupported)
-- [How to upgrade](docs/INSTALL.en.md#upgrade) (choose "Update" in "Install and update", keeping user files and settings; from 0.13.x or to a new macOS version, use `tools/install update` on a computer)
+- [How to upgrade](docs/INSTALL.en.md#upgrade) (start the new version's `installer.img` and choose "Update", keeping user files and settings; for a system installed from a computer, or to a new macOS version, use `tools/install update` on a computer)
 - [How do I rescue a broken installation](docs/FAQ.en.md#how-do-i-rescue-a-broken-installation) (stock bootloader stays intact, so fastboot can always start the installer again, with automatic fallback and resume support)
 
 More answers are in the [FAQ](docs/FAQ.en.md). To report a problem, open an [issue](../../issues); to contribute, read [CONTRIBUTING](CONTRIBUTING.en.md); for security issues, see [SECURITY](SECURITY.en.md).
@@ -162,7 +200,7 @@ Technical articles are published on the WeChat official account 熵减矩阵.
 
 ## Acknowledgements
 
-This project uses code or designs from UniXNU, Leo Zhang's UniXNU-xiaomipad8pro, Droid-VM, Mesa (Turnip), SunUEFI and community ports to several SM8750 devices. Sources and licences in full are in [NOTICE](NOTICE).
+This project uses code or designs from UniXNU, Leo Zhang's UniXNU-xiaomipad8pro, Droid-VM, Mesa (Turnip), Shad0w23333's Adreno830, Snapintosh, SunUEFI and community ports to several SM8750 devices. Sources and licences in full are in [NOTICE](NOTICE).
 
 ## License
 

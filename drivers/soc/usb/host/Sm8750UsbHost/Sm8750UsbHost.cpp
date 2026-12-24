@@ -28,7 +28,7 @@
 //                    stream 0x40 identity-mapped write-back (SmmuIdentity.h) for coherency; the host stack's resource gate
 //                    Sm8750UsbHostStack published first (the stack is linked only with SM8750_USBHOST_STACK=1, and its
 //                    IOResources personalities wait for that gate). With sm8750-usbhost-a2=1 the client is **our own**
-//                    Sm8750XhciHost instead (path A2: package/Sm8750XhciHost, three overrides of the collection's AppleUSBXHCI -
+//                    Sm8750XhciHost instead (path A2: package/Sm8750XhciHost, four overrides of the collection's AppleUSBXHCI -
 //                    always-on power, and the 64-bit register read/write pair a DWC3 needs; linked with SM8750_USBHOST_A2=1,
 //                    whose collection has no A1 personality, so only one client can ever match the nub).
 // Levels 5 and 6 refuse while Sm8750Dwc3 owns the controller (sm8750-usb >= 2), except level 5 with sm8750-usbhost-back=S and a
@@ -143,7 +143,7 @@ void readArgs()
   if (gArgs.attach > 3) gArgs.attach = 1;
   gArgs.irq = bootArg("sm8750-usbhost-irq", 1) != 0;
   gArgs.probe = bootArg("sm8750-usbhost-probe", 1) != 0;
-  // sm8750-usbhost-a2=1 (level 6): the controller class is our own Sm8750XhciHost (path A2: three overrides of the collection's
+  // sm8750-usbhost-a2=1 (level 6): the controller class is our own Sm8750XhciHost (path A2: four overrides of the collection's
   // AppleUSBXHCI, docs/drivers/usb-host.md §5.4), linked only into a SM8750_USBHOST_A2=1 collection. 0: Apple's class itself (A1).
   gArgs.a2 = bootArg("sm8750-usbhost-a2", 0) != 0;
   gArgs.handoff = bootArg("sm8750-usbhost-handoff", 0);   // levels 3/4: 0 the decision only, 5 host with our probe, 6 with Apple's xHCI
@@ -824,11 +824,11 @@ bool hostEnd(Probe *pr, const SwitchResult &sw, bool back)
 // --------------------------------------------------------------------------------------------- level 6: Sm8750UsbHostNub (A1)
 // The provider Apple's AppleUSBXHCI gets instead of a PCI device, after QcomDwc3's QcomDwc3Nub (BSD-2-Clause-Patent; facts and
 // shape, written anew): the core's first 32 KiB as device memory 0, the name usb-host0, a 4-byte bus-number 0, and interrupt
-// source 0 in the IOService terms an IOInterruptEventSource uses (type, register, enable, disable). The line is SPI 133 through
-// ArmCpu's armcpu_spi_attach (Sm8750Irq.h's SpiLine: one handler per INTID, no detach): enable/disable are the distributor's
-// set-enable / clear-enable bits (write-one, no read-modify-write). With sm8750-usbhost-irq=0, when the line is taken (Sm8750Dwc3's
-// sm8750-usb-irq=1), or after a storm (20000 entries in 100 ms: the line off for good), a thread calls the handler every millisecond
-// while the source is enabled, with interrupts off as a primary handler would run, and is parked otherwise. The source itself
+// source 0 in the IOService terms an IOInterruptEventSource uses (type, register, enable, disable). The line is SPI 133, lent by
+// Sm8750Dwc3 with the controller (UsbHandoff.h), or this kext's own without it; enable/disable are the distributor's set-enable /
+// clear-enable bits. With sm8750-usbhost-irq=0, or after a storm (20000 entries in 100 ms: the line off for good), a thread calls
+// the handler every millisecond while the source is enabled, with interrupts off as a primary handler would run, and is parked
+// otherwise. The source itself
 // (register, unregister, enable, disable, the deliveries in flight) is NubInterrupt.h.
 class Sm8750UsbHostNub : public IOService {
   OSDeclareDefaultStructors(Sm8750UsbHostNub)
@@ -847,8 +847,9 @@ namespace {
 constexpr const char *kStackGate = "Sm8750UsbHostStack";   // the IOResources gate of the stack's resource personalities
 struct NubIrq {
   sm8750usbhost::NubSource<IOInterruptAction, OSObject, IOService> src;
-  volatile bool polled, pollThread, lineTried;
-  sm8750irq::SpiLine line;
+  volatile bool polled, pollThread;
+  volatile bool lent, stormed;   // lent: the line's entries come here
+  bool attached;                 // without Sm8750Dwc3: the line's one handler of the boot is ours
   sm8750irq::StormGuard storm;
   sm8750irq::Waiter pollWake;
   volatile uint64_t entries, strays, polls;
@@ -856,30 +857,25 @@ struct NubIrq {
 };
 NubIrq gNubIrq;
 
+constexpr uint32_t kLineId = sm8750irq::intid(sm8750hw::kDwc3Spi);
 void lineMask()
 {
-  NubIrq &q = gNubIrq;
-  if (q.line.up && q.line.gicd) {
-    wr32(q.line.gicd + sm8750irq::gicdIcenabler(q.line.id), sm8750irq::gicdBit(q.line.id));
-    dsb();
-  }
+  if (gNubIrq.lent) (void)armcpu_spi_set_enabled(kLineId, false);
 }
 void lineUnmask()
 {
-  NubIrq &q = gNubIrq;
-  if (q.line.up && q.line.gicd && !q.line.tripped) {
-    wr32(q.line.gicd + 0x100 + 4 * (q.line.id / 32), sm8750irq::gicdBit(q.line.id));   // GICD_ISENABLER
-    dsb();
-  }
+  if (gNubIrq.lent && !gNubIrq.stormed) (void)armcpu_spi_set_enabled(kLineId, true);
 }
 void nubSleep(unsigned ms) { IOSleep(ms); }
-// Delivery off, the line masked, nothing in flight; endSession closes the session as well (enables are refused until appleUp opens
-// the next one). Apple's own unregisterInterrupt never closes it: its work loop registers source 0 again within the same session.
-bool nubQuiesce(bool endSession)
+// The session closed (enables are refused until appleUp opens the next one), nothing in flight, the line masked and Sm8750Dwc3's
+// again. Apple's own unregisterInterrupt never closes it: its work loop registers source 0 again within the same session.
+bool nubClose()
 {
   NubIrq &q = gNubIrq;
+  const bool idle = q.src.close(nubSleep, 1000);
   lineMask();
-  return endSession ? q.src.close(nubSleep, 1000) : q.src.quiesce(nubSleep, 1000);
+  q.lent = false;
+  return idle;
 }
 
 // Primary interrupt context (ArmCpu's handler, before the EOI): Apple's filter runs here and disables the source until its work
@@ -891,8 +887,9 @@ void nubPrimary(void *)
   if (q.storm.stray(mach_absolute_time())) {
     // A line that does not stop: off at the distributor for good (on every entry, in case an enable re-enabled it while the guard
     // tripped), and the poll thread takes the source over.
-    const bool first = !q.line.tripped;
-    q.line.disable();
+    const bool first = !q.stormed;
+    q.stormed = true;
+    lineMask();
     if (first) {
       q.polled = true;
       q.pollWake.kick();
@@ -936,7 +933,20 @@ void startPollThread()
 const char *nubPath()
 {
   const NubIrq &q = gNubIrq;
-  return !q.polled ? "SPI 133" : q.line.tripped ? "polled (SPI 133 stormed)" : gArgs.irq ? "polled (SPI 133 taken)" : "polled (sm8750-usbhost-irq=0)";
+  return !q.polled ? "SPI 133" : q.stormed ? "polled (SPI 133 stormed)" : gArgs.irq ? "polled (no SPI 133)" : "polled (sm8750-usbhost-irq=0)";
+}
+
+IOService *gDwc3;   // Sm8750Dwc3, once dwc3Find() saw it
+// The line's entries come here from now on, masked until enableInterrupt.
+bool takeLine()
+{
+  static const sm8750usb::CoreLine line = {nubPrimary, nullptr};
+  NubIrq &q = gNubIrq;
+  if (gDwc3)
+    return gDwc3->callPlatformFunction(sm8750usb::kLineFunction, false, const_cast<sm8750usb::CoreLine *>(&line), nullptr, nullptr,
+                                       nullptr) == kIOReturnSuccess;
+  if (!q.attached) q.attached = armcpu_spi_attach(kLineId, false, nubPrimary, nullptr, nullptr, nullptr) == kIOReturnSuccess;
+  return q.attached;
 }
 
 }  // namespace
@@ -955,22 +965,16 @@ IOReturn Sm8750UsbHostNub::registerInterrupt(int source, OSObject *target, IOInt
   NubIrq &q = gNubIrq;
   if (source != 0 || !handler) return kIOReturnNoInterrupt;
   if (q.src.registered()) return kIOReturnNoResources;
-  if (gArgs.irq && !q.lineTried) {
-    // The first registration of the boot takes the line unless Sm8750Dwc3 has it (sm8750-usb-irq=1). There is no detach: the line
-    // stays ours, masked whenever the source is not enabled.
-    q.lineTried = true;
+  if (gArgs.irq && !q.lent) {
     uint64_t window = 0;
     nanoseconds_to_absolutetime(100 * 1000 * 1000ull, &window);
     q.storm = sm8750irq::stormGuard(window, 20000);
-    const IOReturn r = q.line.attach(sm8750irq::intid(sm8750hw::kDwc3Spi), false, nubPrimary, nullptr);
-    if (r == kIOReturnSuccess)
-      note("nub: SPI %u (INTID %u, level) attached, readback %#x router %#llx; masked until enabled", sm8750hw::kDwc3Spi, q.line.id,
-           q.line.readback, (unsigned long long)q.line.router);
-    else
-      note("nub: SPI %u not attached (%#x: taken by Sm8750Dwc3's sm8750-usb-irq=1?): polled every 1 ms", sm8750hw::kDwc3Spi, r);
+    q.lent = true;   // an entry may come before takeLine() returns
+    q.lent = takeLine();
+    if (!q.lent) note("nub: SPI %u not to be had: polled every 1 ms", sm8750hw::kDwc3Spi);
   }
   lineMask();   // registered disabled: until enableInterrupt
-  q.polled = !q.line.live();
+  q.polled = !q.lent || q.stormed;
   startPollThread();
   if (!q.src.install(target, handler, refCon, this)) return kIOReturnNoResources;
   if (q.logged < 8) {
@@ -1351,7 +1355,7 @@ bool appleUp()
   // sm8750.dtsi snps,usb2-lpm-disable (XHCI_HW_LPM_DISABLE): keep AppleUSBXHCI off USB 2.0 hardware LPM.
   gNub->setProperty("UsbHostControllerUSB2LPMPolicy", uint64_t(0), 32);
   note("nub: %s attached to the platform expert (memory %#llx + %#x, interrupt 0 = %s)", gNub->getName(), (unsigned long long)kXhci,
-       kXhciBytes, gArgs.irq ? "SPI 133 through ArmCpu, polled if Sm8750Dwc3 has it" : "polled (sm8750-usbhost-irq=0)");
+       kXhciBytes, gArgs.irq ? "SPI 133" : "polled (sm8750-usbhost-irq=0)");
   char what[160] = "nub only (sm8750-usbhost-attach=0)";
   if (gArgs.attach == 1)
     snprintf(what, sizeof what, "%s through its personality (registerService)", controllerClass());
@@ -1457,7 +1461,7 @@ void appleTerminate(void *arg, wait_result_t)
 bool appleDown(const Xhci &x)
 {
   const auto closed = [](bool ok) {
-    if (!nubQuiesce(true)) {
+    if (!nubClose()) {
       note("usb-a2b interrupt delivery drain unconfirmed; controller held");
       return false;
     }
@@ -1619,7 +1623,6 @@ void portWait(uint32_t seen, uint64_t deadline)
 }
 
 // ---- Sm8750Dwc3 (UsbHandoff.h)
-IOService *gDwc3;
 // The ask's answer: Sm8750Dwc3's state (kHoOff when it is not there or the switch is off on its side).
 void dwc3Find()
 {
@@ -2054,9 +2057,9 @@ void portManager(IOService *self)
     }
     // The switch and the loan act on the session's view (PortSession): a status in flight leaves it, a confirmed detach ends the
     // connection.
-    uint32_t presence = 0;
-    const bool published = ucsiOn && erhaipower::UsbcPresence::read(&presence);
-    const bool detached = session.follow(ready, v, published ? &presence : nullptr);
+    const erhaipower::UsbcPort *usbc = ucsiOn ? erhaipower::UsbcPort::find() : nullptr;
+    const uint32_t presence = usbc ? usbc->read() : 0;
+    const bool detached = session.follow(ready, v, usbc ? &presence : nullptr);
     if (detached) {
       rs.detached(now);
       note("USB-C detach %u (UCSI)%s", session.detaches, gLive.active ? ": the host session ends" : "");
@@ -2226,7 +2229,6 @@ bool Sm8750UsbHost::start(IOService *provider)
     if (gArgs.handoff && usb >= 2) {
       note("usb-a2b shared domain: Sm8750Dwc3 is the sole initializer; borrower waits for ready");
       if (gArgs.smmu != 2) { note("usb-a2b loan refused: requires shared S1"); gArgs.handoff = 0; }
-      // SPI 133: the nub takes it at Apple's first registration unless Sm8750Dwc3 has it (sm8750-usb-irq=1), then it polls.
     } else if (gArgs.handoff && gArgs.smmu) {
       stage(9, gArgs.smmu == 2 ? "SMMU: stream 0x40 through an identity-mapped write-back context bank" : "SMMU: stream 0x40 through a bypass bank");
       if (!smmuSetup(gArgs.smmu)) {
@@ -2239,7 +2241,7 @@ bool Sm8750UsbHost::start(IOService *provider)
   } else {
     note("level %u: %s; back=%u csr=%u utmi=%u reset=%u smmu=%u slots=%u%s", gArgs.level,
          gArgs.level == 5 ? "host mode with our own xHCI probe (writes the core, its glue and the xHCI; polled)"
-                          : gArgs.a2 ? "host mode with our Sm8750XhciHost on Sm8750UsbHostNub (path A2: three overrides of the "
+                          : gArgs.a2 ? "host mode with our Sm8750XhciHost on Sm8750UsbHostNub (path A2: four overrides of the "
                                        "collection's AppleUSBXHCI)"
                                      : "host mode with Apple's AppleUSBXHCI on Sm8750UsbHostNub (path A1: no subclass)",
          gArgs.back, gArgs.csr, gArgs.utmi, gArgs.reset, gArgs.smmu, gArgs.slots, gArgs.level == 6 ? "" : "");

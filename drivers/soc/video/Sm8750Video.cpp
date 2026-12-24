@@ -22,6 +22,10 @@
 //                  (VideoHfi.h: SYS_INIT, IMAGE_VERSION, the version string), the collapse sm8750-video-idle-ms (1500) after the
 //                  last activity with the firmware kept, sm8750-video-resumes=N collapse/resume cycles, sm8750-video-unload=1 to end
 //                  with PAS shutdown and the bank released
+// Levels 1-5 are the ladder and the lines above are its output. Level 6 is the running system, and it logs as Linux's iris
+// driver does: what happened (the core ready, a decoder or encoder opened and closed, the VPU off and on at system sleep) and
+// what failed; the step records, register readbacks and the firmware's debug queue are written only at the ladder's levels, and
+// the firmware's last debug lines with a session's failure.
 // Levels 2-4 write registers only through VideoBringup.h (each (address, value) pair logged the first time it is written; every
 // wait bounded; any failure powers everything down). Other arguments: sm8750-video-cc=0 (skip VIDEO_CC and the core in the survey:
 // the fallback if a load there stalls; default 1), sm8750-video-smmu=N (0 skip the SMMU survey, 1 its global pages only, 2 (default)
@@ -139,10 +143,11 @@ void note(const char *fmt, ...)
   va_end(ap);
 }
 
+// The stage word is the post-mortem breadcrumb; a line is written only for a stage that failed.
 void stage(int32_t value, const char *what)
 {
   sm8750_video_stage = value;
-  note("%s %d: %s", value < 0 ? "FAILED at stage" : "stage", value < 0 ? -value : value, what);
+  if (value < 0) note("FAILED at stage %d: %s", -value, what);
 }
 
 // Explicit ldr/str, as Sm8750Dpu, Sm8750Audio and Sm8750Wifi do: every store comes from a general register, never wzr (Qualcomm's
@@ -388,6 +393,8 @@ struct KernelHw {
     va_end(ap);
   }
   void stage(int n, const char *what) { ::stage(n, what); }
+  // The bring-up levels' log is the ladder's output; level 6 is the running system.
+  bool ladder() { return gArgs.level != 6; }
   void barrier() { dsb(); }
   void cleanToPoc(const void *p, uint64_t bytes) { ::cleanToPoc(p, bytes); }
 
@@ -726,7 +733,6 @@ struct KernelHw {
       return false;
     }
     dsb();
-    ::note("V11 session arena allocated %u bytes (%u pages)", arenaBytes, arenaPages);
     return true;
   }
   void dmaFreeArena(Arena &a)
@@ -929,6 +935,7 @@ struct NativeOwner {
   codec::Config config;
   diagnostic::History history;
   int error = 0;
+  uint64_t openedUs = 0;   // prepare()'s entry: the close line reports the session's duration from it
   bool prepared = false, attempted = false, residentCleanReject = false;
   NativeOwner() : tx(gBringup, lease.layout) {}
 };
@@ -975,6 +982,7 @@ void nativeSnapshot(NativeOwner &owner, bool sampleMmio)
   s.note("V6f native owner prepared %u attempted %u sessions %u serial %u previous-valid %u",
     unsigned(owner.prepared),unsigned(owner.attempted),gBringup.leaseCount(),gSessions.serial,unsigned(gPreviousNative.sid!=0));
   session::printTimeoutObservation(s,gTimeoutHardware,gPreviousNative,gTimeoutCurrent,owner.history);
+  gBringup.printFwLines(s);
   const bool exported=gVideoService&&gVideoService->setProperty("sm8750-video-first-error",s.text);
   ::note("V6f snapshot exported IORegistry %u bytes %u truncated %u",unsigned(exported),s.used,unsigned(s.truncated));
 }
@@ -985,14 +993,8 @@ void nativeTimeoutSnapshot(void *context,const session::SelfTest<Bringup<KernelH
 
 void nativeStartTrace(Bringup<KernelHw> &core, uint32_t sid, bool resident, int rc)
 {
-  if (rc || !core.power.ccReadable() || !core.power.controllerReadable()) {
+  if (rc || !core.power.ccReadable() || !core.power.controllerReadable())
     note("V9h session start %08x resident %u registers-unavailable rc %d",sid,unsigned(resident),rc);
-    return;
-  }
-  note("V9h session start %08x resident %u CTRL_STATUS %08x 0x8090 %08x AON-LPM mvp %08x/%08x video-ctl %08x/%08x",
-       sid,unsigned(resident),core.ops.rd(kIris+kCtrlStatus),core.ops.rd(kVideoCc+kCcMvs0FreerunMem),
-       core.ops.rd(kIris+kAonNocLpiCtl),core.ops.rd(kIris+kAonNocLpiStatus),
-       core.ops.rd(kIris+kAonVideoCtlNocLpiCtl),core.ops.rd(kIris+kAonVideoCtlNocLpiStatus));
 }
 
 // Under gCoreLock.
@@ -1053,7 +1055,7 @@ extern "C" int sm8750_video_native_open(uint32_t *sessionId)
     rc = gBringup.quarantineReason ? -45 : gSessions.acquire(sessionId);
     open = gBringup.leaseCount();
   }
-  note("V5 native reserve result %d session %08x sessions %u", rc, rc ? 0 : *sessionId, open);
+  if (rc) note("V5 native reserve result %d session %08x sessions %u", rc, rc ? 0 : *sessionId, open);
   return rc;
 }
 
@@ -1072,10 +1074,8 @@ extern "C" int sm8750_video_native_prepare(uint32_t sid, const codec::Config *fo
   auto *owner = new NativeOwner;
   if (!owner) return kErrNoMemory;
   gDecoders[index] = owner;
-  const uint64_t prepareUs = nowUs();
+  owner->openedUs = nowUs();
   owner->config = *format;
-  note("V9c cycle begin reason session-format session %08x previous %08x previous-close %d previous-teardown %d",
-       sid,gPreviousNative.sid,gPreviousNative.closeRc,gPreviousNative.teardownRc);
   owner->tx.timeoutObserver=nativeTimeoutSnapshot;owner->tx.observerContext=owner;
   owner->tx.history=&owner->history;owner->tx.streaming=true;
   owner->tx.sessionId=sid;owner->tx.checkGolden=false;
@@ -1101,11 +1101,7 @@ extern "C" int sm8750_video_native_prepare(uint32_t sid, const codec::Config *fo
   }
   owner->residentCleanReject = cleanReject(rc);
   owner->prepared = rc == 0;
-  auto &core = gBringup;
   if (!rc) {
-    note("V11 session arena leased session %08x codec %08x iova %08x layout %u dpb %u raw %u sessions %u",
-         sid, format->format(), owner->lease.layout.iovaBase, owner->lease.layout.arenaBytes(),
-         owner->lease.layout.dpbCount, owner->lease.layout.rawCount, core.leaseCount());
     owner->tx.expectedPoc = format->s.pocType;
     owner->tx.expectedProfile = format->hfiProfile();
     owner->tx.expectedLevel = format->hfiLevel();
@@ -1127,8 +1123,9 @@ extern "C" int sm8750_video_native_prepare(uint32_t sid, const codec::Config *fo
     rc = owner->tx.prepareInput();
   }
   if (rc && !owner->residentCleanReject) { owner->error = rc; nativeSnapshot(*owner, false); }
-  note("V9j eager-session input-ready session %08x status %d elapsed-us %llu before-dsta-reply 1 ETB %u",
-       sid,rc,(unsigned long long)(nowUs()-prepareUs),owner->tx.r.etb);
+  if (rc)
+    note("V9j eager-session input-ready session %08x status %d elapsed-us %llu before-dsta-reply 1 ETB %u",
+         sid, rc, (unsigned long long)(nowUs() - owner->openedUs), owner->tx.r.etb);
   return nativeStatus(rc);
 }
 
@@ -1152,8 +1149,9 @@ extern "C" int sm8750_video_native_submit(uint32_t sid, const uint8_t *bytes, ui
     if (!owner->tx.nativeInput(sid, bytes, size, token, expectNoShow)) return -22;
     const uint64_t inputUs = nowUs();
     rc = owner->tx.transaction();
-    note("V11 native first-input session %08x status %d elapsed-us %llu output-ready %u",
-         sid, rc, (unsigned long long)(nowUs() - inputUs), unsigned(owner->tx.rawStarted));
+    if (rc)
+      note("V11 native first-input session %08x status %d elapsed-us %llu output-ready %u",
+           sid, rc, (unsigned long long)(nowUs() - inputUs), unsigned(owner->tx.rawStarted));
     if (!rc) gSessions.start(sid);
     if (rc) { owner->error = rc; nativeSnapshot(*owner, false); }
   } else {
@@ -1459,7 +1457,7 @@ extern "C" int sm8750_video_native_close(uint32_t sid)
     } else if (!coreRc && !sessionRc && owner->attempted) {
       owner->tx.ledger.cancel();
       rc = owner->tx.shutdown(true);
-      note("V6 ownership session %08x input-reuse %u raw-reuse %u high-water %u cancelled %u loans %u zc-hits %llu zc-misses %llu zc-evictions %llu",sid,
+      if (rc) note("V6 ownership session %08x input-reuse %u raw-reuse %u high-water %u cancelled %u loans %u zc-hits %llu zc-misses %llu zc-evictions %llu",sid,
            owner->tx.ledger.inputReuse,owner->tx.ledger.rawReuse,owner->tx.ledger.highWater,owner->tx.ledger.cancelled,unsigned(loans),
            (unsigned long long)owner->lease.extSlots.hits,(unsigned long long)owner->lease.extSlots.misses,(unsigned long long)owner->lease.extSlots.evictions);
     } else if (!coreRc && sessionRc && owner->prepared && owner->attempted && owner->tx.sessionRecoverable()) {
@@ -1484,8 +1482,8 @@ extern "C" int sm8750_video_native_close(uint32_t sid)
       // A failed cold bring-up may already have entered quarantine.
       quarantine(rc);
     }
-    if (owner->prepared && !recovered)
-      note("V9c cycle end reason %s session %08x status %d",rc?"native-failure":"healthy-session-close",sid,rc);
+    if (owner->prepared && !recovered && rc)
+      note("V9c cycle end reason native-failure session %08x status %d",sid,rc);
     held = core.dmaHeld;
     // Only after firmware STOP/CLOSE or core power-off/teardown: unmap -> bank tlbSync -> complete/release.
     const bool fwQuiesced = !core.pst.on || !core.fst.loaded ||
@@ -1503,14 +1501,11 @@ extern "C" int sm8750_video_native_close(uint32_t sid)
     }
     gPreviousNative=owner->tx.observation();gPreviousNative.closeRc=rc;
     gPreviousNative.teardownRc=core.teardownRc;gPreviousNative.dmaHeld=held;
-    note("V6 native close session %08x result %d ETB %u EBD %u PSC %u decoded %u drain-ack %u LAST %u STOP %u/%u CLOSE %u "
-         "teardown %d dma-held %u watchdog %u fault-bits %08x zc-restored %llu zc-leaked %llu zc-tlb-fail %llu",
-         sid, rc, owner->tx.r.etb, owner->tx.r.ebd, owner->tx.r.psc,
-         owner->tx.r.decoded, unsigned(owner->tx.r.drainAck), unsigned(owner->tx.r.last), unsigned(owner->tx.r.stopRaw),
-         unsigned(owner->tx.r.stopInput), unsigned(owner->tx.r.closed), core.teardownRc, unsigned(held),
-         unsigned(core.watchdogSeen != 0), core.rep.fsr,
-         (unsigned long long)owner->lease.extSlots.restored, (unsigned long long)owner->lease.extSlots.leaked,
-         (unsigned long long)owner->lease.extSlots.tlbFailures);
+    note("V6 decoder closed session %08x result %d decoded %u ETB %u EBD %u PSC %u ms %llu teardown %d dma-held %u watchdog %u "
+         "fault-bits %08x",
+         sid, rc, owner->tx.r.decoded, owner->tx.r.etb, owner->tx.r.ebd, owner->tx.r.psc,
+         (unsigned long long)((nowUs() - owner->openedUs) / 1000), core.teardownRc, unsigned(held),
+         unsigned(core.watchdogSeen != 0), core.rep.fsr);
     if (!rc) {
       rc = core.releaseResidentSession(owner->lease);
       if (rc) {
@@ -1774,14 +1769,6 @@ bool Sm8750Video::start(IOService *provider)
     } else {
       note("V11 boot core reservation failed no-decoders 1");
     }
-    note("V6 bounded AVC streaming ready level 6 sessions %u credits8 inputs2 RAW-reuse coherent 1", vload::kMaxSessions);
-    note("V6c completion disposition AVC-known NOSHOW40 ancillary-ignored finish-sticky");
-    note("V6f first-timeout snapshot armed passive console IORegistry before-cleanup");
-    note("V8 bounded AVC High geometry1920x1080 aperture256 Ncap16 scratch4");
-    note("V9 HEVC Main/Main10 geometry3840x2160 aperture-layout max768 Ncap10 P010 sync8s candidate-unqualified");
-    note("V9e HEVC layout-sized backing round2MiB AVC256 unchanged quarantine-preserved");
-    note("V9c native-failure quarantine no-reopen no-cleanup-MMIO owning-task identity");
-    note("V9d HEVC admission1080 level120 before-native no4K quarantine-preserved");
   }
   if (bootArg("sm8750-video-vt", 0)) {
     const int vt = sm8750_video_vt_attach();

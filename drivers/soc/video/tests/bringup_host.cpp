@@ -174,6 +174,7 @@ struct Model {
   bool echo = std::getenv("VIDEO_HOST_ECHO") != nullptr;
   std::vector<std::string> lines, events, violations;
   std::vector<int> stages;
+  bool isLadder = true;   // the levels the tests construct Ops for are the ladder's unless a Run says otherwise
   Faults f;
   unsigned writes = 0, reads = 0, cleans = 0, smmuWrites = 0;
   void note(const char *fmt, ...) __attribute__((format(printf, 2, 3)))
@@ -196,10 +197,16 @@ struct Model {
     if (violations.size() < 50) violations.push_back(b);
     if (echo) std::printf("  ! %s\n", b);
   }
+  // The kernel's stage() (Sm8750Video.cpp): the stage word is kept, and one line is written for a stage that failed. The issue
+  // asks that the fixtures count what the kernel writes; a kernel stage() that logged every stage would show here.
   void stage(int n, const char *what)
   {
     stages.push_back(n);
-    if (echo) std::printf("  | stage %d: %s\n", n, what);
+    if (n >= 0) return;
+    char b[300];
+    std::snprintf(b, sizeof b, "FAILED at stage %d: %s", -n, what);
+    lines.push_back(b);
+    if (echo) std::printf("  | %s\n", b);
   }
   void event(const std::string &e) { events.push_back(e); }
   unsigned count(const std::string &e) const
@@ -227,6 +234,7 @@ struct Model {
     return false;
   }
   void delayUs(uint32_t us) { now += us; }
+  bool ladder() { return isLadder; }
   void sleepMs(uint32_t ms) { now += uint64_t(ms) * 1000; }
   uint64_t nowUs() { return now; }
   void barrier() {}
@@ -1147,6 +1155,7 @@ struct Run {
   {
     b = std::make_unique<Bringup<Model>>(*m);
     o.level = level;
+    m->isLadder = level <= 5;
     o.holdMs = 5;
     o.idleMs = 1500;
     pin = pinOf(m->image);
@@ -2184,6 +2193,19 @@ static void testIdleClock()
 
 static void testResidentSleepResume()
 {
+  // The sleep and wake the kernel performs at level 6 write no line on success: Linux logs the power sequence with
+  // dev_dbg() and reports only what fails. The one line per event is setPowerState()'s, in Sm8750Video.cpp.
+  {
+    Run x(6);
+    CHECK(x.go() == kOk && x.b->firstHfi);
+    x.m->lines.clear();
+    CHECK(x.b->suspendResident() == kOk && x.b->residentCollapsed);
+    CHECK(x.b->resumeResident() == kOk && !x.b->residentCollapsed && x.b->pst.on);
+    if (!x.m->lines.empty())
+      std::printf("  a sleep and wake wrote %zu lines; first: %s\n", x.m->lines.size(), x.m->lines[0].c_str());
+    CHECK(x.m->lines.empty());
+    CHECK(x.b->teardown() == kOk);
+  }
   {
     Run x(6);
     CHECK(x.go() == kOk && x.b->firstHfi && !x.b->residentCollapsed);
@@ -2340,6 +2362,48 @@ static void testRealFirmware()
               m.lines.empty() ? "" : m.lines.back().c_str() + 10, (unsigned long long)stored);
 }
 
+// The firmware's debug lines are kept at level 6 and written with a failure: oldest first, before and after the ring wraps.
+static void testFwLines()
+{
+  Run x(6);
+  for (unsigned stored : {1u, 3u, 40u}) {
+    Model log;
+    x.b->fwLineCount = 0;
+    memset(x.b->fwLines, 0, sizeof x.b->fwLines);
+    for (unsigned i = 0; i < stored; ++i) std::snprintf(x.b->fwLines[i % Bringup<Model>::kFwLines], Bringup<Model>::kFwLineBytes, "fw line %u", i);
+    x.b->fwLineCount = stored;
+    x.b->printFwLines(log);
+    const unsigned want = stored < Bringup<Model>::kFwLines ? stored : Bringup<Model>::kFwLines;
+    bool ordered = log.lines.size() == want;
+    for (unsigned i = 0; ordered && i < want; ++i) {
+      char expected[32];
+      std::snprintf(expected, sizeof expected, "fw: fw line %u", stored - want + i);
+      ordered = log.lines[i] == expected;
+    }
+    if (!ordered) std::printf("  %u firmware lines kept: %zu written, first \"%s\"\n", stored, log.lines.size(),
+                              log.lines.empty() ? "" : log.lines[0].c_str());
+    CHECK(ordered);
+  }
+}
+
+// At level 6 a decoder session's preparation writes no line: the arena mapping and the zero-copy window readbacks are the
+// ladder's. A readback left unguarded on this path shows up here.
+static void testQuietSessionPrepare()
+{
+  Run x(6);
+  CHECK(x.go() == kOk && x.b->dmaHeld && x.b->firstHfi);
+  Lease lease;
+  lease.demand.mbpf = vload::mbpf(1920, 1088);
+  CHECK(x.b->admit(lease) == kOk);
+  CHECK(lease.layout.initCodec(caps::CodecId::Avc, 1920, 1088, 8));
+  x.m->lines.clear();
+  CHECK(x.b->prepareResidentSession(lease) == kOk && lease.arena.cpu != nullptr);
+  CHECK(x.b->configureExternalBuffers(lease, 1920 * 1088, 4));
+  if (!x.m->lines.empty()) std::printf("  a level-6 session's preparation wrote %zu lines; first: %s\n", x.m->lines.size(), x.m->lines[0].c_str());
+  CHECK(x.m->lines.empty());
+  CHECK(x.b->releaseResidentSession(lease) == kOk && x.b->teardown() == kOk);
+}
+
 static void testOppScaling()
 {
   // Every DT OPP's rate from its PLL0 words, within 1 MHz of the table; both rails never fall as the rate rises.
@@ -2490,6 +2554,8 @@ int main()
   testPoweredVerdict();
   testIdleClock();
   testResidentSleepResume();
+  testFwLines();
+  testQuietSessionPrepare();
   testOppScaling();
   testRealFirmware();
   if (failures) {
