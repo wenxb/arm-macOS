@@ -185,10 +185,11 @@ class KernelHw {
   sm8750irq::SpiLine line{};
   sm8750irq::Waiter waiter{};
   sm8750irq::MissGuard miss = sm8750irq::missGuard(3);
+  static constexpr uint32_t kCmdPpDone = 1u << 0, kCmdCtlStart = 1u << 1;
   volatile uint32_t sticky = 0;
+  volatile uint32_t cmdSticky = 0;
   uint32_t seen = 0;
   bool attached = false;
-
   uint32_t rd(uint64_t pa)
   {
     if (!mdss || (pa & 3u) || pa < kMdss || pa > kMdp + kMdpBytes - 4) return 0xffffffffu;
@@ -287,6 +288,10 @@ class KernelHw {
   void irqDelivered() { miss.delivered(); }
   uint64_t irqCount() const { return attached ? line.count() : 0; }
   uint32_t takeIrqBits() { return __atomic_exchange_n(&sticky, 0u, __ATOMIC_ACQ_REL); }
+  bool hasPpDone() const { return (__atomic_load_n(&cmdSticky, __ATOMIC_ACQUIRE) & kCmdPpDone) != 0; }
+  void clearPpDone() { __atomic_fetch_and(&cmdSticky, ~kCmdPpDone, __ATOMIC_ACQ_REL); }
+  bool hasCmdStartOrPpDone() const { return (__atomic_load_n(&cmdSticky, __ATOMIC_ACQUIRE) & (kCmdPpDone | kCmdCtlStart)) != 0; }
+  void clearCmdEvents() { __atomic_store_n(&cmdSticky, 0u, __ATOMIC_RELEASE); }
   void vsyncArm() { seen = waiter.now(); }
   bool waitVsync(uint32_t us)
   {
@@ -596,20 +601,46 @@ void KernelHw::handler(void *context)
 {
   const uint64_t irqTs = mach_absolute_time();
   KernelHw *h = static_cast<KernelHw *>(context);
-  const uint32_t bits = flip::serviceIrq([h](uint64_t pa) { return h->rd(pa); },
-                                         [h](uint64_t pa, uint32_t v) { wr32(h->mdss + uintptr_t(pa - kMdss), v); });
-  dsb();
-  if (bits) {
-    __atomic_fetch_or(&h->sticky, bits, __ATOMIC_RELEASE);
-    if (bits & flip::kVsyncIntf1) {
+  const auto rd = [h](uint64_t pa) { return h->rd(pa); };
+  const auto wr = [h](uint64_t pa, uint32_t v) { wr32(h->mdss + uintptr_t(pa - kMdss), v); };
+  bool handled = false;
+  bool vsync = false;
+  if (gFlipper.path.command) {
+    const flip::IrqStatus ev = flip::serviceCommandIrq(rd, wr);
+    dsb();
+    if (ev.any()) {
+      handled = true;
+      if (ev.top & flip::kUnderrunBits) __atomic_fetch_or(&h->sticky, ev.top & flip::kUnderrunBits, __ATOMIC_RELEASE);
+      uint32_t cmd = 0;
+      if (ev.top & kIntrPp0Done) cmd |= kCmdPpDone;
+      if (ev.intr2 & gFlipper.path.ctlStartBit()) cmd |= kCmdCtlStart;
+      if (cmd) __atomic_fetch_or(&h->cmdSticky, cmd, __ATOMIC_RELEASE);
+      vsync = (ev.tear & kIntfTearRdPtrBit) != 0;
+    }
+  } else {
+    const uint32_t bits = flip::serviceIrq(rd, wr);
+    dsb();
+    if (bits) {
+      handled = true;
+      __atomic_fetch_or(&h->sticky, bits, __ATOMIC_RELEASE);
+      vsync = (bits & flip::kVsyncIntf1) != 0;
+    }
+  }
+  if (handled) {
+    if (vsync) {
       IOSimpleLock *lock = __atomic_load_n(&gIntrLock, __ATOMIC_ACQUIRE);
       if (lock) IOSimpleLockLock(lock);
       const uint64_t seq = gVsyncSeq + 1;
       gVsyncSeq = seq;
       gVsyncTimeAbs = irqTs;
       if (gFlipper.vblank.onVsyncIrq()) {
-        gFlipper.intrEn &= ~flip::kVsyncIntf1;
-        wr32(h->mdss + uintptr_t(kMdp + kTopIntrEn - kMdss), gFlipper.intrEn);
+        if (gFlipper.path.command) {
+          gFlipper.tearIntrEn &= ~kIntfTearRdPtrBit;
+          wr32(h->mdss + uintptr_t(flip::kIntf1TearIntrPa + kIntfTearIntrEn - kMdss), gFlipper.tearIntrEn);
+        } else {
+          gFlipper.intrEn &= ~flip::kVsyncIntf1;
+          wr32(h->mdss + uintptr_t(kMdp + kTopIntrEn - kMdss), gFlipper.intrEn);
+        }
         dsb();
       }
       Sm8750DpuVsyncCallback cb = gVsyncCallback;
@@ -797,12 +828,10 @@ void flipPanelBegin()
   if (IOLock *lock = __atomic_load_n(&gLock, __ATOMIC_ACQUIRE)) {
     IOLockLock(lock);
     __atomic_store_n(&gPanelPaused, true, __ATOMIC_RELEASE);   // drain the current flip, then reject new ones while the panel worker runs
+    if (gFlipper.cmdKickoff) gFlipper.waitCmdIdle();
     gHw.withIntrLock([] {
-      if (gFlipper.vblank.disable() && gHw.mdss && gFlipper.state == flip::State::ready) {
-        gFlipper.intrEn &= ~flip::kVsyncIntf1;
-        wr32(gHw.mdss + uintptr_t(kMdp + kTopIntrEn - kMdss), gFlipper.intrEn);
-        dsb();
-      }
+      if (gFlipper.vblank.disable() && gHw.mdss && gFlipper.state == flip::State::ready)
+        gFlipper.disableVsyncIrqLocked();
     });
     IOLockUnlock(lock);
   }
@@ -813,7 +842,10 @@ void flipPanelEnd(bool paused)
   if (IOLock *lock = __atomic_load_n(&gLock, __ATOMIC_ACQUIRE)) {
     IOLockLock(lock);
     __atomic_store_n(&gPanelPaused, paused, __ATOMIC_RELEASE);
-    if (!paused) gFlipper.invalidateCleanEpochs();
+    if (!paused) {
+      if (gFlipper.cmdKickoff) gFlipper.disableAutorefresh();
+      gFlipper.invalidateCleanEpochs();
+    }
     IOLockUnlock(lock);
     gWatch.kick();
   }
@@ -873,7 +905,7 @@ bool vsyncFunction(const OSSymbol *name, void *request, IOReturn *result)
   gHw.withIntrLock([&] {
     const bool serving = __atomic_load_n(&gServing, __ATOMIC_ACQUIRE);
     const bool paused = __atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE);
-    const bool live = serving && !paused && !gFlipper.path.command && gHw.irqLive();
+    const bool live = serving && !paused && gHw.irqLive();
     switch (r->op) {
       case kSm8750DpuVsyncRegister:
         gVsyncCallback = r->callback;
@@ -883,21 +915,14 @@ bool vsyncFunction(const OSSymbol *name, void *request, IOReturn *result)
           gFlipper.vblank.idleLeft = 0;
           if (!gFlipper.vblank.flipBusy && gFlipper.vblank.enabled && gHw.mdss && gFlipper.state == flip::State::ready) {
             gFlipper.vblank.enabled = false;
-            gFlipper.intrEn &= ~flip::kVsyncIntf1;
-            wr32(gHw.mdss + uintptr_t(kMdp + kTopIntrEn - kMdss), gFlipper.intrEn);
-            dsb();
+            gFlipper.disableVsyncIrqLocked();
           }
         }
         break;
       case kSm8750DpuVsyncActivity: {
         const uint32_t frames = r->idleFrames ? r->idleFrames : kSm8750DpuVsyncOffDelayMs * kModes[0].hz / 1000;   // the panel runs its first mode
         gFlipper.vblankKeepFrames = frames;
-        if (live && gFlipper.vblank.activity(frames)) {
-          wr32(gHw.mdss + uintptr_t(kMdp + flip::kTopIntrClear - kMdss), flip::kVsyncIntf1);
-          gFlipper.intrEn |= flip::kVsyncIntf1;
-          wr32(gHw.mdss + uintptr_t(kMdp + kTopIntrEn - kMdss), gFlipper.intrEn);
-          dsb();
-        }
+        if (live && gFlipper.vblank.activity(frames)) gFlipper.enableVsyncIrqLocked();
         break;
       }
       case kSm8750DpuVsyncDisable:
@@ -905,9 +930,7 @@ bool vsyncFunction(const OSSymbol *name, void *request, IOReturn *result)
         gFlipper.vblank.idleLeft = 0;
         if (!gFlipper.vblank.flipBusy && gFlipper.vblank.enabled && gHw.mdss && gFlipper.state == flip::State::ready) {
           gFlipper.vblank.enabled = false;
-          gFlipper.intrEn &= ~flip::kVsyncIntf1;
-          wr32(gHw.mdss + uintptr_t(kMdp + kTopIntrEn - kMdss), gFlipper.intrEn);
-          dsb();
+          gFlipper.disableVsyncIrqLocked();
         }
         break;
       case kSm8750DpuVsyncQuery:

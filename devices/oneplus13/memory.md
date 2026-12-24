@@ -492,3 +492,18 @@ ssh -o BindInterface="$ncm" erhai@fe80::XXXX%${ncm}
   - **触控 / 旋转 / 状态栏**：`ErhaiTouchHID`（S3910）`TouchReady=Yes`、`TouchIrqLive=Yes`、`TouchError=0`；`status-profile.json5` 已生效（`iphone` 图标、`oneplus13-macos` 目录）；`sm8750-rotated` 运行正常，无 `ErhaiTouch REFUSED` 刷屏。
   - **四摄 / 传感器 / 音频 / Wi-Fi / 蓝牙 / 电源**：`erhai-camera --probe` 四摄（后置/前置/超广角/长焦）全部出帧（`drops=0 smmu=0 guard=0`）；`Sm8750Sensors` 6 类全部 `found 1`（含 `tcs3720` ALS `lux=5300`）；OnePlus 扬声器/双麦 48 kHz 正常；`en0` Wi-Fi 自动联网（网关 ping `2.0 ms` 0 丢包）；蓝牙 HCI 命令全部 `status=00`；`ErhaiPower` 电池 98%、无线充状态初始化完成；`erhai-bench cpu 2` 单核 431.6 / 8 核 3067.9 Miter/s。
   - **待按电源键实测项**：当前默认 `sm8750-sleep-wake=0x3`、`max=0 s`（无定时唤醒），`s2idle (state 1)` 睡眠/唤醒后 Boot Guard CPU quiet-state 重置尚未触发实际休眠周期，需按一次物理电源键息屏/唤醒复测。
+
+## 2026-12-24 s2idle 休眠唤醒实测 + Command-Mode 真 120 Hz 修复
+- **s2idle（state 1）+ Boot Guard CPU quiet-state 重置实机通过**：物理电源键息屏 8.559 s 后按电源键唤醒，`machdep.sm8750_sleep` 记录 `suspends 1 (aborted 0), last 8559 ms by power-key, driver cancels 0, rpmh-tx err:0`；GPU resume `9.583 ms`，Wi-Fi 7.477 s 恢复；`machdep.erhai_boot_guard` 在 `guard_cpus=1` 下维持 `healthy`，无 panic/误杀。
+- **60 fps 根因（已硬件实证）**：
+  - BOE AA569 面板本身已运行在 120 Hz：实测 `INTF_VSYNC_TIMESTAMP`（19.2 MHz QTimer）相邻硬件 TE 脉冲间隔 `159,080` ticks（`8.285 ms` = **120.7 Hz**），单帧 DSI 传输 `wr_ptr`（`0x2b0`）耗时 ~6.5–6.8 ms（< 8.285 ms）。
+  - 卡 60 fps 的唯一原因是此前沿用 UEFI 连续闪屏留下的 `INTF_TEAR_AUTOREFRESH_CONFIG = 0x80000001`（硬件 auto-refresh）：实测 `frame_count = 1/2/3/4/5` 对应 `60/60/40/30/24 Hz`，`n=1` 被硬件 auto-refresh 钳在每 2 个 TE 发一帧（60 Hz）。
+- **修复方案（`DpuHw.h` / `DpuFlip.h` / `DpuFlip.cpp` / `dpu_flip_host.cpp`）**：
+  - 按 Linux `dpu_hw_intf_disable_autorefresh()` + `dpu_encoder_phys_cmd` 规范：在 `Flipper::setup()` 接管时安全关闭 `INTF_TEAR_AUTOREFRESH_CONFIG`（断外部 TE -> 清 bit 31 -> 轮询 `INTF_TEAR_LINE_COUNT` 排空 -> 恢复外部 TE；`revert()` 时恢复），每次提交写 `CTL_FLUSH` 后显式发 `CTL_START = 1`（包含原地重绘 reshow 与 `toBoot` 回退拷贝，防止面板 GRAM 不刷新）。
+  - 接入 DPU 12.0 命令模式真实硬件中断（MDSS SPI 83）：`MDP_INTF1_TEAR_INTR`（`kMdp + 0x35800` bit 2 `RD_PTR`）作为 120.7 Hz 硬件 TE VSYNC 源供给 `NativeGopDisplay`（`irqLive = 1`）；`TOP0_INTR2` bit 9（`CTL_0_START`）唤醒 latch；`TOP0_INTR` bit 8（`PINGPONG_0_DONE`）用于下一帧提交前 `waitCmdIdle()` 序列化，确保不踩踏在途传输且不在释放窗口/SMMU 时悬空读取。
+- **验证结果**：
+  - 主机测试：`display`（含新增 command-mode auto-refresh/CTL_START/RD_PTR/reshow/toBoot/revert 单测，2908 checks, 0 failures）与 `build-keys` 全 PASS。
+  - 真机实测（`BOOT.BIN` sha256 `c8a1a7ccea1a41f2ad41e9874497b54bf64cdbe4eb1fcbf016a1f214c2c6f990`，已写 ESP 两处，保留 `BOOT.PREV.BIN` 与 `erhai-sensors.pack` `4b94cb6e…`）：
+    - `NativeGopDisplay: hardware vsync subscribed via Sm8750Dpu (irqLive 1)`。
+    - WindowServer 原生 `CABasicAnimation` 期间连续两次 `/usr/local/bin/erhai-bench frames 5` 实测 **`119.681 fps` / `119.701 fps`**（599 frames / 5.004 s）。
+    - 累计 `12,368` 次 UBWC 5.0 压缩 flip，`latch-timeouts=0`、`late-latches=0`、`underruns=0`、`smmu-faults=0`、`decode-errors=0`、`refused-stores=0`、`frames-copied=0`；静止桌面无 DPU 扫描流量，空载电池电流 `-232 mA`；Boot Guard 180 s `healthy`。

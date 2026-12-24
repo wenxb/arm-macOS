@@ -45,10 +45,12 @@ constexpr uint32_t kMdssHwVersion = 0x00, kMdssIntrStatus = 0x10;   // msm msm_m
 // ---------------------------------------------------------------------------------------------------------------- DPU top
 // (msm dpu_hwio.h, the 7xxx interrupt set of dpu_hw_interrupts.c)
 constexpr uint32_t kTopIntfSel = 0x004, kTopIntr2En = 0x008, kTopIntr2Status = 0x00c, kTopIntrEn = 0x010, kTopIntrStatus = 0x014,
-                   kTopSplitEn = 0x2f4, kTopSplitUpper = 0x2f8, kTopSplitLower = 0x3f0, kTopDanger = 0x360, kTopSafe = 0x364,
-                   kTopVsyncSel = 0x414, kTopDceSel = 0x450, kTopDpPhyIntfSel = 0x460;
+                   kTopIntr2Clear = 0x02c, kTopSplitEn = 0x2f4, kTopSplitUpper = 0x2f8, kTopSplitLower = 0x3f0,
+                   kTopDanger = 0x360, kTopSafe = 0x364, kTopVsyncSel = 0x414, kTopDceSel = 0x450, kTopDpPhyIntfSel = 0x460;
 // TOP0 INTR bits (msm catalog): INTF0 underrun 24 / vsync 25, INTF1 26/27, INTF2 28/29, INTF3 30/31; PINGPONG0..3 done 8..11.
+// TOP0 INTR2 bits (msm catalog dpu_12_0_sm8750.h): CTL0..5 start 9..14.
 constexpr unsigned kIntrIntfUnderrun[4] = {24, 26, 28, 30}, kIntrIntfVsync[4] = {25, 27, 29, 31};
+constexpr uint32_t kIntrPp0Done = 1u << 8, kIntrCtl0Start = 1u << 9;
 
 // ------------------------------------------------------------------------------------------------------------------ SSPP
 // 4 VIG (QSEED3 v3.4 scaler, CSC) and 6 DMA pipes (DMA4/5 cursor-capable), each 0x344 bytes (msm catalog sm8750_sspp).
@@ -147,7 +149,13 @@ constexpr uint32_t kIntfEn = 0x000, kIntfConfig = 0x004, kIntfHsyncCtl = 0x008, 
                    kIntfHsyncSkew = 0x04c, kIntfPolarity = 0x050, kIntfConfig2 = 0x060, kIntfDataHctl = 0x064,
                    kIntfPanelFormat = 0x090, kIntfCountEn = 0x0a8, kIntfFrameCount = 0x0ac, kIntfLineCount = 0x0b0,
                    kIntfProgFetch = 0x170, kIntfMux = 0x25c, kIntfStatus = 0x26c, kIntfAvrControl = 0x270, kIntfIntrEn = 0x1c0,
-                   kIntfIntrStatus = 0x1c4;
+                   kIntfIntrStatus = 0x1c4, kIntfTearSyncConfigVsync = 0x288, kIntfTearLineCount = 0x2b0,
+                   kIntfTearArConfig = 0x2b4, kIntfTearArStatus = 0x2c0;
+// INTF_TEAR_SYNC_CONFIG_VSYNC bit 20: external TE input (VSYNC_IN_EN); INTF_TEAR_AUTOREFRESH_CONFIG bit 31: auto-refresh enable.
+constexpr uint32_t kIntfTearVsyncInEn = 1u << 20, kIntfTearArEnable = 1u << 31;
+// INTF tear interrupt block (msm dpu_hw_interrupts.c MDP_INTF_REV_7xxx_TEAR_OFF(n) = 0x34800 + 0x1000 n; RD_PTR bit 2).
+constexpr uint32_t kIntfTearIntrBase = 0x34800, kIntfTearIntrStride = 0x1000, kIntfTearIntrEn = 0x000,
+                   kIntfTearIntrStatus = 0x004, kIntfTearIntrClear = 0x008, kIntfTearRdPtrBit = 1u << 2;
 // INTF_CONFIG2 bit 0 wide bus, bit 4 data HCTL, bit 12 DSC data compression.
 
 // -------------------------------------------------------------------------------------------------------------- DSI 6G ctrl

@@ -202,21 +202,37 @@ struct SmmuModel {
 struct DpuModel {
   std::map<uint64_t, uint32_t> regs, active;
   std::vector<std::pair<uint64_t, uint32_t>> writes;
-  uint32_t pendingFlush = 0, status = 0, en = 0, frameCount = 1000, mdssOther = 0;
+  uint32_t pendingFlush = 0, status = 0, en = 0, status2 = 0, en2 = 0, tearStatus = 0, tearEn = 0, frameCount = 1000, mdssOther = 0;
   bool latchNever = false, rawLatch = true, underrunNext = false;
-  unsigned flushWrites = 0;
+  bool cmdMode = false, cmdStarted = false;
+  unsigned flushWrites = 0, startWrites = 0, arDisableLinePolls = 0;
   unsigned refusedStores = 0;
   SmmuModel *smmu = nullptr;
   std::vector<uint64_t> lastFetch;          // the PAs of the last frame's fetches (first and last pixel of every rect)
   std::vector<uint32_t> fetchIova;
   static constexpr uint64_t kFlush = kMdp + kCtlBase + kCtlFlush;
+  static constexpr uint64_t kStart = kMdp + kCtlBase + kCtlStart;
   uint32_t rd(uint64_t pa)
   {
     if (pa == kFlush) return pendingFlush;
     if (pa == kMdp + kTopIntrStatus) return status;
     if (pa == kMdp + kTopIntrEn) return en;
-    if (pa == kMdss + kMdssIntrStatus) return ((status & en) ? kMdssIntrMdp : 0) | mdssOther;
+    if (pa == kMdp + kTopIntr2Status) return status2;
+    if (pa == kMdp + kTopIntr2En) return en2;
+    if (pa == kIntf1TearIntrPa + kIntfTearIntrStatus) return tearStatus;
+    if (pa == kIntf1TearIntrPa + kIntfTearIntrEn) return tearEn;
+    if (pa == kMdss + kMdssIntrStatus) {
+      const bool mdp = ((status & en) | (status2 & en2) | (tearStatus & tearEn)) != 0;
+      return (mdp ? kMdssIntrMdp : 0) | mdssOther;
+    }
     if (pa == kMdp + kIntfBase + kIntfStride + kIntfFrameCount) return frameCount;
+    if (pa == kIntf1Pa + kIntfTearLineCount) {
+      if (arDisableLinePolls) {
+        --arDisableLinePolls;
+        return 1200;
+      }
+      return 0;
+    }
     auto it = regs.find(pa);
     return it == regs.end() ? 0 : it->second;
   }
@@ -232,12 +248,35 @@ struct DpuModel {
       ++flushWrites;
       return;
     }
+    if (pa == kStart) {
+      if (v & 1u) {
+        cmdStarted = true;
+        ++startWrites;
+      }
+      return;
+    }
     if (pa == kMdp + kTopIntrClear) {
       status &= ~v;
       return;
     }
     if (pa == kMdp + kTopIntrEn) {
       en = v;
+      return;
+    }
+    if (pa == kMdp + kTopIntr2Clear) {
+      status2 &= ~v;
+      return;
+    }
+    if (pa == kMdp + kTopIntr2En) {
+      en2 = v;
+      return;
+    }
+    if (pa == kIntf1TearIntrPa + kIntfTearIntrClear) {
+      tearStatus &= ~v;
+      return;
+    }
+    if (pa == kIntf1TearIntrPa + kIntfTearIntrEn) {
+      tearEn = v;
       return;
     }
     regs[pa] = v;
@@ -276,6 +315,30 @@ struct DpuModel {
   }
   void frame()
   {
+    if (cmdMode) {
+      if (rawLatch || (tearEn & kIntfTearRdPtrBit)) tearStatus |= kIntfTearRdPtrBit;
+      const bool arOn = (rd(kIntf1Pa + kIntfTearArConfig) & kIntfTearArEnable) != 0;
+      const bool kick = arOn || cmdStarted;
+      if (kick && !latchNever) {
+        ++frameCount;
+        if (pendingFlush) {
+          for (unsigned i = 0; i < kPipeCount; ++i)
+            if ((pendingFlush >> kPipes[i].flushBit) & 1u) latchPipe(i);
+          pendingFlush = 0;
+        }
+        if (cmdStarted) {
+          cmdStarted = false;
+          status2 |= kIntrCtl0Start;
+          status |= kIntrPp0Done;
+        }
+        fetch();
+      }
+      if (underrunNext) {
+        status |= 1u << 26;
+        underrunNext = false;
+      }
+      return;
+    }
     ++frameCount;
     if (pendingFlush && !latchNever) {
       for (unsigned i = 0; i < kPipeCount; ++i)
@@ -425,7 +488,8 @@ struct HostHw {
   uint64_t now = 0, nextFrame = 8333;
   bool irq = true, deliver = true, irqDead = false;
   unsigned misses = 0, handled = 0, strays = 0;
-  uint32_t gen = 0, armed = 0, sticky = 0;
+  static constexpr uint32_t kCmdPpDone = 1u << 0, kCmdCtlStart = 1u << 1;
+  uint32_t gen = 0, armed = 0, sticky = 0, cmdSticky = 0;
   uint64_t vsyncAbs = 0, vsyncSeq = 0;
   std::function<bool()> onVsyncIrq;
   std::vector<std::string> notes;
@@ -458,16 +522,34 @@ struct HostHw {
     nextFrame += 8333;
     dpu.frame();
     if (irqLive() && deliver && (dpu.rd(kMdss + kMdssIntrStatus) & kMdssIntrMdp)) {
-      const uint32_t bits = serviceIrq([&](uint64_t pa) { return dpu.rd(pa); }, [&](uint64_t pa, uint32_t v) { dpu.wr(pa, v); });
-      if (bits) {
-        sticky |= bits;
+      bool got = false, vsync = false;
+      if (dpu.cmdMode) {
+        const IrqStatus ev = serviceCommandIrq([&](uint64_t pa) { return dpu.rd(pa); },
+                                               [&](uint64_t pa, uint32_t v) { dpu.wr(pa, v); });
+        if (ev.any()) {
+          got = true;
+          if (ev.top & kUnderrunBits) sticky |= ev.top & kUnderrunBits;
+          if (ev.top & kIntrPp0Done) cmdSticky |= kCmdPpDone;
+          if (ev.intr2 & kIntrCtl0Start) cmdSticky |= kCmdCtlStart;
+          vsync = (ev.tear & kIntfTearRdPtrBit) != 0;
+        }
+      } else {
+        const uint32_t bits = serviceIrq([&](uint64_t pa) { return dpu.rd(pa); }, [&](uint64_t pa, uint32_t v) { dpu.wr(pa, v); });
+        if (bits) {
+          got = true;
+          sticky |= bits;
+          vsync = (bits & kVsyncIntf1) != 0;
+        }
+      }
+      if (got) {
         ++handled;
         ++gen;
-        if (bits & kVsyncIntf1) {
+        if (vsync) {
           ++vsyncSeq;
           vsyncAbs = now * 24;   // 24 MHz mach absolute ticks in host model
           if (onVsyncIrq && onVsyncIrq()) {
-            dpu.wr(kMdp + kTopIntrEn, dpu.rd(kMdp + kTopIntrEn) & ~kVsyncIntf1);
+            if (dpu.cmdMode) dpu.wr(kIntf1TearIntrPa + kIntfTearIntrEn, dpu.rd(kIntf1TearIntrPa + kIntfTearIntrEn) & ~kIntfTearRdPtrBit);
+            else dpu.wr(kMdp + kTopIntrEn, dpu.rd(kMdp + kTopIntrEn) & ~kVsyncIntf1);
           }
         }
       } else {
@@ -516,6 +598,10 @@ struct HostHw {
     sticky = 0;
     return b;
   }
+  bool hasPpDone() const { return (cmdSticky & kCmdPpDone) != 0; }
+  void clearPpDone() { cmdSticky &= ~kCmdPpDone; }
+  bool hasCmdStartOrPpDone() const { return (cmdSticky & (kCmdPpDone | kCmdCtlStart)) != 0; }
+  void clearCmdEvents() { cmdSticky = 0; }
   void clean(const void *p, size_t n) { ram.clean(p, n); }
   bool allocTables(uint64_t **cpu, uint64_t *pa)
   {
@@ -998,13 +1084,47 @@ static void testLadder()
     CHECK(r.f.ladder(r.s, r.m, false) && !r.f.interruptWanted() && !r.hw.attached && r.hw.handled == 0);
     CHECK(r.hw.said("another block holds the line"));
   }
-  {   // command mode (CTL_TOP bit 17): INTF1 video-mode VSYNC never asserts, so no MDSS IRQ is attached
+  {   // command mode (CTL_TOP bit 17): disables boot auto-refresh, attaches MDSS SPI 83 for TE RD_PTR/CTL_START/PP_DONE,
+      // drives explicit CTL_START per flush, and forces command kickoff on in-place reshow / toBoot.
     Rig r;
+    r.dpu.cmdMode = true;
+    r.dpu.regs[kIntf1Pa + kIntfTearArConfig] = kIntfTearArEnable | 1u;
+    r.dpu.regs[kIntf1Pa + kIntfTearSyncConfigVsync] = kIntfTearVsyncInEn | (1u << 19) | 50u;
+    r.dpu.arDisableLinePolls = 2;
     r.s.ctls[0].top |= 1u << 17;
-    r.f.cfg.level = 1;
+    r.f.cfg.level = 4;
     r.f.cfg.command = true;
-    CHECK(r.f.ladder(r.s, r.m, false) && r.f.path.command && !r.f.interruptWanted() && !r.hw.attached && r.hw.handled == 0);
-    CHECK(r.hw.said("command mode: no INTF1 video vsync interrupt"));
+    CHECK(r.f.ladder(r.s, r.m, false) && r.f.path.command && r.f.cmdKickoff && r.f.interruptWanted() && r.hw.attached);
+    CHECK((r.dpu.rd(kIntf1Pa + kIntfTearArConfig) & kIntfTearArEnable) == 0);
+    CHECK((r.dpu.rd(kIntf1Pa + kIntfTearSyncConfigVsync) & kIntfTearVsyncInEn) != 0);
+    CHECK(r.dpu.startWrites == 1 && r.hw.handled > 0 && r.hw.vsyncSeq > 0);
+    CHECK(r.hw.said("boot auto-refresh 80000001 -> off (explicit CTL_START per flip)"));
+
+    FakeSurface s0(0x910000000ull, uint64_t(kPanelHeight) * kSplashStride);
+    Sm8750DpuFlipRequest req{};
+    req.size = sizeof req;
+    req.version = kSm8750DpuFlipVersion;
+    req.surface = &s0;
+    req.memory = &s0;
+    req.format = kFourccBgra;
+    req.planes = 1;
+    req.width = kPanelWidth;
+    req.height = kPanelHeight;
+    req.rowBytes = kSplashStride;
+    const unsigned beforeFlip = r.dpu.startWrites;
+    CHECK(r.f.request(req, true) == kSm8750DpuFlipShown && req.latched == 1 && r.dpu.startWrites == beforeFlip + 1);
+    // In-place update to the already-shown surface still issues CTL_START so panel GRAM updates.
+    CHECK(r.f.request(req, true) == kSm8750DpuFlipShown && req.latched == 1 && r.dpu.startWrites == beforeFlip + 2);
+    // Flip back to boot framebuffer, then another boot copy still triggers CTL_START.
+    Sm8750DpuFlipRequest bootReq{};
+    bootReq.size = sizeof bootReq;
+    bootReq.version = kSm8750DpuFlipVersion;
+    CHECK(r.f.request(bootReq, true) == kSm8750DpuFlipShown && bootReq.latched == 1 && r.dpu.startWrites == beforeFlip + 3);
+    CHECK(r.f.request(bootReq, true) == kSm8750DpuFlipShown && bootReq.latched == 1 && r.dpu.startWrites == beforeFlip + 4);
+
+    // Revert restores the boot auto-refresh config.
+    r.f.revert("test revert");
+    CHECK(r.dpu.rd(kIntf1Pa + kIntfTearArConfig) == (kIntfTearArEnable | 1u));
   }
   {   // the status does not latch with its enable off: underruns enabled to latch
     Rig r;

@@ -54,6 +54,8 @@ namespace flip {
 // bit is enabled, msm clears every set bit and masks by the enable afterwards): INTF1 vsync 27, underruns INTF1 26 / INTF2 28.
 constexpr uint32_t kTopIntrClear = 0x018;
 constexpr uint32_t kVsyncIntf1 = 1u << 27, kUnderrunBits = 1u << 26 | 1u << 28;
+constexpr uint64_t kIntf1Pa = kMdp + kIntfBase + kIntfStride;
+constexpr uint64_t kIntf1TearIntrPa = kMdp + kIntfTearIntrBase + kIntfTearIntrStride;
 // MDSS HW_INTR_STATUS bit 0: the DPU (its hwirq 0); the MDSS line is GIC SPI 83, level high (DT display-subsystem@ae00000).
 constexpr uint32_t kMdssIntrMdp = 1u << 0;
 constexpr uint32_t kSpiMdss = 83;
@@ -75,6 +77,27 @@ uint32_t serviceIrq(Rd rd, Wr wr)
   return mine;
 }
 
+// Command-mode SPI handler: services TOP0 INTR (PP_DONE / underruns), TOP0 INTR2 (CTL_START), and INTF1 TEAR INTR (RD_PTR TE).
+struct IrqStatus {
+  uint32_t top = 0;
+  uint32_t intr2 = 0;
+  uint32_t tear = 0;
+  bool any() const { return (top | intr2 | tear) != 0; }
+};
+template <class Rd, class Wr>
+IrqStatus serviceCommandIrq(Rd rd, Wr wr)
+{
+  if (!(rd(kMdss + kMdssIntrStatus) & kMdssIntrMdp)) return {};
+  IrqStatus s;
+  s.top = rd(kMdp + kTopIntrStatus) & rd(kMdp + kTopIntrEn);
+  if (s.top) wr(kMdp + kTopIntrClear, s.top);
+  s.intr2 = rd(kMdp + kTopIntr2Status) & rd(kMdp + kTopIntr2En);
+  if (s.intr2) wr(kMdp + kTopIntr2Clear, s.intr2);
+  s.tear = rd(kIntf1TearIntrPa + kIntfTearIntrStatus) & rd(kIntf1TearIntrPa + kIntfTearIntrEn);
+  if (s.tear) wr(kIntf1TearIntrPa + kIntfTearIntrClear, s.tear);
+  return s;
+}
+
 // --------------------------------------------------------------------------------------------------------------- the path
 // One pipe of the boot framebuffer's path, as found (what the revert writes back) and where each of its rects starts in it.
 struct PipeState {
@@ -92,9 +115,11 @@ struct FlipPath {
   unsigned rects = 0;
   bool alpha = false;         // a rect's format uses per-pixel alpha: cleared while a surface is shown
   bool counter = false;       // INTF1's frame counter runs
-  bool command = false;       // CTL_TOP bit 17: command mode; the bootloader's command loop already kicks frames, so no START
+  bool command = false;       // CTL_TOP bit 17: command mode (auto-refresh disabled at take-over, explicit CTL_START per flush)
   uint64_t ctlPa() const { return kMdp + kCtlBase + kCtlStride * unsigned(ctl); }
   uint64_t flushPa() const { return ctlPa() + kCtlFlush; }
+  uint64_t startPa() const { return ctlPa() + kCtlStart; }
+  uint32_t ctlStartBit() const { return ctl >= 0 && ctl < int(kCtlCount) ? (kIntrCtl0Start << unsigned(ctl)) : 0u; }
 };
 inline FlipPath flipPath(const Survey &s, uint32_t flushOverride, bool allowCommand = false)
 {
@@ -391,10 +416,15 @@ class Flipper {
   bool unlatched = false;     // programmed was flushed but has not been seen to latch (a latch timeout)
   uint32_t pendingFlushMask = 0;
   uint32_t intrEn = 0;        // TOP INTR_EN as this driver keeps it
+  uint32_t intr2En = 0;       // TOP INTR2_EN as this driver keeps it (command-mode CTL_START)
+  uint32_t tearIntrEn = 0;    // INTF1 TEAR INTR_EN as this driver keeps it (command-mode RD_PTR TE)
   uint32_t baseEn = 0;        // bits enabled whenever we run (the underruns, when their status does not latch by itself)
+  bool cmdKickoff = false;    // command mode with boot auto-refresh disabled: explicit CTL_START per flush
+  bool cmdTxActive = false;   // a command-mode CTL_START is in flight until PINGPONG0_DONE completes
+  uint32_t foundArCfg = 0;    // INTF_TEAR_AUTOREFRESH_CONFIG found at take-over (restored on revert)
   VblankGate vblank;
   uint32_t vblankKeepFrames = 0;
-  bool rawLatch = true;       // TOP INTR_STATUS latches the vsync with its enable off
+  bool rawLatch = true;       // VSYNC status latches with its enable off
   uint32_t foundIntrEn = 0;
   uint32_t mdssBefore = 0;    // MDSS HW_INTR_STATUS after the DPU's enables went off: another block holds the line when not 0
   const char *failure = nullptr;
@@ -424,28 +454,135 @@ class Flipper {
       hw.barrier();
     });
   }
+  // Caller holds hw.withIntrLock().
+  void enableVsyncIrqLocked()
+  {
+    if (path.command) {
+      hw.wr(kIntf1TearIntrPa + kIntfTearIntrClear, kIntfTearRdPtrBit);
+      tearIntrEn |= kIntfTearRdPtrBit;
+      hw.wr(kIntf1TearIntrPa + kIntfTearIntrEn, tearIntrEn);
+    } else {
+      hw.wr(kMdp + kTopIntrClear, kVsyncIntf1);
+      intrEn |= kVsyncIntf1;
+      hw.wr(kMdp + kTopIntrEn, intrEn);
+    }
+    hw.barrier();
+  }
+  void disableVsyncIrqLocked()
+  {
+    if (path.command) {
+      tearIntrEn &= ~kIntfTearRdPtrBit;
+      hw.wr(kIntf1TearIntrPa + kIntfTearIntrEn, tearIntrEn);
+      hw.wr(kIntf1TearIntrPa + kIntfTearIntrClear, kIntfTearRdPtrBit);
+    } else {
+      intrEn &= ~kVsyncIntf1;
+      hw.wr(kMdp + kTopIntrEn, intrEn);
+      hw.wr(kMdp + kTopIntrClear, kVsyncIntf1);
+    }
+    hw.barrier();
+  }
   void vsyncOn()
   {
     hw.vsyncArm();   // first: an interrupt right after the enable already counts
     hw.withIntrLock([&] {
-      if (vblank.beginFlip(vblankKeepFrames)) {
-        hw.wr(kMdp + kTopIntrClear, kVsyncIntf1);
-        intrEn |= kVsyncIntf1;
-        hw.wr(kMdp + kTopIntrEn, intrEn);
-        hw.barrier();
+      if (vblank.beginFlip(vblankKeepFrames)) enableVsyncIrqLocked();
+      if (cmdKickoff) {
+        const uint32_t bit = path.ctlStartBit();
+        if (bit) {
+          hw.wr(kMdp + kTopIntr2Clear, bit);
+          intr2En |= bit;
+          hw.wr(kMdp + kTopIntr2En, intr2En);
+          hw.barrier();
+        }
       }
     });
   }
   void vsyncOff()
   {
     hw.withIntrLock([&] {
-      if (vblank.endFlip()) {
-        intrEn &= ~kVsyncIntf1;
-        hw.wr(kMdp + kTopIntrEn, intrEn);
-        hw.wr(kMdp + kTopIntrClear, kVsyncIntf1);
-        hw.barrier();
+      if (cmdKickoff) {
+        const uint32_t bit = path.ctlStartBit();
+        if (bit && (intr2En & bit)) {
+          intr2En &= ~bit;
+          hw.wr(kMdp + kTopIntr2En, intr2En);
+          hw.wr(kMdp + kTopIntr2Clear, bit);
+          hw.barrier();
+        }
       }
+      if (vblank.endFlip()) disableVsyncIrqLocked();
     });
+  }
+  // Linux dpu_hw_intf_disable_autorefresh: disconnect external TE, clear auto-refresh, drain any in-flight burst, reconnect TE.
+  void disableAutorefresh()
+  {
+    const uint32_t cur = hw.rd(kIntf1Pa + kIntfTearArConfig);
+    if (!(cur & kIntfTearArEnable)) return;
+    const uint32_t vsyncCfg = hw.rd(kIntf1Pa + kIntfTearSyncConfigVsync);
+    hw.wr(kIntf1Pa + kIntfTearSyncConfigVsync, vsyncCfg & ~kIntfTearVsyncInEn);
+    hw.wr(kIntf1Pa + kIntfTearArConfig, 0);
+    hw.barrier();
+    const uint64_t t0 = hw.nowUs(), limit = uint64_t(cfg.latchMs) * 1000;
+    while (hw.nowUs() - t0 < limit) {
+      const uint32_t wr = hw.rd(kIntf1Pa + kIntfTearLineCount);
+      if (wr == 0 || wr >= kPanelHeight) break;
+      hw.delayUs(200);
+    }
+    hw.wr(kIntf1Pa + kIntfTearSyncConfigVsync, vsyncCfg);
+    hw.barrier();
+  }
+  void restoreAutorefresh()
+  {
+    if (!(foundArCfg & kIntfTearArEnable)) return;
+    hw.wr(kIntf1Pa + kIntfTearArConfig, foundArCfg);
+    hw.barrier();
+  }
+  // Linux dpu_encoder_phys_cmd_prepare_for_kickoff: wait for the previous command-mode frame's PP0_DONE before staging the next.
+  void waitCmdIdle()
+  {
+    if (!cmdKickoff || !cmdTxActive) return;
+    const auto done = [&] { return ((hw.rd(kMdp + kTopIntrStatus) & kIntrPp0Done) != 0) || hw.hasPpDone(); };
+    if (done()) {
+      hw.wr(kMdp + kTopIntrClear, kIntrPp0Done);
+      hw.clearPpDone();
+      cmdTxActive = false;
+      return;
+    }
+    hw.vsyncArm();
+    hw.withIntrLock([&] {
+      intrEn |= kIntrPp0Done;
+      hw.wr(kMdp + kTopIntrEn, intrEn);
+      hw.barrier();
+    });
+    const uint64_t t0 = hw.nowUs(), limit = uint64_t(cfg.latchMs) * 1000;
+    while (!done()) {
+      const uint64_t dt = hw.nowUs() - t0;
+      if (dt >= limit) break;
+      hw.waitVsync(uint32_t(limit - dt < 10000 ? limit - dt : 10000));
+    }
+    hw.withIntrLock([&] {
+      intrEn &= ~kIntrPp0Done;
+      hw.wr(kMdp + kTopIntrEn, intrEn);
+      hw.wr(kMdp + kTopIntrClear, kIntrPp0Done);
+      hw.barrier();
+    });
+    hw.clearPpDone();
+    cmdTxActive = false;
+  }
+  void clearCmdStatus()
+  {
+    hw.wr(kMdp + kTopIntrClear, kIntrPp0Done);
+    if (const uint32_t bit = path.ctlStartBit()) hw.wr(kMdp + kTopIntr2Clear, bit);
+    hw.clearCmdEvents();
+    hw.barrier();
+  }
+  bool vsyncPending()
+  {
+    if (path.command) {
+      const uint32_t tear = hw.rd(kIntf1TearIntrPa + kIntfTearIntrStatus) & tearIntrEn & kIntfTearRdPtrBit;
+      const uint32_t start = hw.rd(kMdp + kTopIntr2Status) & intr2En & path.ctlStartBit();
+      return (tear | start) != 0;
+    }
+    return (hw.rd(kMdp + kTopIntrStatus) & intrEn & kVsyncIntf1) != 0;
   }
   // Underrun bits since the last call (the raw status, and what the handler cleared), cleared.
   uint32_t underruns()
@@ -528,7 +665,9 @@ class Flipper {
       l.flush = hw.rd(path.flushPa());
       const uint64_t dt = hw.nowUs() - t0;
       l.us = uint32_t(dt);
-      if (!(l.flush & mask)) {
+      const bool cmdDone = !cmdKickoff || ((hw.rd(kMdp + kTopIntr2Status) & path.ctlStartBit()) != 0) ||
+                           ((hw.rd(kMdp + kTopIntrStatus) & kIntrPp0Done) != 0) || hw.hasCmdStartOrPpDone();
+      if (!(l.flush & mask) && cmdDone) {
         l.ok = true;
         const uint64_t seqNow = hw.lastVsyncSeq();
         const uint64_t tsNow = hw.lastVsyncAbs();
@@ -546,7 +685,7 @@ class Flipper {
       if (woke) {
         ++l.irqs;
         hw.irqDelivered();
-      } else if (live && hw.nowUs() - before >= 10000 && (hw.rd(kMdp + kTopIntrStatus) & intrEn & kVsyncIntf1)) {
+      } else if (live && hw.nowUs() - before >= 10000 && vsyncPending()) {
         hw.irqMiss();   // the vsync is pending with its enable on and the handler never cleared it: the interrupt was lost
       }
     }
@@ -561,10 +700,12 @@ class Flipper {
       l.ok = true;
       return l;
     }
+    if (cmdKickoff) waitCmdIdle();
     if (baseNext && nextBaseSlot >= 0) slots.pending = nextBaseSlot;
     if (curNext && nextCurSlot >= 0) cursorSlots.pending = nextCurSlot;
     const uint64_t beforeSeq = hw.lastVsyncSeq();
     vsyncOn();
+    if (cmdKickoff) clearCmdStatus();
     if (baseNext) programBase(*baseNext);
     if (curNext && curFlush) {
       cursor::program(hw, path.ctlPa(), cursorProgrammed, cursorProgrammedValid, *curNext, cursorDefaults);
@@ -575,6 +716,11 @@ class Flipper {
     hw.barrier();
     hw.wr(path.flushPa(), mask);
     hw.barrier();
+    if (cmdKickoff) {
+      hw.wr(path.startPa(), 1u);
+      hw.barrier();
+      cmdTxActive = true;
+    }
     Latch l = waitLatch(beforeSeq, mask);
     l.waited = true;
     vsyncOff();
@@ -595,9 +741,16 @@ class Flipper {
   // One flush to t with the vsync interrupt on for it. current follows only a latch.
   Latch flushTo(const Target &t)
   {
+    if (cmdKickoff) waitCmdIdle();
     const uint64_t beforeSeq = hw.lastVsyncSeq();
     vsyncOn();
+    if (cmdKickoff) clearCmdStatus();
     program(t);
+    if (cmdKickoff) {
+      hw.wr(path.startPa(), 1u);
+      hw.barrier();
+      cmdTxActive = true;
+    }
     Latch l = waitLatch(beforeSeq, path.flushMask);
     l.waited = true;
     vsyncOff();
@@ -710,13 +863,36 @@ class Flipper {
     foundIntrEn = hw.rd(kMdp + kTopIntrEn);
     writeEn(0);
     hw.wr(kMdp + kTopIntrClear, 0xffffffffu);
+    cmdKickoff = false;
+    cmdTxActive = false;
+    foundArCfg = 0;
+    if (path.command) {
+      hw.withIntrLock([&] {
+        intr2En = 0;
+        tearIntrEn = 0;
+        hw.wr(kMdp + kTopIntr2En, 0);
+        hw.wr(kIntf1TearIntrPa + kIntfTearIntrEn, 0);
+      });
+      hw.wr(kMdp + kTopIntr2Clear, 0xffffffffu);
+      hw.wr(kIntf1TearIntrPa + kIntfTearIntrClear, 0xffffffffu);
+      hw.clearCmdEvents();
+      hw.barrier();
+      foundArCfg = hw.rd(kIntf1Pa + kIntfTearArConfig);
+      disableAutorefresh();
+      cmdKickoff = true;
+      hw.wr(kMdp + kTopIntrClear, 0xffffffffu);
+      hw.wr(kMdp + kTopIntr2Clear, 0xffffffffu);
+      hw.wr(kIntf1TearIntrPa + kIntfTearIntrClear, 0xffffffffu);
+    }
     hw.barrier();
     mdssBefore = hw.rd(kMdss + kMdssIntrStatus);
     const uint32_t f0 = frames();
     hw.sleepMs(20);
     const uint32_t status = hw.rd(kMdp + kTopIntrStatus), f1 = frames();
-    rawLatch = (status & kVsyncIntf1) != 0;
+    const uint32_t tearStatus = path.command ? hw.rd(kIntf1TearIntrPa + kIntfTearIntrStatus) : 0u;
+    rawLatch = path.command ? ((tearStatus & kIntfTearRdPtrBit) != 0) : ((status & kVsyncIntf1) != 0);
     hw.wr(kMdp + kTopIntrClear, status);
+    if (path.command && tearStatus) hw.wr(kIntf1TearIntrPa + kIntfTearIntrClear, tearStatus);
     baseEn = rawLatch ? 0 : kUnderrunBits;
     if (baseEn) writeEn(baseEn);
     char list[64];
@@ -730,15 +906,18 @@ class Flipper {
             list, path.ctl, path.flushMask, cfg.flush ? " (sm8750-dpu-flush)" : "", path.alpha ? "on: cleared while a surface is shown" : "off",
             foundIntrEn, intrEn, status, rawLatch ? "latches" : "does NOT latch (underruns enabled to latch)",
            (status & kUnderrunBits) ? "SET" : "clear", mdssBefore,
-           path.command ? " (command mode: no INTF1 video vsync interrupt)" : mdssBefore ? " (another block holds the line: no interrupt)" : "",
+            mdssBefore ? " (another block holds the line: no interrupt)" : "",
             f0, f1, path.counter ? "" : " (counter off)");
+    if (path.command)
+      hw.note("B1b: command mode: boot auto-refresh %08x -> off (explicit CTL_START per flip), INTF1 tear status in 20 ms %08x",
+              foundArCfg, tearStatus);
     if (cfg.underrun && (status & kUnderrunBits)) {
       hw.note("B1b: an underrun before any flip: the ladder's underrun check would mean nothing; stopped");
       return false;
     }
     return true;
   }
-  bool interruptWanted() const { return cfg.irq && !mdssBefore && !path.command; }
+  bool interruptWanted() const { return cfg.irq && !mdssBefore; }
 
   // ------------------------------------------------------------------------------------------------- the ladder steps
   // Step 1: the boot framebuffer's own addresses written again and flushed: latched, the frame counter moving, no underrun.
@@ -950,6 +1129,7 @@ class Flipper {
       revert(!b.ok ? "the flip back did not latch" : (f2 & smmu::kFsrFaults) ? "an SMMU fault on the test pattern" : "an underrun on the test pattern");
       return false;
     }
+    if (cmdKickoff) waitCmdIdle();
     slots.shown = -1;
     unmap(0);
     slots.clear(0);
@@ -1226,7 +1406,7 @@ class Flipper {
     const bool curNewProgram = pc.apply && (!cursorProgrammedValid || !cursorProgrammed.sameGeometry(pc.target) ||
                                             cursorSlots.pending >= 0);
     const bool curNeedsWait = pc.apply && (curNewProgram || !cursorCurrent.sameGeometry(pc.target));
-    if (!baseChanged && !curNeedsWait) {
+    if (!baseChanged && !curNeedsWait && !cmdKickoff) {
       ++st.reshows;
       st.recordCleanShown(action);
       if (cfg.cadenceS) ++cad.reshows;
@@ -1239,7 +1419,8 @@ class Flipper {
       return r.result;
     }
     const uint64_t p0 = hw.nowUs();
-    const Latch l = flushCombined(baseChanged ? &t : nullptr, curNewProgram ? &pc.target : nullptr,
+    const bool kickBase = baseChanged || (cmdKickoff && !curNewProgram);
+    const Latch l = flushCombined(kickBase ? &t : nullptr, curNewProgram ? &pc.target : nullptr,
                                   baseChanged ? s : -1, curNewProgram ? pc.slot : -1);
     r.latchUs = l.us;
     noteSmmuFault("at a flip");
@@ -1294,11 +1475,12 @@ class Flipper {
     const bool curHidden = !cursorReady ||
                            (cursorProgrammedValid && !cursorCurrent.visible() && !cursorProgrammed.visible() &&
                             cursorSlots.pending < 0);
-    if (baseBoot && curHidden) return r.result;
-    if (state != State::ready) return r.result = kSm8750DpuFlipOff;
+    if (baseBoot && curHidden && !cmdKickoff) return r.result;
+    if (state != State::ready) return r.result = (baseBoot && curHidden) ? kSm8750DpuFlipShown : kSm8750DpuFlipOff;
     const Target boot{};
     const cursor::Target hide{};
-    const Latch l = flushCombined(baseBoot ? nullptr : &boot, curHidden ? nullptr : &hide);
+    const bool kickBoot = !baseBoot || (cmdKickoff && curHidden);
+    const Latch l = flushCombined(kickBoot ? &boot : nullptr, curHidden ? nullptr : &hide);
     r.latchUs = l.us;
     if (!l.ok) {   // the copied frame is not on the panel: not reported as latched; the next request settles what the pipes fetch
       noteLatchTimeout(l, "the flip back to the boot framebuffer");
@@ -1444,6 +1626,10 @@ class Flipper {
     if (!l.ok) {
       hw.note("revert: the boot framebuffer did NOT latch (flush %08x after %u us): translation and windows left as they are", l.flush, l.us);
       return;
+    }
+    if (cmdKickoff) {
+      waitCmdIdle();
+      restoreAutorefresh();
     }
     slots.shown = slots.pending = -1;
     const bool restored = smmuStop("revert");
