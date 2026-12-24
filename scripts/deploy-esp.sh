@@ -50,13 +50,32 @@ try:
     s.run("mkdir -p /mnt && umount /mnt 2>/dev/null || true")
     s.run(f"blockdev --setrw /dev/{disk} && blockdev --setrw {dev} && blockdev --setrw {nv}")
     s.run(f"mount -t vfat -o rw {dev} /mnt")
-    print(s.run("ls -la /mnt/EFI/DARWIN/erhai-sensors.pack"))
+    sensors_before = s.run("sha256sum /mnt/EFI/DARWIN/erhai-sensors.pack").strip()
+    print(f"==> Preserving sensors pack: {sensors_before}")
+    # Keep the previous distinct BOOT.BIN as BOOT.PREV.BIN so Boot Guard fallback works after 2 failures.
+    prev_check = s.run(
+        "if [ -f /mnt/EFI/DARWIN/BOOT.BIN ]; then sha256sum /mnt/EFI/DARWIN/BOOT.BIN | awk '{print $1}'; fi"
+    ).strip()
+    if prev_check and prev_check != sha:
+        boot_kb = (boot_path.stat().st_size + 1023) // 1024
+        avail_kb = int(s.run("df -Pk /mnt | awk 'NR==2 {print $4}'").strip())
+        prev_exists = bool(s.run("[ -f /mnt/EFI/DARWIN/BOOT.PREV.BIN ] && echo yes || true").strip())
+        if prev_exists or avail_kb > boot_kb + 16384:
+            print(f"==> Saving previous BOOT.BIN ({prev_check[:16]}...) to /EFI/DARWIN/BOOT.PREV.BIN")
+            s.run("cp -f /mnt/EFI/DARWIN/BOOT.BIN /mnt/EFI/DARWIN/BOOT.PREV.BIN")
+            prev_saved = s.run("sha256sum /mnt/EFI/DARWIN/BOOT.PREV.BIN | awk '{print $1}'").strip()
+            if prev_saved != prev_check:
+                raise RuntimeError(f"BOOT.PREV.BIN backup mismatch: got {prev_saved}, expected {prev_check}")
+        else:
+            print(f"warning: skipping BOOT.PREV.BIN backup (free {avail_kb} KiB, need > {boot_kb + 16384} KiB)")
     s.upload(boot_path, "/mnt/EFI/DARWIN/BOOT.BIN")
     s.upload(boot_path, "/mnt/EFI/UniXNU/BOOT.BIN")
     verify = s.run("sha256sum /mnt/EFI/DARWIN/BOOT.BIN /mnt/EFI/UniXNU/BOOT.BIN /mnt/EFI/DARWIN/erhai-sensors.pack")
     print(verify)
     if verify.count(sha) != 2:
         raise RuntimeError(f"BOOT.BIN sha256 mismatch on ESP: expected 2 matches of {sha}")
+    if sensors_before.split()[0] not in verify:
+        raise RuntimeError("erhai-sensors.pack sha256 changed unexpectedly on ESP")
     s.run(f"dd if=/dev/zero of={nv} bs=8192 count=1 conv=fsync")
     s.run("sync && umount /mnt")
     print("==> ESP updated safely, rebooting into macOS...")

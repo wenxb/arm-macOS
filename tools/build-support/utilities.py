@@ -15,6 +15,7 @@ import tomllib
 import zipfile
 
 PROJECT = Path(__file__).resolve().parents[2]
+BOARD_TOML = runpy.run_path(str(PROJECT / 'tools/device_config.py'))['board_toml'](PROJECT)
 BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/erhai-torch', 'usr/local/bin/erhai-pen',
             'usr/local/bin/erhai-camera', 'Applications/ErhaiCamera.app/Contents/MacOS/ErhaiCamera',
             'Applications/ErhaiStatus.app/Contents/MacOS/ErhaiStatus',
@@ -77,7 +78,7 @@ def stage_erhaistatus(work, root, signer):
 def version():
     """Content key covering every source, header, pin and tool that builds the native utilities."""
     pin = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
-    board = tomllib.loads((PROJECT / 'devices/oneplus13/board.toml').read_text())
+    board = tomllib.loads(BOARD_TOML.read_text())
     layout = runpy.run_path(str(PROJECT / 'tools/installer/layout.py'))
     meta = {
         'container': pin['container'],

@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tarfile
@@ -11,6 +12,7 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
+DEVICE_DIR = runpy.run_path(str(ROOT / "tools/device_config.py"))["device_dir"](ROOT)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -22,7 +24,7 @@ def main():
     args = parser.parse_args()
     pins = tomllib.loads((ROOT / "pins/firmware.lock.toml").read_text())
     # linux0922/UniXNU-erhai's board package (see NOTICE).
-    patch = (ROOT / "devices/oneplus13/firmware/uefi/uefi-erhai.patch").read_bytes()
+    patch = (DEVICE_DIR / "firmware/uefi/uefi-erhai.patch").read_bytes()
     args.output.mkdir(parents=True, exist_ok=False)
     for tree in pins["tree"]:
         path = tree["path"]

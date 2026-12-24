@@ -11,7 +11,7 @@ import tomllib
 
 
 def render_boot_board_header(board_cfg):
-    """C constants for the menu drivers from devices/oneplus13/board.toml; a missing optional key disables its feature."""
+    """C constants for the menu drivers from devices/<device>/board.toml; a missing optional key disables its feature."""
     spmi = board_cfg["adt"]["chosen"]["erhai-torch"]["u64"]
     inp = board_cfg["input"]
     boot = board_cfg.get("boot", {})
@@ -61,9 +61,11 @@ def check_mailbox_mapping(memory_map_c, base):
 
 def main():
     repo = Path(__file__).resolve().parents[1]
+    dev = runpy.run_path(str(repo / "tools/device_config.py"))
+    device_dir = dev["device_dir"](repo)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("firmware", type=Path)
-    parser.add_argument("--board-config", type=Path, default=repo / "devices/oneplus13/board.toml")
+    parser.add_argument("--board-config", type=Path, default=dev["board_toml"](repo))
     parser.add_argument("--esp-name", required=True, help="GPT name of the ESP that holds UniXNU.efi")
     args = parser.parse_args()
     if not re.fullmatch("[A-Za-z0-9_-]{1,35}", args.esp_name):
@@ -157,7 +159,7 @@ def main():
     rt_dir = board / "RtPropertiesLib"
     rt_dir.mkdir()
     for name in ("RtPropertiesLib.c", "RtPropertiesLib.inf"):
-        shutil.copyfile(repo / "devices/oneplus13/firmware/uefi" / name, rt_dir / name)
+        shutil.copyfile(device_dir / "firmware/uefi" / name, rt_dir / name)
 
     product_name = board_cfg["adt"]["product"]["string"]["product-name"]
     cfg_c = unixnu_lib / "Config.c"

@@ -25,7 +25,7 @@ SPEC.loader.exec_module(MOD)
 
 class ReadSleepForensicsTest(unittest.TestCase):
     def test_board_toml_offset(self) -> None:
-        poll_off, reboot_off = MOD.load_board_sleep_config(REPO / "boards" / "erhai" / "board.toml")
+        poll_off, reboot_off = MOD.load_board_sleep_config(REPO / "devices" / "oneplus13" / "board.toml")
         self.assertEqual(poll_off, 0x68)
         self.assertEqual(reboot_off, 0x48)
 

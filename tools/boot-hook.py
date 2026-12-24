@@ -7,7 +7,7 @@ Usage:
   boot-hook.py --no-android --stage0 STAGE0.bin --uefi UEFI_IMAGE [--dtb DTB] -o OUT.img
   boot-hook.py --no-android --stage0 STAGE0.bin --uefi ESP_LOADER.img --bundle BOOT.BIN --boot-manager UniXNU.efi -o RAM.img
 
-Both modes fill Stage 0's metadata block from boards/<board>/board.toml, align BootShim
+Both modes fill Stage 0's metadata block from devices/<device>/board.toml, align BootShim
 to 2 MiB, and seal the output to the board's boot partition capacity with a deterministic
 AVB SHA-256 hash footer (carrying over stock AVB properties and rollback metadata when
 hooking an Android boot.img). Running boot-hook.py again on an already-hooked image
@@ -22,6 +22,7 @@ import hashlib
 import hmac
 import os
 from pathlib import Path
+import runpy
 import stat
 import struct
 import subprocess
@@ -31,7 +32,7 @@ import tomllib
 import zlib
 
 REPO = Path(__file__).resolve().parents[1]
-DEFAULT_BOARD = REPO / 'devices/oneplus13/board.toml'
+DEFAULT_BOARD = runpy.run_path(str(REPO / 'tools/device_config.py'))['board_toml'](REPO)
 DEFAULT_AVBTOOL = REPO / 'tools/build-support/avbtool.py'
 
 PAGE = 4096

@@ -379,6 +379,8 @@ static int readEdge(io_service_t s)
 static int pushTouch(int degrees)
 {
     static int failures, failedDegrees = -1;
+    static io_service_t unsupportedService;
+    if (gTouch.service && gTouch.service == unsupportedService) return 1;
     if (degrees != failedDegrees) failures = 0;
     kern_return_t kr = KERN_FAILURE;
     if (gTouch.service) {
@@ -388,6 +390,12 @@ static int pushTouch(int degrees)
     }
     if (kr == KERN_SUCCESS) {
         note("ErhaiTouch told %d degrees: taken", degrees);
+        failures = 0;
+        return 1;
+    }
+    if (gTouch.service && kr == kIOReturnUnsupported) {
+        unsupportedService = gTouch.service;
+        note("ErhaiTouch does not accept %s (native rotation); skipping", PAT_PROPERTY);
         failures = 0;
         return 1;
     }

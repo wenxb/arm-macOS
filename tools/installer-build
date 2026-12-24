@@ -21,15 +21,17 @@ import tempfile
 import tomllib
 
 REPO = Path(__file__).resolve().parents[1]
+_DEVICE = runpy.run_path(str(REPO / 'tools/device_config.py'))
+BOARD_TOML = _DEVICE['board_toml'](REPO)
+DEVICE_REL = _DEVICE['device_rel']()
 # The P sources the environment runs, at their repository paths under /opt/erhai/src.
-SOURCES = ('VERSION', 'NOTICE', 'LICENSE', 'LICENSES', 'pins', 'boards', 'boot/menu', 'boot/adt', 'image', 'tools/build',
-           'tools/build-support', 'tools/installer', 'tools/boot-hook.py', 'tools/project_identity.py',
+SOURCES = ('VERSION', 'NOTICE', 'LICENSE', 'LICENSES', 'pins', 'devices', 'boot/menu', 'boot/adt', 'image', 'tools/build',
+           'tools/build-support', 'tools/device_config.py', 'tools/installer', 'tools/boot-hook.py', 'tools/project_identity.py',
            'tools/erhai-memory.py', 'tools/fetch-inputs.py', 'tools/apple_aea.py', 'tools/boot-build-kc.py',
            'tools/boot-build-diagnostics.py', 'firmware/soc/sm8750', 'kernel/config/desktop-kc-keep.txt',
            'userland/firmware-loader/org.unixnu.adreno-firmware.plist', 'drivers/soc/sensors/make-erhai-sensor-pack.py',
-           'drivers/soc/gpu/erhai/StockFirmware.h', 'devices/oneplus13/drivers/touch/ErhaiBoard.h',
+           'drivers/soc/gpu/erhai/StockFirmware.h', f'{DEVICE_REL}/drivers/touch/ErhaiBoard.h',
            'drivers/soc/usb/host/tooling/k27')
-# Driver metadata and notices the on-tablet assembly reads, as file name patterns under drivers/.
 DRIVER_FILES = ('*.json', 'ORIGIN.toml', 'LICENSE', 'NOTICE', 'NOTICE.md')
 LAYOUT = runpy.run_path(str(REPO / 'tools/installer/layout.py'))
 PRODUCT_CACHE = runpy.run_path(str(REPO / 'tools/build-support/product_cache.py'))
@@ -441,7 +443,7 @@ def native(work):
         assets=f'{options["release_base"]}/v{release}')) + '\n')
     if (work / 'prebuilt.sha256').is_file():
         shutil.copyfile(work / 'prebuilt.sha256', root / 'opt/erhai/prebuilt.sha256')
-    board = REPO / 'devices/oneplus13/board.toml'
+    board = BOARD_TOML
     config = tomllib.loads(board.read_text())['installer']
     hook = runpy.run_path(str(REPO / 'tools/boot-hook.py'))
     stage0 = hook['load_board_config'](board)
@@ -519,7 +521,7 @@ def installer_version(session_seconds, prebuilt_sums=None, release_base=None, mo
     left out: the files it is built from are hashed, so a documentation-only commit keeps a release's installer."""
     pin = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())
     lock = tomllib.loads((REPO / 'pins/installer.lock.toml').read_text())
-    board = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())
+    board = tomllib.loads(BOARD_TOML.read_text())
     tools = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())
     variant = next((v for v in board.get('variants', []) if v.get('name') == model), None)
     meta = {
@@ -614,7 +616,7 @@ def main():
         for name in ('erhai-installer-ui', 'NotoSansCJKsc-Regular.otf', 'licenses'):
             (shutil.copytree if name == 'licenses' else shutil.copy2)(work / 'ui' / name, stage / 'ui' / name)
         jobs = build['build_jobs'](max(1, min(int(os.environ.get('ERHAI_BUILD_JOBS') or 8), os.cpu_count() or 1)))
-        variant = next((v for v in tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text()).get('variants', [])
+        variant = next((v for v in tomllib.loads(BOARD_TOML.read_text()).get('variants', [])
                         if v.get('name') == args.model), None) or {}
         (stage / 'options.json').write_text(json.dumps(dict(
             session_seconds=args.session_seconds, version=linux['version'], addresses=linux['addresses'],
@@ -631,6 +633,7 @@ def main():
                         '--memory=14g', '--memory-swap=20g', '--cpus', jobs, '--user', f'{os.getuid()}:{os.getgid()}',
                         '-v', f'{REPO}:/project:ro', '-v', f'{stage}:/work', '-v', f'{source}:/work/linux:ro',
                         '-e', 'PYTHONDONTWRITEBYTECODE=1', '-e', 'HOME=/work',
+                        '-e', f'ARM_MACOS_DEVICE={_DEVICE["device_name"]()}',
                         '-e', 'PATH=/usr/lib/llvm-21/bin:/usr/bin:/bin', image, 'python3', '-c', script],
                        check=True)
         (stage / 'installer.img').replace(sealed)

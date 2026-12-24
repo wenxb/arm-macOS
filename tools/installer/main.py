@@ -67,8 +67,9 @@ MENU = 'EFI/UniXNU/unixnu.toml'
 MEMORY_RULES = REPO / 'tools/erhai-memory.py'
 HOOK_TOOL = REPO / 'tools/boot-hook.py'
 AVBTOOL = REPO / 'tools/build-support/avbtool.py'
-BOARD_TOML = REPO / 'devices/oneplus13/board.toml'
-GOP_TOML = REPO / 'devices/oneplus13/gop.toml'
+_DEVICE_DIR = runpy.run_path(str(REPO / 'tools/device_config.py'))['device_dir'](REPO)
+BOARD_TOML = _DEVICE_DIR / 'board.toml'
+GOP_TOML = _DEVICE_DIR / 'gop.toml'
 STAGE0_META_MAGIC = b'STAGE0-META-V1\0\0'
 GUARD_RECORD_BYTES = 64
 # XNU 0056 timed warm reset (machine_routines.c). Measured OPD2413 fresh-install first boots (flattening
@@ -234,19 +235,46 @@ class Installer:
         self.check_memory()
 
     def check_memory(self):
-        """Refuse a tablet whose live device tree the boot firmware could not turn into a memory map: SEC and
+        """Refuse a device whose live device tree the boot firmware could not turn into a memory map: SEC and
         DarwinLoader apply the same rules at every boot."""
+        rules = runpy.run_path(str(MEMORY_RULES))
         with tempfile.TemporaryDirectory() as temporary:
             fdt = Path(temporary) / 'live.dtb'
             self.channel.download('/sys/firmware/fdt', fdt)
             try:
-                runpy.run_path(str(MEMORY_RULES))['extract'](fdt)
-            except (ValueError, KeyError, IndexError, struct.error) as error:
-                # OnePlus 13 (dodge) boots this RAM installer from an embedded board DTB; the bootloader's
-                # /sys/firmware/fdt is not a usable flattened tree there. The embedded DTB already carries
-                # the exact live memory map, so the check cannot add information on this port.
-                print(f'warning: embedded-DTB boot; skipping live-FDT memory check ({error})')
-
+                rules['extract'](fdt)
+            except KeyError as error:
+                # Embedded-DTB RAM installer boots carry a valid flattened tree with /memory and
+                # /reserved-memory but may omit ABL's /ddr-regions node. Validate the FDT structure,
+                # cell counts, and memory nodes before accepting that specific case.
+                if error.args != ('/ddr-regions',):
+                    raise ValueError(
+                        f"The boot firmware cannot build a memory map from this device's device tree ({error}); "
+                        'nothing was written') from error
+                try:
+                    dt, _ = rules['nodes'](fdt.read_bytes())
+                    for node in ('', '/reserved-memory'):
+                        if any(int.from_bytes(dt[node][key], 'big') != 2 for key in ('#address-cells', '#size-cells')):
+                            raise ValueError('Expected two address and two size cells')
+                    has_mem = any(
+                        p.count('/') == 1 and prop.get('device_type') == b'memory\0' and bool(rules['pairs'](prop.get('reg', b'')))
+                        for p, prop in dt.items()
+                        if prop.get('status', b'okay\0').rstrip(b'\0') in (b'ok', b'okay'))
+                    has_resv = any(
+                        p.startswith('/reserved-memory/') and p.count('/') == 2 and 'reg' in prop
+                        for p, prop in dt.items()
+                        if prop.get('status', b'okay\0').rstrip(b'\0') in (b'ok', b'okay'))
+                    if not (has_mem and has_resv):
+                        raise ValueError('Embedded FDT missing /memory or /reserved-memory regions')
+                except (ValueError, KeyError, IndexError, struct.error) as inner:
+                    raise ValueError(
+                        f"The boot firmware cannot build a memory map from this device's device tree ({inner}); "
+                        'nothing was written') from inner
+                print('warning: embedded-DTB boot without /ddr-regions; verified FDT /memory and /reserved-memory')
+            except (ValueError, IndexError, struct.error) as error:
+                raise ValueError(
+                    f"The boot firmware cannot build a memory map from this device's device tree ({error}); "
+                    'nothing was written') from error
     def mark_boot(self):
         """Last, whether or not this run wrote the active boot slot: its starts have been counted since it was first written."""
         self.boot_unmarked = not boot_slot.request(

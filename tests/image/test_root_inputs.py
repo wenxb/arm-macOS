@@ -47,7 +47,7 @@ class RootInputs(unittest.TestCase):
         self.assertEqual(root_inputs.recorded(work / root_inputs.STAMP)['disk_stat'], root_inputs.disk_stat(work / 'disk.img'))
         # A layout script, an Apple image pin and where the OS cryptex goes are inputs: each change makes the disk stale.
         copy = self.root / 'repo'
-        for name in ('pins', 'image', 'boards'):
+        for name in ('pins', 'image', 'devices'):
             shutil.copytree(REPO / name, copy / name, ignore=shutil.ignore_patterns('__pycache__'))
         with patch.object(root_inputs, 'REPO', copy):
             self.assertEqual(root_inputs.identity(False), built)

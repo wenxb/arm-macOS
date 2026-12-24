@@ -13,6 +13,7 @@ import tarfile
 import tomllib
 
 PROJECT = Path(__file__).resolve().parents[2]
+BOARD_TOML = runpy.run_path(str(PROJECT / 'tools/device_config.py'))['board_toml'](PROJECT)
 NAME = 'sm8750-rotated'
 JOB = 'org.erhai.sm8750-rotated.plist'
 SENSORS = PROJECT / 'drivers/soc/sensors'
@@ -36,7 +37,7 @@ def version():
         'mac_sdk': pin['mac_sdk'],
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
-    board = tomllib.loads((PROJECT / 'devices/oneplus13/board.toml').read_text())['sensors']
+    board = tomllib.loads(BOARD_TOML.read_text())['sensors']
     state.update(json.dumps(board, sort_keys=True).encode())
     pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
     paths = [
@@ -89,7 +90,7 @@ def artifacts(output, inputs, build):
             return root
         pc['evict'](cache_root, 'rotate', key)
     shutil.rmtree(root, ignore_errors=True)
-    subprocess.run([sys.executable, SENSORS / 'board-header.py', PROJECT / 'devices/oneplus13/board.toml',
+    subprocess.run([sys.executable, SENSORS / 'board-header.py', BOARD_TOML,
                     work / 'ErhaiSensorsBoard.h'], check=True)
     build['graphics_compile'](output, inputs, 'rotate.py', build['container_image'](inputs, output))
     temp = work / 'install.tar.tmp'

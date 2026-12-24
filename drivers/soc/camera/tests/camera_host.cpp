@@ -933,27 +933,36 @@ struct Board {
   uint64_t cachedPage = ~0ull;   // one 4 KiB page's translation (a frame's writes walk the pages in order)
   uint32_t cachedPageIdx = ~0u;
   bool cachedMapped = false;
-  void dmaWrite(uint64_t bus, uint8_t byte)
+  void dmaWriteSpan(uint64_t bus, const uint8_t *src, size_t len)
   {
-    if ((bus >> 12) != cachedPage) {
-      cachedPage = bus >> 12;
-      const uint64_t pa = smmuTranslate(cachedPage << 12);
-      auto it = pa ? paToPageIdx.find(pa & ~0xfffull) : paToPageIdx.end();
-      if (it != paToPageIdx.end()) {
-        cachedPageIdx = it->second;
-        cachedMapped = true;
-      } else {
-        cachedPageIdx = ~0u;
-        cachedMapped = false;
-        if (pa) violations.push_back("a write master store outside the frame buffer");
+    while (len > 0) {
+      const uint64_t page = bus >> 12;
+      if (page != cachedPage) {
+        cachedPage = page;
+        const uint64_t pa = smmuTranslate(cachedPage << 12);
+        auto it = pa ? paToPageIdx.find(pa & ~0xfffull) : paToPageIdx.end();
+        if (it != paToPageIdx.end()) {
+          cachedPageIdx = it->second;
+          cachedMapped = true;
+        } else {
+          cachedPageIdx = ~0u;
+          cachedMapped = false;
+          if (pa) violations.push_back("a write master store outside the frame buffer");
+        }
       }
+      const size_t off = size_t(bus & 0xfffu);
+      const size_t chunk = std::min(len, size_t(4096u) - off);
+      if (!cachedMapped) {
+        smmuFaults += unsigned(chunk);
+      } else {
+        std::memcpy(&mem[size_t(cachedPageIdx) * 4096u + off], src, chunk);
+      }
+      bus += chunk;
+      src += chunk;
+      len -= chunk;
     }
-    if (!cachedMapped) {
-      ++smmuFaults;
-      return;
-    }
-    mem[size_t(cachedPageIdx) * 4096u + size_t(bus & 0xfffu)] = byte;
   }
+  void dmaWrite(uint64_t bus, uint8_t byte) { dmaWriteSpan(bus, &byte, 1); }
   // One frame: the colour bars (the rear's test pattern) or a flat grey scene, RAW10 MIPI-packed, the lines unpadded (or padded to
   // 16 bytes with framePadded), written through the SMMU at the latched address; SOF/EOF, BUF_DONE, RUP_DONE.
   void produceFrame()
@@ -995,22 +1004,35 @@ struct Board {
       const int64_t w2 = int64_t(lensWidth) * lensWidth;
       texAmp = int((120 * w2) / (w2 + dd * dd));
     }
-    for (unsigned y = 0; y < height; ++y)
+    const unsigned patternCount = texAmp > 0 ? 4u : 2u;
+    const size_t rowBytes = size_t(width / 4u) * 5u;
+    std::vector<uint8_t> rows[4];
+    for (unsigned p = 0; p < patternCount; ++p) {
+      rows[p].resize(rowBytes);
+      const unsigned yParity = p & 1u;
+      const unsigned yBlock = (p >> 1) & 1u;
+      uint8_t *dst = rows[p].data();
       for (unsigned x = 0; x < width; x += 4) {
-        uint8_t g[5] = {};
+        uint8_t lo = 0;
         for (unsigned k = 0; k < 4; ++k) {
-          const unsigned px = x + k, pos = (y & 1u) * 2 + (px & 1u);
+          const unsigned px = x + k, pos = yParity * 2u + (px & 1u);
           unsigned val = bars ? rgb[px * 8 / width][pos] : (sceneValue + pos > 1023 ? 1023 : sceneValue + pos);
           if (texAmp > 0) {
-            const bool hi = (((px / 4u) ^ (y / 4u)) & 1u) != 0;
+            const bool hi = (((px / 4u) ^ yBlock) & 1u) != 0;
             const int tv = int(val) + (hi ? texAmp : -texAmp);
             val = tv < 68 ? 68u : tv > 980 ? 980u : unsigned(tv);
           }
-          g[k] = uint8_t(val >> 2);
-          g[4] |= uint8_t((val & 3u) << (2 * k));
+          dst[k] = uint8_t(val >> 2);
+          lo |= uint8_t((val & 3u) << (2 * k));
         }
-        for (unsigned k = 0; k < 5; ++k) dmaWrite(base + uint64_t(y) * stride + x / 4 * 5 + k, g[k]);
+        dst[4] = lo;
+        dst += 5;
       }
+    }
+    for (unsigned y = 0; y < height; ++y) {
+      const unsigned p = texAmp > 0 ? ((y & 1u) | (((y >> 2) & 1u) << 1)) : (y & 1u);
+      dmaWriteSpan(base + uint64_t(y) * stride, rows[p].data(), rowBytes);
+    }
     r[c + kCsidRdiStatus] |= kRdiInputEof | kRdiCamifEof;
     r[c + kCsidBufStatus] |= kCsidBufRdi0;
     r[c + kCsidTopStatus] |= kCsidTopBufDone;

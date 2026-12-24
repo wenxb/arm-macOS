@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: youngwen <youngwen@localhost>
+Date: Thu, 24 Dec 2026 20:45:12 +0800
+Subject: [PATCH] arm64: reset boot-guard CPU quiet state across s2idle
+
+During s2idle, secondary CPUs park with interrupts masked and cannot answer the boot guard's nop IPIs. Track an atomic s2idle active flag and epoch in machine_routines.c, signaled by sm8750_s2idle_enter() before parking and after unparking on both wake and abort/cancel paths. Whenever s2idle is active or its epoch advanced since the previous tick, reset sm8750_guard_quiet[] and sm8750_guard_poked[] and capture a fresh IRQ baseline instead of triggering a false-positive stuck-CPU reset.
+
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+index 071926a..dad8861 100644
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -1690,6 +1690,9 @@ static uint64_t sm8750_guard_decided_ns, sm8750_guard_last_ns, sm8750_guard_max_
+ static uint32_t sm8750_guard_irqs[MAX_CPUS];
+ static uint8_t sm8750_guard_quiet[MAX_CPUS];
+ static bool sm8750_guard_poked[MAX_CPUS];
++static _Atomic uint32_t sm8750_guard_sleep_active;
++static _Atomic uint32_t sm8750_guard_sleep_epoch;
++static uint32_t sm8750_guard_seen_sleep_epoch;
+ static thread_call_t sm8750_guard_call, sm8750_guard_test_call;
+ static uint32_t sm8750_guard_spin_sync;
+ 
+@@ -1846,6 +1849,18 @@ erhai_boot_guard_exec(const char *comm)
+ 	}
+ }
+ 
++void
++erhai_boot_guard_s2idle(bool active)
++{
++	if (active) {
++		os_atomic_store(&sm8750_guard_sleep_active, 1u, release);
++		os_atomic_inc(&sm8750_guard_sleep_epoch, release);
++	} else {
++		os_atomic_inc(&sm8750_guard_sleep_epoch, release);
++		os_atomic_store(&sm8750_guard_sleep_active, 0u, release);
++	}
++}
++
+ size_t
+ erhai_boot_guard_format(char *buf, size_t len)
+ {
+@@ -1874,11 +1889,32 @@ sm8750_guard_log(void)
+ }
+ 
+ /* Every other running CPU took an interrupt since the last tick (each gets a nop IPI per tick): -1, else the first one stuck. */
++static void
++sm8750_guard_reset_cpus_locked(bool capture_irqs)
++{
++	for (int cpu = 0; cpu <= ml_get_max_cpu_number() && cpu < MAX_CPUS; cpu++) {
++		cpu_data_t *cdp = cpu_datap(cpu);
++		sm8750_guard_quiet[cpu] = 0;
++		sm8750_guard_poked[cpu] = false;
++		sm8750_guard_irqs[cpu] = (capture_irqs && cdp != NULL)
++		    ? (uint32_t)os_atomic_load(&cdp->cpu_stat.irq_ex_cnt, relaxed) : 0;
++	}
++}
++
+ static int
+ sm8750_guard_check_cpus(void)
+ {
+ 	int stuck = -1;
+ 	disable_preemption();
++	const uint32_t epoch0 = os_atomic_load(&sm8750_guard_sleep_epoch, acquire);
++	const bool sleeping = os_atomic_load(&sm8750_guard_sleep_active, acquire) != 0;
++	const uint32_t epoch1 = os_atomic_load(&sm8750_guard_sleep_epoch, acquire);
++	if (epoch0 != epoch1 || sm8750_guard_cpu_s2idle_reset(sleeping, epoch1, &sm8750_guard_seen_sleep_epoch)) {
++		sm8750_guard_seen_sleep_epoch = epoch1;
++		sm8750_guard_reset_cpus_locked(!sleeping && epoch0 == epoch1);
++		enable_preemption();
++		return -1;
++	}
+ 	const int self = cpu_number();
+ 	for (int cpu = 0; cpu <= ml_get_max_cpu_number() && cpu < MAX_CPUS; cpu++) {
+ 		cpu_data_t *cdp = cpu_datap(cpu);
+@@ -1891,6 +1927,12 @@ sm8750_guard_check_cpus(void)
+ 		}
+ 		sm8750_guard_poked[cpu] = up && cpu_signal(cdp, SIGPnop, NULL, NULL) == KERN_SUCCESS;
+ 	}
++	const uint32_t epoch2 = os_atomic_load(&sm8750_guard_sleep_epoch, acquire);
++	if (os_atomic_load(&sm8750_guard_sleep_active, acquire) != 0 || epoch2 != epoch1) {
++		sm8750_guard_seen_sleep_epoch = epoch2;
++		sm8750_guard_reset_cpus_locked(false);
++		stuck = -1;
++	}
+ 	enable_preemption();
+ 	return stuck;
+ }
+diff --git a/osfmk/arm64/sm8750_guard_policy.h b/osfmk/arm64/sm8750_guard_policy.h
+index 4a945b6..df9ebc5 100644
+--- a/osfmk/arm64/sm8750_guard_policy.h
++++ b/osfmk/arm64/sm8750_guard_policy.h
+@@ -79,6 +79,19 @@ sm8750_guard_cpu_quiet(uint32_t irqs, uint32_t *last, uint8_t *quiet, bool poked
+ 	return *quiet >= SM8750_GUARD_QUIET_TICKS;
+ }
+ 
++/* Across an s2idle suspend/wake cycle, secondary CPUs park with interrupts masked and cannot answer
++ * guard pokes. Reset the quiet/poke state while s2idle is active or whenever the sleep epoch changed
++ * since the previous guard tick, so post-wake ticks establish a fresh IRQ baseline instead of
++ * triggering a false-positive stuck-CPU reset. */
++static inline bool
++sm8750_guard_cpu_s2idle_reset(bool sleep_active, uint32_t sleep_epoch, uint32_t *seen_epoch)
++{
++	if (sleep_active || sleep_epoch != *seen_epoch) {
++		*seen_epoch = sleep_epoch;
++		return true;
++	}
++	return false;
++}
+ /* erhai-boot-guard-test: "hang-at=N", every CPU stops at N s of uptime (1..86400): *HANG_AT = N and 0; anything else -1. */
+ static inline int
+ sm8750_guard_parse_test(const char *s, uint32_t *hang_at)
+diff --git a/osfmk/arm64/sm8750_pm.c b/osfmk/arm64/sm8750_pm.c
+index 8a9b514..921082f 100644
+--- a/osfmk/arm64/sm8750_pm.c
++++ b/osfmk/arm64/sm8750_pm.c
+@@ -3008,6 +3008,7 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
+ 	}
+ 	sm8750_soccp_gate_entry(n);
+ 	sm8750_rpmh_log("entry", n);
++	erhai_boot_guard_s2idle(true);
+ 
+ 	/* 1. park the others */
+ 	uint32_t want = 0;
+@@ -3095,6 +3096,7 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
+ 		sm8750_cancel_end();
+ 		thread_bind(prev);
+ 		thread_block(THREAD_CONTINUE_NULL);
++		erhai_boot_guard_s2idle(false);
+ 		sm8750_wdt_window();
+ 		return why;
+ 	}
+@@ -3191,6 +3193,7 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
+ 		panic("sm8750-sleep: CPUs %#x did not come back from the park after suspend %u", stuck, n);
+ 	}
+ 	sm8750_cancel_end();   /* k27 0064 */
++	erhai_boot_guard_s2idle(false);
+ 	sm8750_wdt_window();
+ 	return reason;
+ }
+diff --git a/osfmk/arm64/sm8750_pm.h b/osfmk/arm64/sm8750_pm.h
+index d21df81..385fe64 100644
+--- a/osfmk/arm64/sm8750_pm.h
++++ b/osfmk/arm64/sm8750_pm.h
+@@ -93,6 +93,7 @@ bool sm8750_watchdog_enabled(void);
+ uint32_t sm8750_watchdog_holders(void);
+ /* k27 0063: erhai-boot-guard. kern_exec's hook for its milestone (every exec's p_comm); machdep.erhai_boot_guard (string). */
+ void erhai_boot_guard_exec(const char *comm);
++void erhai_boot_guard_s2idle(bool active);
+ size_t erhai_boot_guard_format(char *buf, size_t len);
+ /*
+  * k27 0069: an explicit restart or power-off has begun (WHO for the log; WAIT: the caller writes a restart reason of its own next):

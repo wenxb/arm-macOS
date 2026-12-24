@@ -405,7 +405,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             self.assertNotEqual(after[name], before[name])
 
     def test_board_toml_scoping_for_torch_dp_camera_touch(self):
-        repo = cloned_repo(self.root, ['boards', 'image', 'tools'])
+        repo = cloned_repo(self.root, ['devices', 'image', 'tools'])
         board_path = repo / 'devices/oneplus13/board.toml'
         original = board_path.read_text()
         build_mod = runpy.run_path(str(repo / 'tools/build'))
@@ -474,9 +474,9 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         base_digests = recipe_digests()
         modes = plistlib.loads((self.root / 'display-override.plist').read_bytes())['scale-resolutions']
         self.assertEqual([struct.unpack('>II', m) for m in modes],
-                         [(1920, 4224), (1646, 3620), (1440, 3168), (1280, 2816), (1152, 2534)])
-        board_path.write_text(original.replace('scales_percent = [150, 175, 200, 225, 250]',
-                                               'scales_percent = [150, 200, 250]'))
+                         [(1920, 4224), (1440, 3168), (1152, 2534)])
+        board_path.write_text(original.replace('scales_percent = [150, 200, 250]',
+                                               'scales_percent = [150, 175, 200, 250]'))
         s = snap()
         digests = recipe_digests()
         self.assertNotEqual(s['backlight'], base['backlight'])
@@ -535,7 +535,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.assertEqual([compiler('image-b sdk'), compiler('image-b sdk')], [False, True])
 
     def test_disk_cache_key_hashes_whole_build_volumes_without_changing_root_identity(self):
-        repo = cloned_repo(self.root, ['image', 'tools', 'pins', 'boards'])
+        repo = cloned_repo(self.root, ['image', 'tools', 'pins', 'devices'])
         vol_mod = runpy.run_path(str(repo / 'tools/build-support/volumes.py'))
         tools = tomllib.loads((repo / 'pins/image-tools.lock.toml').read_text())
         with patch.object(root_inputs, 'REPO', repo):
@@ -821,7 +821,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         test_file.write_text(orig_test)
 
     def test_userland_keys_track_their_inputs(self):
-        repo = cloned_repo(self.root, ['boards', 'tools', 'userland', 'drivers', 'VERSION'])
+        repo = cloned_repo(self.root, ['devices', 'tools', 'userland', 'drivers', 'VERSION'])
         self.assertFalse((repo / 'tools/build-support/bluetooth.py').exists())
         for script in [repo / 'tools/build', *sorted((repo / 'tools/build-support').glob('*.py'))]:
             self.assertNotIn('bluetooth-user', script.read_text(), f'{script.name} still references bluetooth-user')
@@ -943,7 +943,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.assertEqual(build_mod['storage_version'](), st0)
 
     def test_boot_manager_firmware_and_mailbox_keys_track_inputs(self):
-        repo = cloned_repo(self.root, ['boards', 'boot', 'drivers', 'firmware', 'image', 'pins', 'tools'])
+        repo = cloned_repo(self.root, ['devices', 'boot', 'drivers', 'firmware', 'image', 'pins', 'tools'])
         build_mod = runpy.run_path(str(repo / 'tools/build'))
         util_mod = runpy.run_path(str(repo / 'tools/build-support/utilities.py'))
         col_mod = runpy.run_path(str(repo / 'tools/build-support/collection.py'))

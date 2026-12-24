@@ -19,7 +19,7 @@ def main():
         lw = (pw * 100 + pct // 2) // pct
         lh = (ph * 100 + pct // 2) // pct
         modes.append((2 * lw, 2 * lh))
-    assert modes == [(1920, 4224), (1646, 3620), (1440, 3168), (1280, 2816), (1152, 2534)], modes
+    assert modes == [(1920, 4224), (1440, 3168), (1152, 2534)], modes
 
     max_w = (max(w for w, _ in modes) + 127) & ~127
     max_h = (max(h for _, h in modes) + 127) & ~127

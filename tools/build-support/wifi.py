@@ -14,20 +14,21 @@ import tarfile
 import tomllib
 
 PROJECT = Path(__file__).resolve().parents[2]
+_DEVICE = runpy.run_path(str(PROJECT / 'tools/device_config.py'))
+BOARD_TOML = _DEVICE['board_toml'](PROJECT)
 SERVICES = PROJECT / 'userland/wifi-services'
 BIN = ('wcn7860-firmware', 'sm8750-wifi-controls', 'sm8750-wifi-supplicant', 'sm8750-wifi-join')
 KEXT = PROJECT / 'drivers/soc/wifi'
 
 
 def board():
-    return tomllib.loads((PROJECT / 'devices/oneplus13/board.toml').read_text())['wifi']
-
+    return tomllib.loads(BOARD_TOML.read_text())['wifi']
 
 def firmware(model=None):
     """The Wi-Fi files MODEL loads, each with its PATH under firmware/soc/sm8750/WCN7860: the board's, with the model's
     own in place of those it names. The service is built once for every model, so a model's file keeps the size."""
     files = {f['name']: dict(f, path=f['name']) for f in board()['firmware']}
-    variants = {v['name']: v for v in tomllib.loads((PROJECT / 'devices/oneplus13/board.toml').read_text())['variants']}
+    variants = {v['name']: v for v in tomllib.loads(BOARD_TOML.read_text())['variants']}
     for own in variants[model].get('wifi_firmware', []) if model else []:
         if own['name'] not in files or own['size'] != files[own['name']]['size']:
             raise ValueError(f'{model} Wi-Fi file {own["name"]}: a model replaces a board file of the same size')
@@ -55,7 +56,7 @@ def kext_version():
                  *(p for p in sources(KEXT) if 'tests' not in p.relative_to(KEXT).parts),
                  *(p for p in sources(shared) if 'tests' not in p.relative_to(shared).parts)]:
         digest.update(path.relative_to(PROJECT).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    own = [f for v in tomllib.loads((PROJECT / 'devices/oneplus13/board.toml').read_text())['variants']
+    own = [f for v in tomllib.loads(BOARD_TOML.read_text())['variants']
            for f in v.get('wifi_firmware', [])]
     digest.update(json.dumps([board(), own], sort_keys=True).encode())
     return digest.hexdigest()

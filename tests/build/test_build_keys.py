@@ -31,7 +31,7 @@ def keys():
 class BuildKeys(unittest.TestCase):
     def test_a_key_covers_every_header_its_sources_include(self):
         sources = runpy.run_path(str(SUPPORT / 'product_cache.py'))['sources']
-        repository = [p for d in ('boards', 'boot', 'drivers', 'firmware', 'tools', 'userland') for p in sources(REPO / d)
+        repository = [p for d in ('devices', 'boot', 'drivers', 'firmware', 'tools', 'userland') for p in sources(REPO / d)
                       if p.suffix in CODE and 'tests' not in p.parts]
 
         def included(source, name):

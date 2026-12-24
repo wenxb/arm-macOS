@@ -5,11 +5,11 @@
 {
   schema: 1,
   // The device name is the device tree's /product product-name (devices/oneplus13/board.toml).
-  device: { symbol: "ipad.landscape" },
+  device: { symbol: "iphone" },
   platform: {
     github: "yzddmr6/onepluspad-2pro-macos",
     // The installed release's VERSION and NOTICE.
-    directory: "/Library/Application Support/onepluspad-2pro-macos",
+    directory: "/Library/Application Support/oneplus13-macos",
     // In the repository.
     upgrade: { en: "docs/INSTALL.en.md#upgrade", "zh-Hans": "docs/INSTALL.md#升级" },
     // The image's LaunchAgent starts the app and upgrades replace it.

@@ -19,7 +19,7 @@ driver = runpy.run_path(str(PROJECT / 'tools/build-support/drivers.py'))
 BASE_KC = driver['INPUTS'] / 'desktop_collection.bin'
 
 WORK.mkdir(exist_ok=True)
-subprocess.run([sys.executable, ERHAI / 'board-header.py', PROJECT / 'devices/oneplus13/board.toml',
+subprocess.run([sys.executable, ERHAI / 'board-header.py', driver['BOARD_TOML'],
                 WORK / 'ErhaiWifiBoard.h'], check=True)
 includes = [WORK, WIFI, ERHAI / 'include', driver['INCLUDE']]
 driver['compile_driver']('Sm8750Wifi', [WIFI / 'Sm8750Wifi.cpp', ERHAI / 'WifiFirmware.cpp', WIFI / 'WifiQrtr.c',

@@ -17,7 +17,7 @@
  * Built as a single translation unit in .text with -mcmodel=tiny, strict alignment,
  * general registers only and zero relocations. All board addresses, PPIDs and
  * bootargs tokens live in stage0_meta, filled by tools/boot-hook.py from
- * boards/<board>/board.toml.
+ * devices/<device>/board.toml.
  */
 #include "handoff.h"
 #include "stage0_fdt.h"

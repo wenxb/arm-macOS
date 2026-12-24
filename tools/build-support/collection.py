@@ -16,6 +16,7 @@ import tomllib
 
 SUPPORT = Path(__file__).resolve().parent
 REPO = SUPPORT.parents[1]
+DEVICE_DIR = runpy.run_path(str(REPO / 'tools/device_config.py'))['device_dir'](REPO)
 KC_DIR = SUPPORT / 'kc'
 KEEP = REPO / 'kernel/config/desktop-kc-keep.txt'
 XHCI_ABI = REPO / 'drivers/soc/usb/host/tooling/k27/xhci-abi.py'
@@ -414,7 +415,7 @@ def main():
     keep = KEEP.read_text().split()
     specs = [(build / 'persistent-kexts' if persistent and name == 'NativeUfs' else objects) /
              (name + '.json') for name in MODULES]
-    copyrights = load_copyrights(specs, (REPO / 'drivers', REPO / 'devices/oneplus13/drivers'))
+    copyrights = load_copyrights(specs, (REPO / 'drivers', DEVICE_DIR / 'drivers'))
     kernel = build / 'builder/out/k27/kernel.macho'
     base = build / 'driver-inputs/desktop_collection.bin'
     local = lambda path: build / Path(path).relative_to(CONTAINER_BUILD)  # noqa: E731

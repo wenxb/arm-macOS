@@ -11,6 +11,9 @@ import tomllib
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[2]
+_DEVICE = runpy.run_path(str(PROJECT / 'tools/device_config.py'))
+DEVICE_DIR = _DEVICE['device_dir'](PROJECT)
+BOARD_TOML = _DEVICE['board_toml'](PROJECT)
 AUDIO = PROJECT / 'drivers/soc/audio'
 ADSP = PROJECT / 'drivers/soc/adsp'
 CAPTURE = PROJECT / 'drivers/soc/audio-input'
@@ -137,12 +140,12 @@ def compiler_inputs(group=None):
 
 
 def version():
-    board = tomllib.loads((PROJECT/'devices/oneplus13/board.toml').read_text())
+    board = tomllib.loads(BOARD_TOML.read_text())
     digest = hashlib.sha256(repr((board['audio'], board['adsp'])).encode())
     digest.update(compiler_inputs('audio'))
     files = [LOCK, Path(__file__), PROJECT/'firmware/soc/sm8750/audio/aw88261_acf.bin',
-             PROJECT/'devices/oneplus13/firmware/vendor/audio/aw882308-34.bin',
-             PROJECT/'devices/oneplus13/firmware/vendor/audio/aw882308-35.bin',
+             DEVICE_DIR/'firmware/vendor/audio/aw882308-34.bin',
+             DEVICE_DIR/'firmware/vendor/audio/aw882308-35.bin',
              PROJECT/'drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h']
     power = PROJECT/'drivers/soc/power'
     sources = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))['sources']

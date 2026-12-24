@@ -8,6 +8,7 @@ host's)."""
 import ast
 import hashlib
 import json
+import os
 from pathlib import Path
 import tomllib
 
@@ -35,7 +36,7 @@ def identity(cryptex_in_system):
     layout = {node.targets[0].id: ast.get_source_segment(source, node.value) for node in ast.parse(source).body
               if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
               and node.targets[0].id in ('UUID', 'VOLUME', 'ARCHIVE_OPTIONS')}
-    board = tomllib.loads((REPO / 'devices/oneplus13/board.toml').read_text())
+    board = tomllib.loads((REPO / 'devices' / os.environ.get('ARM_MACOS_DEVICE', 'oneplus13') / 'board.toml').read_text())
     record = dict(apple=apple, cryptex_in_system=bool(cryptex_in_system), layout=layout,
                   preboot=board['adt']['chosen']['string']['owner-preboot-uuid'],
                   apfsprogs=tools['apfsprogs']['commit'],

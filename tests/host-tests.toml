@@ -412,7 +412,7 @@ name = "dp-d0"
 paths = ["drivers/soc/dp/"]
 run = '''
 python3 drivers/soc/dp/dp-phy-tables.py header drivers/soc/dp "$OUT/DpQmpTables.h"
-c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -I"$OUT" drivers/soc/dp/tests/dp_d0_host.cpp -o "$OUT/t"
+c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -Idrivers/common/include -I"$OUT" drivers/soc/dp/tests/dp_d0_host.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
@@ -420,7 +420,7 @@ c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 name = "dp-d6-handoff"
 paths = ["drivers/soc/dp/"]
 run = '''
-c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp drivers/soc/dp/tests/dp_d6_handoff_host.cpp -o "$OUT/t"
+c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -Idrivers/common/include drivers/soc/dp/tests/dp_d6_handoff_host.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
@@ -429,7 +429,7 @@ name = "dp-edid-aux-stress"
 paths = ["drivers/soc/dp/"]
 run = '''
 python3 drivers/soc/dp/dp-phy-tables.py header drivers/soc/dp "$OUT/DpQmpTables.h"
-c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -I"$OUT" drivers/soc/dp/tests/dp_edid_aux_stress_host.cpp -o "$OUT/t"
+c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -Idrivers/common/include -I"$OUT" drivers/soc/dp/tests/dp_edid_aux_stress_host.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
@@ -1031,7 +1031,7 @@ run = "python3 tests/build/test_build_cache.py"
 
 [[test]]
 name = "build-keys"
-paths = ["tests/build/test_build_keys.py", "tools/build", "tools/build-support/", "boards/", "boot/", "drivers/", "firmware/", "userland/"]
+paths = ["tests/build/test_build_keys.py", "tools/build", "tools/build-support/", "tools/device_config.py", "devices/", "boot/", "drivers/", "firmware/", "userland/"]
 run = "python3 tests/build/test_build_keys.py"
 
 [[test]]
@@ -1683,6 +1683,24 @@ git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_stuck_policy.h \
   "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-print-what-a-CPU-that-stops-taking-interrupts-was-doin.patch"
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/xnu/osfmk/arm64" tests/kernel/test_stuck_policy.c -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
+name = "kernel-guard-s2idle"
+paths = [
+  "kernel/patches/xnu-12377.121.6/sm8750/k27/0063-k27-erhai-boot-guard-SECS-the-installed-system-s-boo.patch",
+  "kernel/patches/xnu-12377.121.6/local/arm64-reset-boot-guard-CPU-quiet-state-across-s2idle.patch",
+  "tests/kernel/test_guard_s2idle.c",
+]
+run = '''
+git init -q "$OUT/xnu"
+git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_guard_policy.h \
+  "$PWD/kernel/patches/xnu-12377.121.6/sm8750/k27/0063-k27-erhai-boot-guard-SECS-the-installed-system-s-boo.patch"
+git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_guard_policy.h \
+  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-reset-boot-guard-CPU-quiet-state-across-s2idle.patch"
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -I"$OUT/xnu/osfmk/arm64" tests/kernel/test_guard_s2idle.c -o "$OUT/t"
 "$OUT/t"
 '''
 

@@ -45,11 +45,11 @@ enum {
 static const char *const STR[S_COUNT][2] = {
     [S_HEADER] = { "一加 13 · macOS 安装", "OnePlus 13 · macOS Installer" },
     [S_FOOTER] = { "© yzddmr6 · " REPO_URL, "© yzddmr6 · " REPO_URL },
-    [S_HERO] = { "在这台平板上安装 macOS", "Install macOS on this tablet" },
+    [S_HERO] = { "在这台设备上安装 macOS", "Install macOS on this device" },
     [S_PROJECT_VERSION] = { "项目版本 %s", "Project version %s" },
     [S_START] = { "开始", "Start" },
     [S_OTHER_LANG] = { "English", "中文" },
-    [S_THIS_TABLET] = { "这台平板", "This tablet" },
+    [S_THIS_TABLET] = { "这台设备", "This device" },
     [S_MODEL] = { "型号", "Model" },
     [S_PRODUCT] = { "一加 13", "OnePlus 13" },
     [S_MEMORY] = { "内存与存储", "Memory and storage" },
@@ -118,9 +118,9 @@ static const char *const STR[S_COUNT][2] = {
     [S_REBOOT] = { "重启进入 macOS", "Restart into macOS" },
     [S_REBOOT_ANDROID] = { "重启进入 Android", "Restart into Android" },
     [S_REBOOT_IN] = { "%d 秒后自动重启", "Restarting in %d s" },
-    [S_UNMARKED] = { "没能把 A 槽标记为“启动成功”。平板照常启动；以后如果停在 fastboot，在电脑上运行：\n"
+    [S_UNMARKED] = { "没能把 A 槽标记为“启动成功”。设备照常启动；以后如果停在 fastboot，在电脑上运行：\n"
                      "fastboot --set-active=a\nfastboot reboot",
-                     "Slot A could not be marked as started successfully. The tablet starts as usual; if it later stops "
+                     "Slot A could not be marked as started successfully. The device starts as usual; if it later stops "
                      "in fastboot, run on a computer:\nfastboot --set-active=a\nfastboot reboot" },
     [S_ERR_TITLE] = { "安装没有完成", "Installation did not finish" },
     [S_ERR_STEP] = { "停在：%s", "Stopped at: %s" },
@@ -143,11 +143,11 @@ static const struct name DATA_NAMES[] = {
     { "android_system", "Android 系统", "The Android system" },
     { "macos_data", "macOS 的全部数据", "All macOS data" },
     { "linux_data", "Ubuntu 的全部数据", "All Ubuntu data" },
-    { "all", "这台平板上的全部数据", "Everything on this tablet" },
+    { "all", "这台设备上的全部数据", "Everything on this device" },
     { NULL, NULL, NULL },
 };
 static const struct name STEP_NAMES[] = {
-    { "check", "检查设备", "Check the tablet" }, { "partition", "分区", "Partition storage" },
+    { "check", "检查设备", "Check the device" }, { "partition", "分区", "Partition storage" },
     { "download", "下载", "Download" }, { "assemble", "组装系统盘", "Assemble the system disk" },
     { "boot", "写入启动", "Install the boot files" },
     { NULL, NULL, NULL },

@@ -3,9 +3,11 @@
 import argparse
 import re
 from pathlib import Path
+import runpy
 import shutil
 
 REPO = Path(__file__).resolve().parents[1]
+DEVICE_DIR = runpy.run_path(str(REPO / "tools/device_config.py"))["device_dir"](REPO)
 
 
 def main():
@@ -123,7 +125,7 @@ def main():
         "  *MemoryDescriptorCount = mRegionCount ? mRegionCount : (UINT8)ARRAY_SIZE (mBaseMemoryDescriptor);",
     )
     edit(mem_dir / "MemoryMapLib.inf", "  MemoryMapLib.c", "  MemoryMapLib.c\n  ErhaiMemoryFdt.c")
-    shutil.copyfile(REPO / "devices/oneplus13/firmware/uefi/DiagnosticMemory.c.inc", mem_dir / "DiagnosticMemory.c.inc")
+    shutil.copyfile(DEVICE_DIR / "firmware/uefi/DiagnosticMemory.c.inc", mem_dir / "DiagnosticMemory.c.inc")
     for name in ("ErhaiMemoryFdt.h", "ErhaiMemoryFdt.c"):
         shutil.copyfile(REPO / "boot/darwin" / name, mem_dir / name)
 

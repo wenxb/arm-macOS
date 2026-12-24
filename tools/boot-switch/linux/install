@@ -132,7 +132,7 @@ src_bin="${BOOT_SWITCH_BIN:-}"
 if [ -z "$src_bin" ]; then
   tmp_dir=$(mktemp -d)
   src_bin="$tmp_dir/boot-switch"
-  python3 "$repo/tools/boot-switch/build.py" --host "$src_bin" "$repo/devices/oneplus13/board.toml"
+  python3 "$repo/tools/boot-switch/build.py" --host "$src_bin" "$repo/devices/${ARM_MACOS_DEVICE:-oneplus13}/board.toml"
 fi
 
 mkdir -p "$bin_dir" "$kit_dir" "$actions_dir" "$apps_dir" "$wants_dir" "$multi_wants_dir" "$hooks_dir"
