@@ -268,11 +268,20 @@ struct Live {
 
   bool vbifReady() const
   {
-    const uint32_t branch = clocks(kGcc + kGccDispHfAxi);
+    const uint32_t axi = clocks(kGcc + kGccDispHfAxi);
     const ClockGate g = gate();
-    const bool mdss = gdscOn(g.gdsc) && (branchOn(g.ahb) || branchHwGated(g.ahb)) &&
-                      (branchOn(g.mdp) || branchHwGated(g.mdp));
-    return (branchOn(branch) || branchHwGated(branch)) && mdss;
+    // Live SM8750 register capture on disconnect while panel is blank/static:
+    //   GCC_DISP_HF_AXI_CLK = 0x8a200001 (CLK_OFF=1, CLK_ENABLE=1, HW-idled without bit 1),
+    //   DISP_CC_MDSS_GDSC   = 0xfa22f800 (PWR_ON=1),
+    //   DISP_CC_MDSS_AHB    = 0x08000001 (CLK_OFF=0),
+    //   DISP_CC_MDSS_MDP    = 0x08000001 (CLK_OFF=0).
+    // VBIF MMIO sits behind MDSS GDSC + AHB + MDP; AXI CBCR stays SW-enabled (bit 0) and
+    // self-gates CLK_OFF=1 whenever no DPU master is fetching.
+    auto clkUsable = [](uint32_t cbcr) {
+      return cbcr != UINT32_MAX && (branchOn(cbcr) || (cbcr & (kCbcrEnable | kCbcrHwCtl)) != 0);
+    };
+    const bool mdss = gdscOn(g.gdsc) && clkUsable(g.ahb) && clkUsable(g.mdp);
+    return clkUsable(axi) && mdss;
   }
 
   bool retire()
@@ -327,7 +336,9 @@ struct Live {
     // are still held, before unconfiguring the stream or dropping the bandwidth vote.
     if (haltRequested) {
       if (!vbifReady()) {
-        snprintf(failDetail, sizeof failDetail, "release-vbif");
+        const ClockGate g = gate();
+        snprintf(failDetail, sizeof failDetail, "release-vbif(axi=%#x ahb=%#x gdsc=%#x dahb=%#x mdp=%#x)",
+                 clocks(kGcc + kGccDispHfAxi), g.gccDispAhb, g.gdsc, g.ahb, g.mdp);
         return false;
       }
       const auto reg = vbif + kVbifHaltRequest;

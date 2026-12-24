@@ -531,16 +531,17 @@ ssh -o BindInterface="$ncm" erhai@fe80::XXXX%${ncm}
 - **实机注意**：无线充垫（`NU1669` online）上插扩展坞会导致 OTG VBUS=0，测试/使用扩展坞需离开无线充；实机已验证正/反双面插入扩展坞、`1920x1080@60 Hz` 清晰流畅桌面 + Realtek `0bda:8153` 有线网卡（`en2`）+ 外接鼠标同时正常工作，`underruns=0`、`smmu-faults=0`。
 
 ## 2026-12-25 扩展坞 PD-IN 边充边用 + `ErhaiDisplay` 单屏切换（实机验证通过）
-- **实机 BOOT**：sha256 `0bef702da7382976d80b4f55401311ab98d2a969d8e22b6f3688a208ddb88023`（137,976,128 B，已写 ESP 两处，保留 `BOOT.PREV.BIN` 与 `erhai-sensors.pack` `4b94cb6e…`）。
+- **实机 BOOT**：sha256 `0390b6d03efd63924216cc34748e94a8e99f16a01df0395407586261393ec3cf`（137,976,588 B，已写 ESP 两处，保留 `BOOT.PREV.BIN` 与 `erhai-sensors.pack` `4b94cb6e…`）。
 - **无线充与无源扩展坞互斥结论**：OnePlus 13 主充电芯片 PMIH0108（PM8550B 架构）的无线充电降压输入（`WLS_IN`）与 USB-C OTG 5V 升压输出共用同一双向 Buck/Boost 功率级，硬件上不能与无源扩展坞并存；正确方案为接扩展坞 PD-IN 口走 `power sink + data host` 有线边充边用。
 - **扩展坞插 PD 充电器导致 HDMI 掉线且拔线后 USB-C 失灵的 3 个根因修复**：
   1. **`Sm8750UsbcArbiter.h` `PR_SWAP` 误递增 epoch**：此前 `identity` 掩码 `0xe018u` 包含 bit 4（`POWER_DIRECTION`/`provider`），插拔 PD 充电器触发 `PR_SWAP`（`provider 1 <-> 0`）时会递增 epoch 并清空 `pan/mux/hpd` 吊销 DP 票据；改为 `0xe008u`（仅跟踪 `connected` 与 `partner_type`），`PR_SWAP` 期间 HDMI/USB 不断线。
-  2. **`DpuDpKernel.cpp` `release-vbif` 反复失败导致 `dp held/3` 卡死**：命令模式内屏静止时 `DISP_CC_MDSS_MDP_CLK` 为 HW-gated，`vbifReady()` 仅判 `branchOn(g.mdp)` 导致 `release()` 失败并超过 `Sm8750Dp` 原 `kRestoreRetries=3`（300 ms）永久锁死；已放宽 `vbifReady()` 接受 `branchHwGated(g.ahb/g.mdp)`，把 VBIF XIN unhalt 提前到 `retireDpDma()` 之后、`source.unconfigure()`/`bandwidth.restore()` 之前，并提高 `kRestoreRetries=20`。
+  2. **`DpuDpKernel.cpp` `release-vbif` 反复失败导致 `dp held/3` 卡死**：实机抓到内屏关闭/静止且 `DMA4` halt 后，`GCC_DISP_HF_AXI_CLK = 0x8a200001`（`CLK_OFF=1`、`CLK_ENABLE=1`，硬件自门控但不置 bit 1 `HW_CTL`），同时 `MDSS_GDSC = 0xfa22f800`、`MDSS_AHB = 0x08000001`、`MDSS_MDP = 0x08000001` 均在线；`vbifReady()` 改为接受 `branchOn(cbcr) || (cbcr & (kCbcrEnable | kCbcrHwCtl)) != 0`，并将 VBIF XIN unhalt 提前至 `retireDpDma()` 后、`source.unconfigure()`/`bandwidth.restore()` 之前，同时 `Sm8750Dp` `kRestoreRetries=20`。实测内屏关闭状态下断开 HDMI 零重试一次 `disconnect gen=2 res=1 phase=free detail=none`。
   3. **`ChargeModel.h` 自主残留 5V OTG 升压锁死 Type-C**：扩展坞 `source -> sink -> source` 切换后 ADSP 会自主重开 5V OTG 升压而不发 `PBM_NOTIFY_OTG_ENABLE`，导致 `otgVbus` 仍为 `false`，拔掉扩展坞后不发 `USB_OTG_VBUS_ENABLE=0`、`VBUSMicrovolts=5094000` 持续反灌并锁死后续充电器与电脑识别；新增 `strayOtg` 检测（端口断开 + USB 离线 + `vbusUV >= 4.0 V` 时发 `OtgVbus=0`，4 s 退避）。
 - **XNU `sysctl_register_oid` 踩坑记录**：macOS 27 XNU 动态注册 `struct sysctl_oid` **必须带 `CTLFLAG_LOCKED | CTLFLAG_OID2` 与非空 `oid_descr`**，不可加 `CTLFLAG_KERN`；缺少 `CTLFLAG_OID2` 会导致开机无限重启。
 - **单屏切换（`ErhaiDisplay.app` + `/usr/local/bin/erhai-display`）**：
   - 内核新增非 root 可写（`CTLFLAG_ANYBODY`）`machdep.erhai_panel_blank`（`BacklightDcs.cpp`，OLED 真 0-nit DBV 0 息屏）与 `machdep.erhai_touch_mute`（`S3910Touch.cpp`，`shouldSleep()` 立即取消触控并屏蔽 GPIO162 IRQ 防误触）。
-  - 用户态 `userland/display-toggle/` 通过 SkyLight `CGSConfigureDisplayEnabled` 支持关闭/恢复内屏或外接屏（拒绝关掉最后一块活跃屏幕），菜单栏常驻 `ErhaiDisplay.app`（`org.erhai.display.plist`）带外接屏拔出/唤醒自动恢复内屏安全守卫与可选「接入外接屏时自动关闭手机内屏」。
+  - 用户态 `userland/display-toggle/` 通过 SkyLight `CGSConfigureDisplayEnabled` 支持关闭/恢复内屏或外接屏（无活跃外接屏时拒绝关闭内屏），并经 IOKit 读取 `Sm8750Dp` 真实硬件 `HPD` 与过滤 Apple 虚拟占位屏（防止关内屏期间拔掉唯一外接屏后 WindowServer 生成的 headless `1920x1080@60 Hz` 虚拟屏误导守卫），菜单栏常驻 `ErhaiDisplay.app`（`org.erhai.display.plist`）1 秒周期 + `CGDisplayRegisterReconfigurationCallback` 无条件自动恢复内屏。
 - **真机实测结果**：
   - 扩展坞接 PD 充电器边充边用：`power sink data host`、`VBUSMicrovolts=8432000`（PD 9V 档）、`USBCurrentMaxUA=2220000`（~18.7 W）、`NetChargeCurrentUA=+1772000`（+1.77 A 净充入电池），同时 `1920x1080@75 Hz` HDMI 不断线 + Realtek `0bda:8153` `en2` 有线网卡在线，`underruns=0`、`smmu-faults=0`。
   - `erhai-display off / on`：`off` 后 `builtin active=0`、`erhai-backlight-code=0`、`ErhaiTouchUserMuted=Yes`，外接屏 3 s 内连续推进 238 帧（稳定 75 Hz）；`on` 后立即恢复内屏 120 Hz、背光 `989` 与触控；`erhai-display external off / on` 双向切换通过，`ErhaiDisplay.app` PID 840 零报错驻留菜单栏。
+  - 内屏关闭状态下热拔插实测（BOOT `0390b6d0`）：`erhai-display off` 后执行 `machdep.sm8750_usbc.dp=0`，`Sm8750Dpu` 0 重试立即输出 `disconnect gen=2 res=1 phase=free detail=none`，`ErhaiDisplay.app` 自动恢复内屏 120 Hz + 背光 `631` + 触控；再设 `dp=3` 立即恢复 `gen=3 1920x1080@75 Hz`，`underruns=0`、`smmu-faults=0`。

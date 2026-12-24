@@ -2,6 +2,8 @@
 // Shared CoreGraphics/SkyLight display toggle + OnePlus 13 OLED blank / touch mute helpers.
 #pragma once
 
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <dlfcn.h>
 #include <stdbool.h>
@@ -27,6 +29,7 @@ typedef struct {
 } ErhaiDisplayEntry;
 
 typedef struct {
+    int dpHpd;
     ErhaiDisplayEntry entries[8];
     unsigned count;
     CGDirectDisplayID builtinId;
@@ -60,6 +63,27 @@ static inline int erhaiSysctlGetInt(const char *name, int fallback) {
 static inline bool erhaiSysctlSetInt(const char *name, int val) {
     return sysctlbyname(name, NULL, NULL, &val, sizeof(val)) == 0;
 }
+static inline int erhaiDpHardwareConnected(void) {
+    io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("Sm8750Dp"));
+    if (!svc) return -1;
+    int result = -1;
+    CFTypeRef hpd = IORegistryEntryCreateCFProperty(svc, CFSTR("HPD"), kCFAllocatorDefault, 0);
+    if (hpd) {
+        if (CFGetTypeID(hpd) == CFBooleanGetTypeID()) {
+            result = CFBooleanGetValue((CFBooleanRef)hpd) ? 1 : 0;
+        }
+        CFRelease(hpd);
+    }
+    IOObjectRelease(svc);
+    return result;
+}
+
+static inline bool erhaiIsVirtualPlaceholder(CGDirectDisplayID id, int dpHpd) {
+    if (CGDisplayIsBuiltin(id)) return false;
+    if (dpHpd == 0) return true;
+    const uint32_t vendor = CGDisplayVendorNumber(id);
+    return vendor == 0u || vendor == 0x756e6b6eu;
+}
 
 static inline CGDirectDisplayID erhaiReadSavedId(const char *path) {
     FILE *f = fopen(path, "r");
@@ -82,7 +106,7 @@ static inline void erhaiDisplaySnapshot(ErhaiDisplaySnapshot *out) {
     memset(out, 0, sizeof(*out));
     out->panelBlank = erhaiSysctlGetInt("machdep.erhai_panel_blank", 0);
     out->touchMute = erhaiSysctlGetInt("machdep.erhai_touch_mute", 0);
-
+    out->dpHpd = erhaiDpHardwareConnected();
     CGDirectDisplayID list[8] = {0};
     uint32_t count = 0;
     if (CGGetOnlineDisplayList(8, list, &count) != kCGErrorSuccess) count = 0;
@@ -107,6 +131,11 @@ static inline void erhaiDisplaySnapshot(ErhaiDisplaySnapshot *out) {
             out->builtinActive = e->active;
             erhaiWriteSavedId(kErhaiBuiltinIdFile, e->id);
         } else if (!e->builtin) {
+            if (erhaiIsVirtualPlaceholder(e->id, out->dpHpd)) {
+                // WindowServer spawns a headless virtual placeholder display when the last
+                // physical external monitor unplugs while built-in is disabled; ignore it.
+                continue;
+            }
             if (out->externalId == kCGNullDirectDisplay) out->externalId = e->id;
             if (e->active) {
                 ++out->externalActiveCount;

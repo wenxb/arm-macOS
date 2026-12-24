@@ -31,7 +31,7 @@ def build(work):
     subprocess.run([
         ld, '-arch', 'arm64e', '-platform_version', 'macos', '14.0', '26.1',
         '-syslibroot', sdk, '-o', str(cli_bin), str(cli_obj),
-        '-framework', 'CoreGraphics', '-framework', 'CoreFoundation', '-lSystem',
+        '-framework', 'CoreGraphics', '-framework', 'CoreFoundation', '-framework', 'IOKit', '-lSystem',
     ], check=True)
     subprocess.run([
         signer, 'sign', '--config-file', '/dev/null', '--binary-identifier', 'org.erhai.display-cli', str(cli_bin),
@@ -63,7 +63,7 @@ def build(work):
         ld, '-arch', 'arm64e', '-platform_version', 'macos', '14.0', '26.1',
         '-syslibroot', sdk, '-o', str(app_bin), str(app_obj),
         '-framework', 'AppKit', '-framework', 'Foundation', '-framework', 'CoreFoundation',
-        '-framework', 'CoreGraphics', '-lobjc', '-lSystem',
+        '-framework', 'CoreGraphics', '-framework', 'IOKit', '-lobjc', '-lSystem',
     ], check=True)
     subprocess.run([
         signer, 'sign', '--config-file', '/dev/null', '--binary-identifier', 'org.erhai.display', str(app_bin),

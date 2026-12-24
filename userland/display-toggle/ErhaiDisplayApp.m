@@ -39,7 +39,7 @@ static void displayReconfigCallback(CGDirectDisplayID display, CGDisplayChangeSu
     [[[NSWorkspace sharedWorkspace] notificationCenter]
         addObserver:self selector:@selector(handleWake:) name:NSWorkspaceDidWakeNotification object:nil];
 
-    self.guardTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
+    self.guardTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
                                                        target:self
                                                      selector:@selector(guardTick:)
                                                      userInfo:nil
@@ -99,18 +99,18 @@ static void displayReconfigCallback(CGDirectDisplayID display, CGDisplayChangeSu
     ErhaiDisplaySnapshot snap;
     erhaiDisplaySnapshot(&snap);
 
-    // Safety invariant: if no external display is active, built-in screen MUST be active, unblanked, and unmuted.
+    // Safety invariant: whenever no physical external display is active (including when
+    // Sm8750Dp HPD drops and macOS spawns a headless virtual placeholder display),
+    // the built-in screen MUST unconditionally be active, unblanked, and unmuted.
     if (snap.externalActiveCount == 0) {
         self.autoTriggeredForExternal = NO;
-        if (!self.externalDisabledByUser) {
-            // External monitor was physically unplugged.
-            if (!snap.builtinActive || snap.panelBlank || snap.touchMute) {
-                char err[128] = {0};
-                if (!erhaiSetInternalDisplay(true, err, sizeof(err))) {
-                    fprintf(stderr, "ErhaiDisplay: auto-restore built-in failed: %s\n", err);
-                }
-                erhaiDisplaySnapshot(&snap);
+        if (snap.dpHpd == 0) self.externalDisabledByUser = NO;
+        if (!snap.builtinActive || snap.panelBlank || snap.touchMute) {
+            char err[128] = {0};
+            if (!erhaiSetInternalDisplay(true, err, sizeof(err))) {
+                fprintf(stderr, "ErhaiDisplay: auto-restore built-in failed: %s\n", err);
             }
+            erhaiDisplaySnapshot(&snap);
         }
     } else {
         self.externalDisabledByUser = NO;
