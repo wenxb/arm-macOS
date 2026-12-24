@@ -45,6 +45,11 @@ struct Connection {
   sm8750dpd::Sink sink;
   sm8750dp::DpExternalTiming mode;
   sm8750dp::DpLink link;
+  uint32_t timingId = sm8750dp::kFirstExternalTimingId;
+  uint8_t modeCount = 0;
+  uint8_t activeMode = 0;
+  sm8750dp::DpExternalTiming modes[sm8750dpd::kMaxHeadModes]{};
+  uint32_t timingIds[sm8750dpd::kMaxHeadModes]{};
 };
 
 struct Pipeline {
@@ -91,6 +96,7 @@ struct Backend {
 class Scanout {
  public:
   bool ownsLease() const { return state != State::free; }
+  bool isOnline() const { return state == State::online; }
   uint32_t heldPipes() const
   {
     if (state != State::staged && state != State::online) return 0;
@@ -133,7 +139,7 @@ class Scanout {
   void route(bool enable);
   void stageFrame(unsigned slot, const Frame &);
   bool flush(bool full);
-  bool latch(unsigned slot, const Frame &, uint32_t &frame) const;
+  bool latch(unsigned slot, const Frame &, uint32_t &frame, bool waitNextFrame = true) const;
   bool stopTiming() const;
 };
 

@@ -38,6 +38,35 @@ template <class NsToAbs> bool fixedAttributes(uint32_t hz, NsToAbs nsToAbs, uint
     return true;
 }
 
+// A refresh rate range (maxHz >= minHz): minimum interval = 1/maxHz, maximum interval = 1/minHz, step 0.
+// Used when TimingElements exposes multiple discrete refresh rates (e.g. 120/60 Hz panel or external EDID modes).
+template <class NsToAbs> bool rangeAttributes(uint32_t maxHz, uint32_t minHz, NsToAbs nsToAbs, uint64_t words[kWords])
+{
+    if (minHz < 30 || maxHz > 240 || minHz > maxHz)
+        return false;
+    words[kMinFixed] = periodFixed(maxHz);
+    words[kMinAbs] = nsToAbs(periodNs(maxHz));
+    words[kMaxFixed] = periodFixed(minHz);
+    words[kMaxAbs] = nsToAbs(periodNs(minHz));
+    words[kStepFixed] = 0;
+    words[kStepAbs] = 0;
+    return true;
+}
+
+// Exact 16.16 fixed-point Hz range for external DisplayPort timings (e.g. 59.94/60/75/120 Hz).
+template <class NsToAbs> bool rangeAttributes16_16(uint32_t maxRefresh16_16, uint32_t minRefresh16_16, NsToAbs nsToAbs, uint64_t words[kWords])
+{
+    if (!minRefresh16_16 || !maxRefresh16_16 || minRefresh16_16 > maxRefresh16_16)
+        return false;
+    words[kMinFixed] = (1ull << 48) / maxRefresh16_16;
+    words[kMinAbs] = nsToAbs((1000000000ull << 16) / maxRefresh16_16);
+    words[kMaxFixed] = (1ull << 48) / minRefresh16_16;
+    words[kMaxAbs] = nsToAbs((1000000000ull << 16) / minRefresh16_16);
+    words[kStepFixed] = 0;
+    words[kStepAbs] = 0;
+    return true;
+}
+
 // The VBL tick's next absolute deadline. due: the current one (0: none armed), now, period (all mach absolute time).
 //   - none armed: one period from now;
 //   - one still ahead (a swap submitted mid-period calls swap_begin_gated, which re-arms): kept, the phase does not move;

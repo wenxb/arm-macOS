@@ -41,6 +41,7 @@
 #include "DpuClean.h"
 #include "DpuCursor.h"
 #include "DpuSmmu.h"
+#include "DpuDpDma.h"
 #include "DpuCadence.h"
 #include "DpuScale.h"
 #include "DpuUbwc.h"
@@ -594,7 +595,15 @@ class Flipper {
     }
     return bits;
   }
-  uint32_t fsr() { return smmuOn ? hw.smmuRd(plan.cb + smmu::kFsr) : 0; }
+  uint32_t fsr()
+  {
+    if (!smmuOn) return 0;
+    const uint32_t status = hw.smmuRd(plan.cb + smmu::kFsr);
+    if (sharedContext && (status & smmu::kFsrFaults) && !(status & (1u << 31)) &&
+        hw.smmuRd(plan.cb + smmu::kFarHi) == 0 && dp::externalIova(hw.smmuRd(plan.cb + smmu::kFarLo)))
+      return 0;   // the DP worker sees the raw fault and withdraws its generation
+    return status;
+  }
   uint32_t frames() { return hw.rd(kMdp + kIntfBase + kIntfStride + kIntfFrameCount); }
 
   // ------------------------------------------------------------------------------------------------- program and latch
@@ -977,7 +986,7 @@ class Flipper {
       return false;
     }
     smmu::buildTables(tables, [&](const void *p, size_t n) { hw.clean(p, n); });
-    sharedContext = cfg.reserveDp && cfg.reserveDp(tables);
+    const bool reserved = cfg.reserveDp && cfg.reserveDp(tables);
     const Walk splash = smmu::lookup(tables, uint32_t(kSplash)), end = smmu::lookup(tables, uint32_t(kSplash + kSplashBytes - 4));
     const Walk window = smmu::lookup(tables, smmu::kWindowBase), low = smmu::lookup(tables, 0x1000);
     if (!splash.ok || splash.pa != kSplash || !end.ok || end.pa != kSplash + kSplashBytes - 4 || window.ok || low.ok) {
@@ -1002,6 +1011,7 @@ class Flipper {
       return false;
     }
     smmuOn = true;
+    sharedContext = reserved;
     installed = now;
     hw.note("smmu: translation on in place: sctlr %08x tcr %08x tcr2 %08x ttbr0 %08x%08x mair0 %08x; fsr 0 for %u us of the display's "
             "own fetches", now.sctlr, now.tcr, now.tcr2, now.ttbr0hi, now.ttbr0lo, now.mair0, r.watchedUs);
@@ -1010,6 +1020,7 @@ class Flipper {
   bool smmuStop(const char *why)
   {
     if (!smmuOn) return true;
+    if (sharedContext) return false;   // a shared root stays pinned for the boot
     SmmuIo io{hw};
     const bool ok = smmu::restoreBank(plan, found, io);
     const smmu::BankRegs now = smmu::readBank(io, plan.cb);
@@ -1029,11 +1040,11 @@ class Flipper {
     SmmuIo io{hw};
     const Walk first = smmu::lookup(tables, smmu::slotIova(s)), last = smmu::lookup(tables, smmu::slotIova(s) + (count - 1) * 4096u + 4092u);
     const Walk guard = smmu::lookup(tables, smmu::slotIova(s) + count * 4096u);
-    const bool synced = smmu::tlbSync(io, plan.cb);
+    const bool synced = syncPrimarySlot(io, s, count);
     if (!first.ok || first.pa != pages[0] || !last.ok || last.pa != pages[count - 1] + 4092 || !guard.ok || guard.pa != guardPa || !synced) {
       *why = synced ? "the window does not translate as written" : "TLB sync timeout";
       smmu::unmapSlot(tables, s, [&](const void *p, size_t n) { hw.clean(p, n); });
-      smmu::tlbSync(io, plan.cb);
+      syncPrimarySlot(io, s, count);
       return false;
     }
     return true;
@@ -1067,7 +1078,7 @@ class Flipper {
   {
     SmmuIo io{hw};
     smmu::unmapSlot(tables, s, [&](const void *p, size_t n) { hw.clean(p, n); });
-    smmu::tlbSync(io, plan.cb);
+    syncPrimarySlot(io, s, slots.slot[s].pages);
   }
   bool mapCursorPages(unsigned s, unsigned count, const char **why)
   {
@@ -1076,11 +1087,11 @@ class Flipper {
     const Walk first = smmu::lookup(tables, smmu::cursorSlotIova(s));
     const Walk last = smmu::lookup(tables, smmu::cursorSlotIova(s) + (count - 1) * 4096u + 4092u);
     const Walk guard = smmu::lookup(tables, smmu::cursorSlotIova(s) + count * 4096u);
-    const bool synced = smmu::tlbSync(io, plan.cb);
+    const bool synced = syncCursorSlot(io, s, count);
     if (!first.ok || first.pa != pages[0] || !last.ok || last.pa != pages[count - 1] + 4092 || !guard.ok || guard.pa != guardPa || !synced) {
       *why = synced ? "the cursor window does not translate as written" : "TLB sync timeout";
       smmu::unmapCursorSlot(tables, s, [&](const void *p, size_t n) { hw.clean(p, n); });
-      smmu::tlbSync(io, plan.cb);
+      syncCursorSlot(io, s, count);
       return false;
     }
     return true;
@@ -1089,7 +1100,7 @@ class Flipper {
   {
     SmmuIo io{hw};
     smmu::unmapCursorSlot(tables, s, [&](const void *p, size_t n) { hw.clean(p, n); });
-    smmu::tlbSync(io, plan.cb);
+    syncCursorSlot(io, s, cursorSlots.slot[s].pages);
   }
 
   // Step 3: the test pattern at IOVA 0x10000000 for holdMs and back, then the minute's fault check, then the bank as found.
@@ -1695,8 +1706,22 @@ class Flipper {
     Hw &hw;
     uint32_t rd(uint32_t off) { return hw.smmuRd(off); }
     void wr(uint32_t off, uint32_t v) { hw.smmuWr(off, v); }
+    void wr64(uint32_t off, uint64_t v) { hw.smmuWr64(off, v); }
+    void barrier() { hw.barrier(); }
     void delayUs(uint32_t us) { hw.delayUs(us); }
   };
+  bool syncPrimarySlot(SmmuIo &io, unsigned slot, unsigned count)
+  {
+    if (!sharedContext) return smmu::tlbSync(io, plan.cb);
+    return smmu::invalidateLeaves(io, plan, smmu::installedAsid(found.ttbr0hi), smmu::slotIova(slot),
+                                  count + smmu::kGuardPages);
+  }
+  bool syncCursorSlot(SmmuIo &io, unsigned slot, unsigned count)
+  {
+    if (!sharedContext) return smmu::tlbSync(io, plan.cb);
+    return smmu::invalidateLeaves(io, plan, smmu::installedAsid(found.ttbr0hi), smmu::cursorSlotIova(slot),
+                                  count + smmu::kGuardPages);
+  }
   static const char *routeName(Route r)
   {
     return r == Route::bankOff ? "bank-off" : r == Route::bankOn ? "bank-on" : r == Route::bypass ? "bypass" : r == Route::none ? "none"

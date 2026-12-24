@@ -254,8 +254,12 @@ struct Live {
       if (!p.address || p.stride < width * 4 || uint64_t(p.stride) * height != p.bytes) return false;
       const auto *src = static_cast<const uint8_t *>(p.address);
       auto *dst = static_cast<uint8_t *>(frames[slot]);
-      for (unsigned y = 0; y < height; ++y)
-        memcpy(dst + y * stride, src + y * p.stride, width * 4);
+      if (p.stride == stride) {
+        memcpy(dst, src, size_t(stride) * height);
+      } else {
+        for (unsigned y = 0; y < height; ++y)
+          memcpy(dst + y * stride, src + y * p.stride, width * 4);
+      }
     }
     cleanDpDma(frames[slot], stride * height);
     frame = {stride, stride * height};
@@ -270,15 +274,24 @@ struct Live {
 
   bool retire()
   {
-    if (!vbifReady()) return false;
+    if (!vbifReady()) {
+      snprintf(failDetail, sizeof failDetail, "retire-vbif");
+      return false;
+    }
     const auto reg = vbif + kVbifHaltRequest;
     const auto before = rd32(reg);
-    if (before == UINT32_MAX) return false;
+    if (before == UINT32_MAX) {
+      snprintf(failDetail, sizeof failDetail, "retire-rd-ff");
+      return false;
+    }
     haltRequested = true;
     wr32(reg, before | haltMask);
     dsb();
     const uint32_t requested = rd32(reg);
-    if (requested == UINT32_MAX || (requested & haltMask) != haltMask) return false;
+    if (requested == UINT32_MAX || (requested & haltMask) != haltMask) {
+      snprintf(failDetail, sizeof failDetail, "retire-req(%#x/%#x)", requested, haltMask);
+      return false;
+    }
     for (unsigned i = 0; i < 100; ++i) {
       const auto status = rd32(vbif + kVbifHaltStatus);
       if (status != UINT32_MAX && (status & haltMask) == haltMask) {
@@ -287,6 +300,8 @@ struct Live {
       }
       delay(nullptr, 1000);
     }
+    snprintf(failDetail, sizeof failDetail, "retire-timeout(req=%#x st=%#x m=%#x)",
+             rd32(reg), rd32(vbif + kVbifHaltStatus), haltMask);
     return false;
   }
 
@@ -298,21 +313,41 @@ struct Live {
         const auto request = rd32(vbif + kVbifHaltRequest), status = rd32(vbif + kVbifHaltStatus);
         quiescent = request != UINT32_MAX && status != UINT32_MAX && (request & status & haltMask) == haltMask;
       }
-      if (!retireDpDma(quiescent)) return false;
+      if (!retireDpDma(quiescent)) {
+        snprintf(failDetail, sizeof failDetail, "release-dma(q=%u %s)", quiescent ? 1u : 0u, dpDmaHealthDetail());
+        return false;
+      }
     }
     dmaPinned = false;
     for (auto &p : frames) p = nullptr;
-    if (streamAttempted && !source.unconfigure(source.context)) return false;
+    if (streamAttempted && !source.unconfigure(source.context)) {
+      snprintf(failDetail, sizeof failDetail, "release-unconfig");
+      return false;
+    }
     streamAttempted = false;
-    if (!bandwidth.restore()) return false;
+    if (!bandwidth.restore()) {
+      snprintf(failDetail, sizeof failDetail, "release-mm0(saved=%#x tgt=%#x tf=%u)",
+               bandwidth.saved, bandwidth.target, bandwidth.transportFailed ? 1u : 0u);
+      return false;
+    }
     if (haltRequested) {
-      if (!vbifReady()) return false;
+      if (!vbifReady()) {
+        snprintf(failDetail, sizeof failDetail, "release-vbif");
+        return false;
+      }
       const auto reg = vbif + kVbifHaltRequest;
       const auto before = rd32(reg);
-      if (before == UINT32_MAX) return false;
+      if (before == UINT32_MAX) {
+        snprintf(failDetail, sizeof failDetail, "release-unhalt-ff");
+        return false;
+      }
       wr32(reg, before & ~haltMask);
       dsb();
-      if ((rd32(reg) | rd32(vbif + kVbifHaltStatus)) & haltMask) return false;
+      const uint32_t reqNow = rd32(reg), stNow = rd32(vbif + kVbifHaltStatus);
+      if ((reqNow | stNow) & haltMask) {
+        snprintf(failDetail, sizeof failDetail, "release-unhalt(%#x/%#x m=%#x)", reqNow, stNow, haltMask);
+        return false;
+      }
       haltRequested = false;
       haltAcknowledged = false;
     }
@@ -352,9 +387,18 @@ const Backend kBackend{
   },
   [](void *) { dsb(); },
   delay,
-  [](void *p, uint64_t, const Plan &plan) { return static_cast<Live *>(p)->acquire(plan); },
+  [](void *p, uint64_t gen, const Plan &plan) {
+    IOLog("Sm8750Dpu: dp connect gen=%llu acquire %ux%u ctl%u lm%u count=%u pclk=%u\n",
+          (unsigned long long)gen, plan.width, plan.height, plan.path.ctl, plan.path.firstLm,
+          plan.path.count, plan.vote.dpPixelHz);
+    return static_cast<Live *>(p)->acquire(plan);
+  },
   [](void *p, uint64_t, unsigned slot, Frame &frame) { return static_cast<Live *>(p)->prepare(slot, frame); },
-  [](void *p, uint64_t) { const auto &s = static_cast<Live *>(p)->source; return s.video(s.context); },
+  [](void *p, uint64_t gen) {
+    IOLog("Sm8750Dpu: dp connect gen=%llu sendVideo\n", (unsigned long long)gen);
+    const auto &s = static_cast<Live *>(p)->source;
+    return s.video(s.context);
+  },
   [](void *p, uint64_t) { const auto &s = static_cast<Live *>(p)->source; return s.idle(s.context); },
   [](void *p, uint64_t) { return static_cast<Live *>(p)->retire(); },
   [](void *p, uint64_t, bool wasStaged) { return static_cast<Live *>(p)->release(wasStaged); },
@@ -392,15 +436,25 @@ IOReturn dpScanoutRequest(void *request, const void *connection, const void *sou
   r->head = {};
   r->result = Result::offline;
   switch (r->action) {
-  case Action::query:
+  case Action::query: {
+    const bool wasOnline = gScanout.isOnline();
     gLive.querying = true;
     gLive.queryBusy = false;
+    if (wasOnline) snprintf(gLive.failDetail, sizeof gLive.failDetail, "intf-or-state");
     r->head = gScanout.head();
     gLive.querying = false;
     if (gLive.queryBusy) status = kIOReturnBusy;
-    else if (!r->head.generation) gScanout.revoke();
+    else if (!r->head.generation) {
+      if (wasOnline) {
+        const uint32_t intfSt = gLive.mdp && gLive.gate().readable ? rd32(gLive.mdp + kIntfBase + kIntfStatus) : UINT32_MAX;
+        const uint32_t intfFr = gLive.mdp && gLive.gate().readable ? rd32(gLive.mdp + kIntfBase + kIntfFrameCount) : UINT32_MAX;
+        IOLog("Sm8750Dpu: dp query revoked: detail=%s intfSt=%#x frame=%u\n", gLive.failDetail, intfSt, intfFr);
+      }
+      gScanout.revoke();
+    }
     r->result = r->head.generation ? Result::ok : Result::offline;
     break;
+  }
   case Action::connect: {
     const auto *source = static_cast<const Source *>(sourceOrPixels);
     if (!connection || !source || !source->current || !source->configure || !source->video ||
@@ -422,6 +476,26 @@ IOReturn dpScanoutRequest(void *request, const void *connection, const void *sou
              r->result == Result::ok ? "online" : "refused", (unsigned long long)r->generation,
              conn.mode.horizontal.active, conn.mode.vertical.active, conn.mode.pixelHz / 1000,
              gScanout.lastPhase(), gLive.lastMdpHz / 1000000, gLive.failDetail);
+    IOLog("Sm8750Dpu: dp connect done: %s\n", publishStatus);
+    if (r->result == Result::ok && gLive.mdp && gLive.gate().readable) {
+      const uint32_t ctl1 = kCtlBase + kCtlStride;
+      const uint32_t lm2 = kLmBase + kLmStride * 2;
+      const uint32_t dma4 = kPipes[8].base;
+      IOLog("Sm8750Dpu: dp hw: top=%#x ctl1(top=%#x intf=%#x lm=%#x fetch=%#x fl=%#x) intf0(en=%#x cfg=%#x cfg2=%#x mux=%#x st=%#x fr=%u ln=%u) lm2(op=%#x out=%#x s0=%#x/%#x/%#x) dma4(src0=%#x str=%u fmt=%#x err=%#x)\n",
+            rd32(gLive.mdp + kTopIntrStatus),
+            rd32(gLive.mdp + ctl1 + kCtlTop), rd32(gLive.mdp + ctl1 + kCtlIntfActive),
+            rd32(gLive.mdp + ctl1 + kCtlLayerActive), rd32(gLive.mdp + ctl1 + kCtlFetchActive),
+            rd32(gLive.mdp + ctl1 + kCtlFlush),
+            rd32(gLive.mdp + kIntfBase + kIntfEn), rd32(gLive.mdp + kIntfBase + kIntfConfig),
+            rd32(gLive.mdp + kIntfBase + kIntfConfig2), rd32(gLive.mdp + kIntfBase + kIntfMux),
+            rd32(gLive.mdp + kIntfBase + kIntfStatus), rd32(gLive.mdp + kIntfBase + kIntfFrameCount),
+            rd32(gLive.mdp + kIntfBase + kIntfLineCount),
+            rd32(gLive.mdp + lm2 + kLmOpMode), rd32(gLive.mdp + lm2 + kLmOutSize),
+            rd32(gLive.mdp + lm2 + lmStage(0) + kLmFgSrcSel), rd32(gLive.mdp + lm2 + lmStage(0) + kLmBlendOp),
+            rd32(gLive.mdp + lm2 + lmStage(0) + kLmConstAlpha),
+            rd32(gLive.mdp + dma4 + kSrc0Addr), rd32(gLive.mdp + dma4 + kYStride0),
+            rd32(gLive.mdp + dma4 + kSrcFormat), rd32(gLive.mdp + dma4 + kUbwcError));
+    }
     break;
   }
   case Action::present: {
@@ -445,7 +519,11 @@ IOReturn dpScanoutRequest(void *request, const void *connection, const void *sou
       status = kIOReturnNotPermitted;
       break;
     }
+    snprintf(gLive.failDetail, sizeof gLive.failDetail, "none");
     r->result = gScanout.disconnect(r->generation);
+    snprintf(publishStatus, sizeof publishStatus, "disconnect gen=%llu res=%u phase=%s detail=%s",
+             (unsigned long long)r->generation, unsigned(r->result), gScanout.lastPhase(), gLive.failDetail);
+    IOLog("Sm8750Dpu: dp %s\n", publishStatus);
     break;
   default:
     status = kIOReturnBadArgument;

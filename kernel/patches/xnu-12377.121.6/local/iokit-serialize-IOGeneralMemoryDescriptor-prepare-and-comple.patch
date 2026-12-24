@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: youngwen <youngwen@localhost>
+Date: Fri, 25 Dec 2026 03:22:00 +0800
+Subject: [PATCH] iokit: serialize IOGeneralMemoryDescriptor prepare and complete when _prepareLock is absent
+
+IOSurface constructs its IOGeneralMemoryDescriptor without kIOMemoryThreadSafe,
+leaving _prepareLock NULL. When Apple's IOMobileFramebufferLegacy (surface_map
+and surface_unmap) runs concurrently with GPU or display kexts calling prepare()
+and complete() on the same IOSurface across dual displays, the unlocked
+_wireCount increment/decrement races and trips assert(_wireCount) in complete().
+
+Use a 64-way striped IORecursiveLock table (keyed by descriptor address) as a
+fallback whenever _prepareLock is NULL in prepare() and complete(), eliminating
+the race across all kernel and binary-kext callers without per-descriptor lock
+allocations.
+
+diff --git a/iokit/Kernel/IOMemoryDescriptor.cpp b/iokit/Kernel/IOMemoryDescriptor.cpp
+--- a/iokit/Kernel/IOMemoryDescriptor.cpp
++++ b/iokit/Kernel/IOMemoryDescriptor.cpp
+@@ -108,6 +108,14 @@ OSDefineMetaClassAndStructorsWithZone(IOGeneralMemoryDescriptor,
+ /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+ 
+ static IORecursiveLock * gIOMemoryLock;
++static constexpr size_t kIOPrepareFallbackStripes = 64;
++static IORecursiveLock * gIOPrepareFallbackLocks[kIOPrepareFallbackStripes];
++
++static inline IORecursiveLock *
++ioPrepareFallbackLock(const IOGeneralMemoryDescriptor * desc)
++{
++	return gIOPrepareFallbackLocks[((uintptr_t)desc >> 6) & (kIOPrepareFallbackStripes - 1)];
++}
+ 
+ #define LOCK    IORecursiveLockLock( gIOMemoryLock)
+ #define UNLOCK  IORecursiveLockUnlock( gIOMemoryLock)
+@@ -5037,8 +5045,11 @@ IOGeneralMemoryDescriptor::prepare(IODirection forDirection)
+ 		return kIOReturnNotAttached;
+ 	}
+ 
++	IORecursiveLock * fallbackLock = NULL;
+ 	if (_prepareLock) {
+ 		IOLockLock(_prepareLock);
++	} else if ((fallbackLock = ioPrepareFallbackLock(this)) != NULL) {
++		IORecursiveLockLock(fallbackLock);
+ 	}
+ 
+ 	if (kIOMemoryTypeVirtual == type || kIOMemoryTypeVirtual64 == type
+@@ -5064,6 +5075,8 @@ finish:
+ 
+ 	if (_prepareLock) {
+ 		IOLockUnlock(_prepareLock);
++	} else if (fallbackLock) {
++		IORecursiveLockUnlock(fallbackLock);
+ 	}
+ 	traceInterval.setEndArg1(error);
+ 
+@@ -5097,8 +5110,11 @@ IOGeneralMemoryDescriptor::complete(IODirection forDirection)
+ 		return kIOReturnNotAttached;
+ 	}
+ 
++	IORecursiveLock * fallbackLock = NULL;
+ 	if (_prepareLock) {
+ 		IOLockLock(_prepareLock);
++	} else if ((fallbackLock = ioPrepareFallbackLock(this)) != NULL) {
++		IORecursiveLockLock(fallbackLock);
+ 	}
+ 	do{
+ 		assert(_wireCount);
+@@ -5178,6 +5194,8 @@ IOGeneralMemoryDescriptor::complete(IODirection forDirection)
+ 
+ 	if (_prepareLock) {
+ 		IOLockUnlock(_prepareLock);
++	} else if (fallbackLock) {
++		IORecursiveLockUnlock(fallbackLock);
+ 	}
+ 
+ 	traceInterval.setEndArg1(kIOReturnSuccess);
+@@ -6052,6 +6070,11 @@ IOMemoryDescriptor::initialize( void )
+ 	if (NULL == gIOMemoryLock) {
+ 		gIOMemoryLock = IORecursiveLockAlloc();
+ 	}
++	for (size_t i = 0; i < kIOPrepareFallbackStripes; i++) {
++		if (NULL == gIOPrepareFallbackLocks[i]) {
++			gIOPrepareFallbackLocks[i] = IORecursiveLockAlloc();
++		}
++	}
+ 
+ 	gIOLastPage = IOGetLastPageNumber();
+ }

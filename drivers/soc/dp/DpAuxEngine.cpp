@@ -462,7 +462,7 @@ bool DpAuxEngine::pushIdle()
     return false;
   }
   io().write(kLinkState, kMainlinkPushIdle);
-  const bool idle = io().waitSet(kLinkIrq, kMainlinkIdleSent, 1000, 10);
+  const bool idle = io().waitSet(kLinkIrq, kMainlinkIdleSent, 4000, 10);
   io().write(kLinkIrq, masks | ack);
   if (idle) videoOn_ = false;
   return idle;

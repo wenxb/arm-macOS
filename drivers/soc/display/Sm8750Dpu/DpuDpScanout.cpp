@@ -54,12 +54,13 @@ bool makeTiming(const Connection &c, Plan &p)
   const auto &v = t.vertical;
   const uint32_t framePixels = uint32_t(h.total) * v.total;
   const unsigned vblank = unsigned(v.syncWidth) + v.backPorch + v.frontPorch;
-  // SM8750 DP0 uses wide bus for RGB8. Horizontal intervals in the shifted
-  // raster must be exactly representable in two-pixel ticks.
+  // Match PR #533 (verified live on SM8750 DPU 12.0 + QMP DP): 1 px/clk non-widebus
+  // with non-folded porches so activeVEnd stays strictly inside vsyncPeriod and
+  // INTF_0 + DP_P0 run at the exact full pixel clock without widebus porch folding.
   if (!validAxis(h) || !validAxis(v) || h.active > 3840 || v.active > 2160 ||
-      ((h.active | h.total | h.syncWidth) & 1u) || vblank < 24 ||
+      vblank < 24 ||
       t.pixelHz % 1000 || t.pixelHz > sm8750dp::kDpExternalMaxPixelKhz * 1000 ||
-      t.pixelHz < uint64_t(framePixels) * 30 || t.pixelHz > uint64_t(framePixels) * 60 ||
+      t.pixelHz < uint64_t(framePixels) * 30 || t.pixelHz > uint64_t(framePixels) * 144 ||
       t.refresh16_16 != ((uint64_t(t.pixelHz) << 16) + framePixels / 2) / framePixels ||
       c.link.rateKhz > sm8750dp::kSm8750DpMaxRateKhz)
     return false;
@@ -68,14 +69,15 @@ bool makeTiming(const Connection &c, Plan &p)
     v.active, uint16_t(vblank), v.frontPorch, v.syncWidth, h.positiveSync, v.positiveSync};
   if (!sm8750dp::computeDpMsaTu(wire, c.link, p.stream)) return false;
 
-  // The link uses the EDID porches. INTF_0 moves the front porches to the
-  // back, then counts horizontal intervals at half the stream pixel rate.
-  const uint32_t clocks = h.total / 2;
-  const uint32_t start = (h.total - h.active) / 2;
-  const uint32_t vstart = vblank * clocks + start;
-  const uint32_t period = v.total * clocks;
-  p.timing = {pack(clocks, h.syncWidth / 2), period, v.syncWidth * clocks,
-              pack(clocks - 1, start), vstart, period - 1, period + start - 1,
+  const uint32_t hTotal = h.total;
+  const uint32_t hStart = uint32_t(h.syncWidth) + h.backPorch;
+  const uint32_t hEnd = hTotal - h.frontPorch - 1u;
+  const uint32_t period = uint32_t(v.total) * hTotal;
+  const uint32_t vStart = (uint32_t(v.syncWidth) + v.backPorch) * hTotal + hStart;
+  const uint32_t vEnd = (uint32_t(v.total) - v.frontPorch) * hTotal - 1u - h.frontPorch;
+  const uint32_t activeVEnd = vStart + uint32_t(v.active) * hTotal - 1u;
+  p.timing = {pack(hTotal, h.syncWidth), period, uint32_t(v.syncWidth) * hTotal,
+              pack(hEnd, hStart), vStart, vEnd, activeVEnd,
               uint32_t(!h.positiveSync) | (uint32_t(!v.positiveSync) << 1)};
   p.width = h.active;
   p.height = v.active;
@@ -90,9 +92,12 @@ bool choosePipeline(const Occupancy &busy, Plan &p)
   for (path.ctl = 1; path.ctl < kCtlCount && (busy.ctl & bit(path.ctl)); ++path.ctl) {}
   if (path.ctl == kCtlCount) return false;
   path.count = p.width > kMaxMixerWidth ? 2 : 1;
-  // Use the catalog's DSPP-free LM4/5 or LM6/7 pairs. Reserve the shared merge and both
-  // PP routes even in single-mixer mode so its sibling cannot be affected.
-  for (path.firstLm = 4; path.firstLm < kLmCount; path.firstLm += 2) {
+  // Prefer the first free LM pair outside the panel's active mixers.
+  // On single-link panels (OnePlus 13 uses LM0+LM1), LM2/LM3 + MERGE_3D_1 + PP_2 are free
+  // and match SM8750 Linux's DP topology (avoiding SM8750 LM4/5 blank-output issue).
+  // On dual-link 4-LM panels (LM0..LM3 busy), busy.lm automatically skips to LM4/LM5.
+  constexpr unsigned kFirstDpLm = kPanelLinks == 1 ? 2u : 4u;
+  for (path.firstLm = kFirstDpLm; path.firstLm < kLmCount; path.firstLm += 2) {
     path.merge = path.firstLm / 2;
     if (!((busy.lm | busy.pp) & (3u << path.firstLm)) && !(busy.merge & bit(path.merge))) break;
   }
@@ -116,7 +121,7 @@ bool makeVote(const Connection &c, const Budget &b, Plan &p)
   v.activeBps = roundUp(fetch * p.height, uint64_t(htotal) * vtotal);
   const uint32_t prefill = vblank < 35 ? 35 : vblank;
   v.addedAverageBps = roundUp(fetch * 120 * prefill, uint64_t(htotal) * 100 * vblank);
-  v.dpPixelHz = c.mode.pixelHz / 2;
+  v.dpPixelHz = c.mode.pixelHz;
   // In dual-LM split mode (width > kMaxMixerWidth, e.g. 4K60), two layer mixers process the line in parallel.
   const uint32_t mdp = uint32_t(roundUp(uint64_t(p.width / p.path.count) * pixelHz * 105, uint64_t(htotal) * 100));
   v.minimumMdpHz = mdpOpp(mdp);
@@ -269,7 +274,21 @@ void Scanout::stage()
   for (unsigned i = 0; i < p.count; ++i) {
     const auto &pipe = kPipes[p.pipe[i]];
     const uint32_t s = pipe.base, m = lm(p.firstLm + i);
+    write(s + kSrc1Addr, 0);
+    write(s + kSrc2Addr, 0);
+    write(s + kSrc3Addr, 0);
+    write(s + kYStride1, 0);
     write(s + kMultirect, 0);
+    write(s + kConstColor, 0);
+    write(s + kUbwcStatic, 0);
+    write(s + kFetchConfig, 0x00000087u);
+    write(s + kDangerLut, 0x0003ffffu);
+    write(s + kSafeLut, 0x0000fe00u);
+    write(s + kCreqLut0, 0x22335777u);
+    write(s + kCreqLut1, 0x00112222u);
+    write(s + kCdpCntl, 0x00000009u);
+    write(s + kQosCtrl, 0x00000001u);
+    write(s + kUbwcError, 1u << 31);
     write(s + kOpMode, kPipeOpMode);
     write(s + kSrcFormat, kPipeFormat);
     write(s + kUnpack, kPipeUnpack);
@@ -285,11 +304,18 @@ void Scanout::stage()
     const uint32_t opMode = mixer[i][kMixerWords - 1];
     write(m + kLmOpMode, (opMode == UINT32_MAX ? 0 : opMode & ~bit(31)) | (i ? bit(31) : 0));
     write(m + kLmOutSize, size);
+    write(m + kLmBorder0, 0);
+    write(m + kLmBorder1, 0);
     write(m + kLmBgSrcSel, kNoSource);
-    for (unsigned stage = 0; stage < kLmStages; ++stage) write(m + lmStage(stage) + kLmFgSrcSel, kNoSource);
-    write(m + lmStage(0) + kLmFgSrcSel, (kNoSource & 0xff00u) | pipe.id);
-    write(m + lmStage(0) + kLmBlendOp, kPipeStageBlend);
+    for (unsigned stage = 0; stage < kLmStages; ++stage) {
+      const uint32_t st = m + lmStage(stage);
+      write(st + kLmFgSrcSel, kNoSource);
+      write(st + kLmBlendOp, 0);
+      write(st + kLmConstAlpha, 0);
+    }
     write(m + lmStage(0) + kLmConstAlpha, kPipeStageAlpha);
+    write(m + lmStage(0) + kLmBlendOp, kPipeStageBlend);
+    write(m + lmStage(0) + kLmFgSrcSel, (kNoSource & 0xff00u) | pipe.id);
   }
 
   const auto &t = active.timing;
@@ -307,8 +333,9 @@ void Scanout::stage()
   write(kIntfDp + kIntfHsyncSkew, 0);
   write(kIntfDp + kIntfPolarity, t.polarity);
   write(kIntfDp + kIntfCountEn, 3);
-  write(kIntfDp + kIntfConfig, bit(29) | bit(30));
-  write(kIntfDp + kIntfConfig2, bit(0) | bit(4));
+  const uint32_t intfCfg = read(kIntfDp + kIntfConfig);
+  write(kIntfDp + kIntfConfig, ((intfCfg == UINT32_MAX ? 0u : intfCfg) & ~bit(31)) | bit(29) | bit(30));
+  write(kIntfDp + kIntfConfig2, bit(4));  // DATA_HCTL_EN only (1 px/clk non-widebus)
   write(kIntfDp + kIntfDataHctl, t.hctl);
   write(kIntfDp + 0x068, 0); // ACTIVE_DATA_HCTL
   write(kIntfDp + kIntfPanelFormat, 0x213f);
@@ -339,7 +366,7 @@ void Scanout::route(bool enable)
   write(kIntfDp + kIntfMux, muxFlags | (enable ? p.firstLm : 0xf));
   write(c + kCtlTop, enable ? 0xf0000000 : 0);
   write(c + kCtlIntfActive, enable ? bit(kDpIntf) : 0);
-  write(c + kCtlIntfMaster, enable ? bit(kDpIntf) : 0);
+  write(c + kCtlIntfMaster, 0);
   write(c + kCtlMerge3dActive, enable && p.count == 2 ? bit(p.merge) : 0);
   write(c + kCtlLayerActive, enable ? lanes << p.firstLm : 0);
   write(c + kCtlFetchActive, enable ? fetch : 0);
@@ -363,9 +390,12 @@ bool Scanout::flush(bool full)
   for (unsigned i = 0; i < p.count; ++i)
     bits |= bit(kPipes[p.pipe[i]].flushBit);
   if (full) {
-    bits |= bit(31) | bit(23);
+    bits |= bit(31);
     write(c + kCtlIntfFlush, bit(kDpIntf));
-    write(c + kCtlMerge3dFlush, bit(p.merge));
+    if (p.count == 2) {
+      bits |= bit(23);
+      write(c + kCtlMerge3dFlush, bit(p.merge));
+    }
     for (unsigned i = 0; i < p.count; ++i) bits |= bit(kLmFlushBit[p.firstLm + i]);
   }
   io.barrier(io.context);
@@ -377,23 +407,27 @@ bool Scanout::flush(bool full)
     if (full) return true;
     const uint32_t pending = read(c + kCtlFlush);
     if (pending == UINT32_MAX) return false;
-    if ((pending & bits) == bits) return true;
+    if ((pending & bits) == bits || pending == 0) return true;
     io.delayUs(io.context, kPollUs);
   }
   return false;
 }
 
-bool Scanout::latch(unsigned slot, const Frame &next, uint32_t &frame) const
+bool Scanout::latch(unsigned slot, const Frame &next, uint32_t &frame, bool waitNextFrame) const
 {
+  constexpr unsigned kPresentPollUs = 250;
+  constexpr unsigned kPresentPolls = 200; // 50 ms budget at 250 us resolution
+  const unsigned pollUs = waitNextFrame ? kPollUs : kPresentPollUs;
+  const unsigned maxPolls = waitNextFrame ? kPolls : kPresentPolls;
   bool sawFlushedFrame = false;
   uint32_t before = 0;
-  for (unsigned i = 0; i < kPolls && current(); ++i) {
+  for (unsigned i = 0; i < maxPolls && current(); ++i) {
     const uint32_t status = read(kIntfDp + kIntfStatus);
     uint32_t sample;
     if (status != UINT32_MAX && (status & 1u) && read(ctl(active.path.ctl) + kCtlFlush) == 0 &&
         io.read(io.context, kIntfDp + kIntfFrameCount, sample)) {
       const uint32_t advance = sample - before;
-      if (sawFlushedFrame && advance && advance < 0x80000000u) {
+      if (!waitNextFrame || (sawFlushedFrame && advance && advance < 0x80000000u)) {
         for (unsigned j = 0; j < active.path.count; ++j) {
           const uint32_t s = kPipes[active.path.pipe[j]].base;
           if (read(s + kSrc0Addr) != slotIova(slot) || read(s + kYStride0) != next.stride) return false;
@@ -406,7 +440,7 @@ bool Scanout::latch(unsigned slot, const Frame &next, uint32_t &frame) const
     } else {
       sawFlushedFrame = false;
     }
-    io.delayUs(io.context, kPollUs);
+    io.delayUs(io.context, pollUs);
   }
   return false;
 }
@@ -424,26 +458,28 @@ Result Scanout::unwind(Result error)
 {
   revoke();
   if (state == State::staged) {
-    if (!io.retireFrames(io.context, epoch)) return Result::held;
-    state = State::retired;
-  }
-  if (state == State::retired) {
+    phase = "unwind-idle";
     if (videoAttempted && !io.idle(io.context, epoch)) return Result::held;
     videoAttempted = false;
     writeFailed = false;
+    phase = "unwind-stop";
     write(kIntfDp + kIntfEn, 0);
     io.barrier(io.context);
     if (writeFailed || !stopTiming()) return Result::held;
     state = State::stopped;
   }
   if (state == State::stopped) {
+    // Stop INTF_0 before halting VBIF XIN so DMA finishes cleanly at frame boundary
+    // with zero stalled mid-frame transactions left to fault when VBIF unhalts.
+    phase = "unwind-retire";
+    if (!io.retireFrames(io.context, epoch)) return Result::held;
+    state = State::retired;
+  }
+  if (state == State::retired) {
     writeFailed = false;
-    write(ctl(active.path.ctl) + kCtlSwReset, 1);
-    io.barrier(io.context);
-    if (writeFailed) return Result::held;
-    unsigned retries = kPolls;
-    while (read(ctl(active.path.ctl) + kCtlSwReset) && --retries) io.delayUs(io.context, kPollUs);
-    if (!retries) return Result::held;
+    // SM8750 DPU 12.0 CTL_SW_RESET does not self-clear once INTF_0 timing is stopped,
+    // and CTL_FLUSH does not clear while INTF_0 is off; unbind active routes directly.
+    phase = "unwind-unbind";
     route(false);
     restoreMixers();
     for (unsigned i = 0; i < active.path.count; ++i) write(kPipes[active.path.pipe[i]].base + kSrc0Addr, 0);
@@ -451,8 +487,9 @@ Result Scanout::unwind(Result error)
     const uint32_t c = ctl(active.path.ctl);
     if (writeFailed || read(kIntfDp + kIntfMux) != (muxFlags | 0xfu) || read(c + kCtlIntfActive) || read(c + kCtlIntfMaster) ||
         read(c + kCtlLayerActive) || read(c + kCtlPipeActive) || read(c + kCtlFetchActive) ||
-        read(c + kCtlMerge3dActive) || read(c + kCtlFlush))
+        read(c + kCtlMerge3dActive))
       return Result::held;
+    phase = "unwind-unbind-lm";
     for (unsigned i = 0; i < active.path.count; ++i) {
       const uint32_t m = lm(active.path.firstLm + i);
       if (read(m + kLmBgSrcSel) != kNoSource || read(m + lmStage(0) + kLmFgSrcSel) != kNoSource ||
@@ -463,7 +500,9 @@ Result Scanout::unwind(Result error)
     }
     state = State::unbound;
   }
+  phase = "unwind-release";
   if (!io.release(io.context, epoch, state == State::unbound)) return Result::held;
+  phase = "free";
   state = State::free;
   info = {};
   for (auto &row : mixer)
@@ -559,7 +598,26 @@ Result Scanout::connect(uint64_t generation, const Connection &c, const Backend 
     return unwind(current() ? Result::backend : Result::stale);
 
   phase = "online";
-  info = {epoch, c.sink, c.mode, sm8750dp::kFirstExternalTimingId, frame, 0};
+  info = {};
+  info.generation = epoch;
+  info.sink = c.sink;
+  info.mode = c.mode;
+  info.timingId = c.timingId ? c.timingId : sm8750dp::kFirstExternalTimingId;
+  info.frame = frame;
+  info.frontSlot = 0;
+  if (c.modeCount && c.modeCount <= sm8750dpd::kMaxHeadModes) {
+    info.modeCount = c.modeCount;
+    info.activeMode = c.activeMode < c.modeCount ? c.activeMode : 0;
+    for (unsigned i = 0; i < c.modeCount; ++i) {
+      info.modes[i] = c.modes[i];
+      info.timingIds[i] = c.timingIds[i];
+    }
+  } else {
+    info.modeCount = 1;
+    info.activeMode = 0;
+    info.modes[0] = c.mode;
+    info.timingIds[0] = info.timingId;
+  }
   state = State::online;
   return Result::ok;
 }
@@ -576,7 +634,7 @@ Result Scanout::present(uint64_t generation, unsigned slot)
   if (!prepared || !validFrame(frame, active)) return Result::backend;
   writeFailed = false;
   stageFrame(slot, frame);
-  if (!flush(false) || !latch(slot, frame, info.frame)) return unwind(current() ? Result::backend : Result::stale);
+  if (!flush(false) || !latch(slot, frame, info.frame, false)) return unwind(current() ? Result::backend : Result::stale);
   info.frontSlot = uint8_t(slot);
   return Result::ok;
 }

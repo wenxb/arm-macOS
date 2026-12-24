@@ -84,26 +84,55 @@ struct TuWords {
   uint32_t size, boundary, moderation;
 };
 
-// The controller repeats upper/lower runs of 1-15 TUs. Round the run's
-// payload up by the smallest representable excess, keeping stuffing margin.
+// SM8750-verified TU / valid-boundary calculation (matching PR #533 calcTu / Linux dp_ctrl.c):
+// searches TU size 32..64 for minimum fractional error, includes extra_pclk_cycles_in_link_clk
+// in delay_start_link, and leaves boundary moderation (VALID_BOUNDARY_2) at 0.
+constexpr uint64_t tuQ32Div(uint64_t n, uint64_t d)
+{
+  if (!d) return 0;
+  const uint64_t q = n / d;
+  uint64_t r = n % d;
+  while (r >> 32) {
+    r >>= 1;
+    d >>= 1;
+  }
+  return (q << 32) | ((r << 32) / d);
+}
+constexpr uint32_t tuQ32Ceil(uint64_t x) { return uint32_t((x + 0xffffffffull) >> 32); }
+
 constexpr TuWords tuWords(const DpMsaTu &s, DpLink link, uint32_t pixelHz)
 {
-  if (!s.tuSize || !pixelHz) return {};
-  uint32_t period = 1, upper = 1;
-  if (s.validSymbolsNumerator) {
-    for (uint32_t length = 2; length <= 30; ++length) {
-      const uint32_t count = uint32_t((uint64_t(s.validSymbolsNumerator) * length +
-                                       s.validSymbolsDenominator - 1) / s.validSymbolsDenominator);
-      if (count > 15 || length - count > 15 || count * period >= upper * length) continue;
-      upper = count;
-      period = length;
+  const uint32_t pclkKhz = pixelHz / 1000u;
+  if (!s.tuSize || !pclkKhz || !s.hActive || !link.lanes || !link.rateKhz) return {};
+  const uint64_t r0 = tuQ32Div(uint64_t(pclkKhz) * 24ull, uint64_t(link.rateKhz) * link.lanes * 8ull);
+  uint64_t r = r0;
+  if ((s.hActive % link.lanes) != 0 && r < (1ull << 32)) {
+    r = (r / 1000ull) * 1001ull;
+    if (r > (1ull << 32)) r = 1ull << 32;
+  }
+  uint32_t best = 64;
+  uint64_t bestErr = ~0ull;
+  for (uint32_t t = 32; t <= 64; ++t) {
+    const uint64_t prod = r * t;
+    const uint64_t err = (uint64_t(tuQ32Ceil(prod)) << 32) - prod;
+    if (err < bestErr) {
+      bestErr = err;
+      best = t;
     }
   }
-  const uint32_t lower = period - upper;
-  const uint32_t margin = uint32_t((uint64_t(link.rateKhz) * 4000 + pixelHz - 1) / pixelHz);
-  const uint32_t delay = s.tuSize - s.validSymbols + (lower ? upper : 0) + margin;
-  return {uint32_t(s.tuSize - 1), uint32_t(s.validSymbols) | delay << 16,
-          lower ? 1u | uint32_t(s.validSymbolsFloor) << 1 | upper << 16 | lower << 20 : 0};
+  uint32_t v = tuQ32Ceil(r * best);
+  if (!v) v = 1;
+  if (v > best) v = best;
+  const uint32_t ntus = uint32_t(s.hActive) * 3u / v;
+  const uint64_t s0 = r0 * best;
+  uint64_t diff = (uint64_t(v) << 32) > s0 ? (uint64_t(v) << 32) - s0 : 0;
+  diff *= uint64_t(ntus) + 1ull;
+  const uint32_t xb = diff >= (1ull << 32) ? tuQ32Ceil(diff) : 0u;
+  const uint32_t xp = (xb * 8u + 23u) / 24u;
+  const uint32_t xl = xp ? uint32_t((uint64_t(xp) * link.rateKhz + pclkKhz - 1u) / pclkKhz) : 0u;
+  uint32_t dl = xl + best - v + uint32_t((4ull * link.rateKhz + pclkKhz - 1u) / pclkKhz);
+  if (dl > 0xffffu) dl = 0xffffu;
+  return {best - 1u, v | (dl << 16), 0u};
 }
 
 } // namespace sm8750dp

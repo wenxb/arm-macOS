@@ -122,6 +122,7 @@ struct SmmuModel {
       return;
     }
     if (off == cb() + sm::kTlbiAll) {
+      ++tlbiAllCount;
       tlb.clear();
       return;
     }
@@ -136,6 +137,15 @@ struct SmmuModel {
     if (ignoreTtbr && (off == cb() + sm::kTtbr0Lo || off == cb() + sm::kTtbr0Hi)) return;
     if (ignoreSctlrM && off == cb() + sm::kSctlr) v &= ~1u;
     regs[off] = v;
+  }
+  unsigned leafInvalidations = 0, tlbiAllCount = 0;
+  void wr64(uint32_t off, uint64_t v)
+  {
+    writes.push_back({off, uint32_t(v)});
+    if (off == cb() + sm::kTlbival || off == cb() + sm::kTlbiipas2l) {
+      ++leafInvalidations;
+      tlb.erase(v & 0xfffffffffull);
+    }
   }
   bool onlyBankWrites() const
   {
@@ -511,6 +521,7 @@ struct HostHw {
   void barrier() { if (traceClean) cleanEvents.emplace_back("barrier"); }
   uint32_t smmuRd(uint32_t off) { return smmu.rd(off); }
   void smmuWr(uint32_t off, uint32_t v) { smmu.wr(off, v); }
+  void smmuWr64(uint32_t off, uint64_t v) { smmu.wr64(off, v); }
   uint64_t lastVsyncAbs() const { return vsyncAbs; }
   uint64_t lastVsyncSeq() const { return vsyncSeq; }
   template <class Fn>
@@ -2193,6 +2204,42 @@ static void testCursorOnlyMoves()
   CHECK(r.hw.liveCookies == 0 && d0.refs == 0 && d1.refs == 0 && c0.refs == 0);
 }
 
+static void testSharedContextCoexistence()
+{
+  Rig r;
+  r.hw.attachIrq();
+  r.f.cfg.level = 4;
+  r.f.cfg.reserveDp = [](const sm::Tables &) { return true; };
+  CHECK(r.f.ladder(r.s, r.m, false) && r.f.state == State::ready && r.f.sharedContext);
+
+  // Shared bank stays pinned on smmuStop().
+  CHECK(!r.f.smmuStop("test") && r.f.smmuOn);
+
+  // Single fault inside DP external IOVA range is masked from panel fsr(), while panel and MULTI faults surface.
+  r.smmu.fault(dp::slotIova(0), 3, 1u << 1);
+  CHECK(r.f.fsr() == 0);
+  r.smmu.fault(sm::slotIova(0), 3, 1u << 1);   // second fault sets MULTI
+  CHECK((r.f.fsr() & (1u << 31)) != 0);
+  r.smmu.wr(r.smmu.cb() + sm::kFsr, r.smmu.rd(r.smmu.cb() + sm::kFsr) & sm::kFsrFaults);
+  r.smmu.fault(sm::slotIova(0), 3, 1u << 1);
+  CHECK((r.f.fsr() & sm::kFsrFaults) != 0);
+  r.smmu.wr(r.smmu.cb() + sm::kFsr, r.smmu.rd(r.smmu.cb() + sm::kFsr) & sm::kFsrFaults);
+
+  // Panel surface mapping and eviction use targeted leaf invalidation (TLBIVAL), never global TLBIALL.
+  const unsigned tlbiAllBefore = r.smmu.tlbiAllCount;
+  const unsigned leafBefore = r.smmu.leafInvalidations;
+  FakeSurface a(0x8d0000000ull, 2400ull * 13568);
+  Sm8750DpuFlipRequest q = req(&a);
+  CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1);
+  CHECK(r.smmu.tlbiAllCount == tlbiAllBefore);
+  CHECK(r.smmu.leafInvalidations > leafBefore);
+  q = req(nullptr);
+  CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1);
+  r.f.evict(0);
+  CHECK(r.smmu.tlbiAllCount == tlbiAllBefore);
+  r.letGo();
+}
+
 int main(int argc, char **argv)
 {
   if (kPanelCommandMode) {   // the flip fixture below models erhai's 3392x2400 four-pipe dual-link video path; OnePlus AA569 is single-link
@@ -2240,6 +2287,7 @@ int main(int argc, char **argv)
   testVblankOffDelay();
   testCursorPlane();
   testCursorOnlyMoves();
+  testSharedContextCoexistence();
   if (failures) {
     std::printf("%d failures\n", failures);
     return 1;

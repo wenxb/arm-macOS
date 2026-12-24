@@ -34,6 +34,7 @@
 #include "DpuDpKernel.h"
 #include "Sm8750Irq.h"
 #include <Sm8750SmmuLock.h>
+#include <Sm8750SurfaceLock.h>
 
 extern "C" task_t kernel_task;
 extern "C" volatile int32_t sm8750_dpu_stage;
@@ -349,8 +350,12 @@ class KernelHw {
     // The memory's own direction, read-only only when that is refused (Sm8750DpuFlipClient.h, sm8750PrepareSurface): a first prepare of
     // kIODirectionOut would mark WindowServer's frame "prepared read only" while its window keeps it, and NativeGopDisplay's copy of
     // it could not be prepared any more (2026-11-15: black copies for the rest of the boot after the first flips).
-    const Sm8750Prepared how = sm8750PrepareSurface(
-        [md](bool readOnly) { return md->prepare(readOnly ? kIODirectionOut : kIODirectionNone) == kIOReturnSuccess; });
+    Sm8750Prepared how = sm8750PrepareNone;
+    {
+      Sm8750SurfacePrepareGuard surfaceGuard;
+      how = sm8750PrepareSurface(
+          [md](bool readOnly) { return md->prepare(readOnly ? kIODirectionOut : kIODirectionNone) == kIOReturnSuccess; });
+    }
     if (how == sm8750PrepareNone) {
       *why = "prepare failed";
       return false;
@@ -359,11 +364,13 @@ class KernelHw {
       note("flip: a %llux%llu surface's memory could not be prepared with its own direction (prepared read-only elsewhere?): prepared "
            "read-only (%llu so far)", (unsigned long long)r.width, (unsigned long long)r.height, (unsigned long long)readOnlyPrepares);
     if (!listPages(md, pages, max, count, why)) {
+      Sm8750SurfacePrepareGuard surfaceGuard;
       md->complete();
       return false;
     }
     Cookie *c = static_cast<Cookie *>(IOMallocZero(sizeof(Cookie)));
     if (!c) {
+      Sm8750SurfacePrepareGuard surfaceGuard;
       md->complete();
       *why = "no memory";
       return false;
@@ -425,7 +432,10 @@ class KernelHw {
   {
     Cookie *c = static_cast<Cookie *>(cookie);
     if (!c || __atomic_sub_fetch(&c->references, 1, __ATOMIC_ACQ_REL)) return;
-    if (c->prepared) c->memory->complete();   // a complete's direction only carries its error/valid flags: none here
+    if (c->prepared) {
+      Sm8750SurfacePrepareGuard surfaceGuard;
+      c->memory->complete();   // a complete's direction only carries its error/valid flags: none here
+    }
     c->memory->release();
     c->surface->release();
     IOFree(c, sizeof(Cookie));
@@ -580,7 +590,9 @@ bool dpBankHealthy(DpSmmuIo &io)
   if (!dpBankOwned(io)) return false;
   const uint32_t fsr = io.rd(gFlipper.plan.cb + smmu::kFsr);
   if (fsr & smmu::kFsrFaults) {
-    snprintf(gDpBankDetail, sizeof gDpBankDetail, "fsr=%#x", fsr);
+    snprintf(gDpBankDetail, sizeof gDpBankDetail, "fsr=%#x far=%#x%08x fsynr0=%#x",
+             fsr, io.rd(gFlipper.plan.cb + smmu::kFarHi), io.rd(gFlipper.plan.cb + smmu::kFarLo),
+             io.rd(gFlipper.plan.cb + smmu::kFsynr0));
     return false;
   }
   snprintf(gDpBankDetail, sizeof gDpBankDetail, "ok");
@@ -1003,14 +1015,14 @@ int misrSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     return EAGAIN;
   }
   const uint64_t t0 = nowUs();
-  for (unsigned m = 0; m < 4; ++m)
+  for (unsigned m = 0; m < 6; ++m)
     gHw.wr(kMdp + kLmBase + kLmStride * m + kLmMisrCtrl, kMisrStatusClear);
   gHw.barrier();
-  for (unsigned m = 0; m < 4; ++m)
+  for (unsigned m = 0; m < 6; ++m)
     gHw.wr(kMdp + kLmBase + kLmStride * m + kLmMisrCtrl, kMisrFrameCount | kMisrEnable | kMisrFreeRun);
   gHw.barrier();
   bool done = false;
-  uint32_t ctrl[4] = {}, sig[4] = {};
+  uint32_t ctrl[6] = {}, sig[6] = {};
   IOSleep(12);
   for (unsigned tries = 0; tries < 30; ++tries) {
     done = true;
@@ -1018,22 +1030,31 @@ int misrSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
       ctrl[m] = gHw.rd(kMdp + kLmBase + kLmStride * m + kLmMisrCtrl);
       if (!(ctrl[m] & kMisrStatus)) done = false;
     }
-    if (done) break;
+    for (unsigned m = 4; m < 6; ++m)
+      ctrl[m] = gHw.rd(kMdp + kLmBase + kLmStride * m + kLmMisrCtrl);
+    if (done && ((ctrl[4] & kMisrStatus) || tries >= 12)) break;
     IOSleep(2);
   }
-  for (unsigned m = 0; m < 4; ++m) {
+  for (unsigned m = 0; m < 6; ++m) {
     sig[m] = gHw.rd(kMdp + kLmBase + kLmStride * m + kLmMisrSig);
     gHw.wr(kMdp + kLmBase + kLmStride * m + kLmMisrCtrl, 0);
   }
   gHw.barrier();
   const uint32_t ms = uint32_t((nowUs() - t0) / 1000);
+  const uint32_t topIntr = gHw.rd(kMdp + kTopIntrStatus);
+  const uint32_t intf0St = gHw.rd(kMdp + kIntfBase + kIntfStatus);
+  const uint32_t intf0Fr = gHw.rd(kMdp + kIntfBase + kIntfFrameCount);
+  const uint32_t intf0Ln = gHw.rd(kMdp + kIntfBase + kIntfLineCount);
+  const uint32_t intf0Mux = gHw.rd(kMdp + kIntfBase + kIntfMux);
   const WatchState watched = watchState();
   IOLockUnlock(lock);
   publishWatchProperties(watched);
-  char out[192];
+  char out[320];
   snprintf(out, sizeof out,
-           "ok=%u lm0=%08x lm1=%08x lm2=%08x lm3=%08x ctrl=%08x,%08x,%08x,%08x ms=%u",
-           unsigned(done), sig[0], sig[1], sig[2], sig[3], ctrl[0], ctrl[1], ctrl[2], ctrl[3], ms);
+           "ok=%u lm0=%08x lm1=%08x lm2=%08x lm3=%08x lm4=%08x lm5=%08x ctrl=%08x,%08x,%08x,%08x,%08x,%08x top=%08x intf0=%x/%u/%u/mux=%x ms=%u",
+           unsigned(done), sig[0], sig[1], sig[2], sig[3], sig[4], sig[5],
+           ctrl[0], ctrl[1], ctrl[2], ctrl[3], ctrl[4], ctrl[5],
+           topIntr, intf0St, intf0Fr, intf0Ln, intf0Mux, ms);
   return SYSCTL_OUT(req, out, strlen(out) + 1);
 }
 
@@ -1139,7 +1160,13 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   IOLockLock(lock);
   const bool ok = gFlipper.ladder(s, m, identity);
   const bool ready = gFlipper.state == flip::State::ready;
+  DpSmmuIo dpIo;
+  const bool dpReady = cfg.reserveDp && dpBankHealthy(dpIo);
   IOLockUnlock(lock);
+  if (dp::dpScanoutEnabled()) {
+    owner->setProperty("sm8750-dpu-dp-arena", dpReady ? "ready" : "unavailable");
+    note("B1b: DP DMA arena %s (%s)", dpReady ? "ready" : "unavailable", gDpBankDetail);
+  }
   note("B1b: %llu DPU stores, %llu SMMU stores (all to bank page %#x), %llu refused stores", (unsigned long long)gHw.stores,
        (unsigned long long)gHw.smmuStores, gHw.bankOff, (unsigned long long)gHw.refusedStores);
   char what[160];
@@ -1153,7 +1180,7 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   stage(8, ready ? "B1b: serving" : "B1b: done");
   if (!ready) return;
   __atomic_store_n(&gServing, true, __ATOMIC_RELEASE);
-  dp::dpPanelReady();
+  if (dpReady) dp::dpPanelReady();
   // framebuffer wakes nothing here).
   for (;;) {
     const uint32_t seen = gWatch.now();   // before the look: a surface shown after it wakes the wait below

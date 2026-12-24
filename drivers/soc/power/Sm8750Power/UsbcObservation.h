@@ -4,6 +4,13 @@
 #include "ChargeContract.h"
 #include "Sm8750UsbcContract.h"
 
+#define SM8750_USBC_NOTIFY_GRACE_MS 1000u
+
+static inline uint64_t sm8750_usbc_observation_deadline(uint64_t start_ms, uint64_t duration_ms)
+{
+    return duration_ms > UINT64_MAX - start_ms ? UINT64_MAX : start_ms + duration_ms;
+}
+
 /* Called only by the command owner's worker. An ACK's
  * MessageIn is never exposed as connector status. No commands are generated. */
 static inline Sm8750UsbcObservation sm8750_usbc_observe(const Sm8750ChargeContract *c,
@@ -13,9 +20,18 @@ static inline Sm8750UsbcObservation sm8750_usbc_observe(const Sm8750ChargeContra
     s.version = SM8750_USBC_OBSERVATION_VERSION;
     s.owned = owned != 0;
     s.ready = owned && ready && c->linked && c->initialized && !c->quarantined;
-    s.valid = s.ready && sm8750_contract_status_fresh(c, now_ms);
     s.generation = c->generation; s.seq = c->seq;
-    s.updated_ms = c->updated_ms; s.expires_ms = c->updated_ms + SM8750_CONTRACT_FRESH_MS;
+    s.updated_ms = c->updated_ms;
+    s.expires_ms = sm8750_usbc_observation_deadline(c->updated_ms, SM8750_CONTRACT_FRESH_MS);
+    s.valid = s.ready && c->status_valid && !c->connector_event &&
+              now_ms >= c->updated_ms && now_ms - c->updated_ms <= SM8750_CONTRACT_FRESH_MS;
+    if (c->notify_pending) {
+        // Keep the last committed status briefly while CCI distinguishes a routine
+        // command completion or status notify from an actual connector change.
+        const uint64_t notify_deadline = sm8750_usbc_observation_deadline(c->notify_ms, SM8750_USBC_NOTIFY_GRACE_MS);
+        if (notify_deadline < s.expires_ms) s.expires_ms = notify_deadline;
+        s.valid = s.valid && now_ms >= c->notify_ms && now_ms - c->notify_ms <= SM8750_USBC_NOTIFY_GRACE_MS;
+    }
     s.ucsi_version = c->version; s.connector = c->connector;
     if (s.valid) {
         s.status_bytes = c->status_bytes;

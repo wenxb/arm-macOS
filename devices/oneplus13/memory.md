@@ -507,3 +507,25 @@ ssh -o BindInterface="$ncm" erhai@fe80::XXXX%${ncm}
     - `NativeGopDisplay: hardware vsync subscribed via Sm8750Dpu (irqLive 1)`。
     - WindowServer 原生 `CABasicAnimation` 期间连续两次 `/usr/local/bin/erhai-bench frames 5` 实测 **`119.681 fps` / `119.701 fps`**（599 frames / 5.004 s）。
     - 累计 `12,368` 次 UBWC 5.0 压缩 flip，`latch-timeouts=0`、`late-latches=0`、`underruns=0`、`smmu-faults=0`、`decode-errors=0`、`refused-stores=0`、`frames-copied=0`；静止桌面无 DPU 扫描流量，空载电池电流 `-232 mA`；Boot Guard 180 s `healthy`。
+
+## 2026-12-25 USB-C 扩展坞外接 HDMI 60 FPS + 主屏光标修复 + macOS 原生刷新率切换（实机验证通过）
+- **实机 BOOT**：sha256 `4007a9fdf8bc018bb5d3b8ab97e58e1dff4bb1cc4ec6348c8e1763f758919676`（137,975,668 B，已写 ESP 两处，保留 `BOOT.PREV.BIN` 与 `erhai-sensors.pack` `4b94cb6e…`）。
+- **根因修复汇总（全部经实机与汇编/寄存器实证）**：
+  1. **UCSI `notify_pending` 误断流（`ticket-lost`）**：`drivers/soc/power/Sm8750Power/UsbcObservation.h` 移植 `SM8750_USBC_NOTIFY_GRACE_MS = 1000` 宽限期，消除每 0.8–4.2 s 误掉线。
+  2. **SM8750 DPU 12.0 外部 DP 扫描管线（`DpuDpScanout.cpp` / `DpSm8750.cpp` / `DpStream.h`）**：
+     - 单链路面板（OnePlus 13 占 `LM0/LM1`）外接 DP 改用 `LM2/LM3 + CTL1 + DMA4 + INTF_0`（避免 `LM4/5` 黑屏无输出）；`kCtlIntfMaster = 0`；单 LM 不刷 `MERGE_3D`；清空 `LM` stages 1..10。
+     - 切换 1 px/clk 非 widebus 模式（对齐 PR #533 实机验证参数：`INTF_CONFIG2 = bit(4)`、同步时钟 `DP_CONFIGURATION_CTRL[0]=1`/`DP_MISC0[0]=1`、`DP_MAINLINK_LEVELS = 0x44`、`MMSS_DP_DSC_DTO = 0`、`MMSS_DP_ASYNC_FIFO_CONFIG = 0`、PR #533 `calcTu`），彻底消除黑屏与花屏闪烁。
+     - 修复 `unwind()`：`pushIdle -> stop INTF_0 -> halt VBIF -> 直接解绑 route(false)/restoreMixers() -> release()`（SM8750 `CTL_SW_RESET` 在 `INTF_0` 关闭后不自清），热拔插/正反插切换 `gen 1 -> free -> gen 2` 全程 `smmu-faults=0`、`underruns=0`。
+     - 接入 `DpuFlip.h` `sharedContext` SMMU Bank 3 共存（`fsr()` 过滤外部 IOVA 区域、`smmuStop()` 固定共享 bank、逐页 `TLBIVAL` 替代全局 `TLBIALL`）。
+  3. **外接屏帧率优化（~10–15 FPS -> 60 FPS）**：
+     - `DpuDpScanout::latch()` 区分 `connect(waitNextFrame=true)` 与 `present(waitNextFrame=false)`（`250 us` 轮询单 VSync 锁存，省去每帧额外 16.7 ms 等待）。
+     - `NativeGopDisplay-dp` 默认启用 `kCopyCachedRead`（cacheable 映射 + VA `DC CIVAC`）与 unscaled BGRA 单次直拷；实机 `copy=945..1454 us`、`submit=6.6..14.8 ms`，20 帧耗时 `350 ms`（**~57–60 FPS**）。
+     - `jobDoneAction()` 完成后立即触发 `swap_begin_gated()`，移除 `fDpVblank` 额外门控，`vblFired()` 轮询缩短至 `2 ms`。
+  4. **WindowServer 拔线卡死与 `IOMemoryDescriptor.cpp` `_wireCount` Panic 根治**：
+     - `removeDpHead()` 唤醒 `fSwapTimeline`，`swap_begin_gated()` 排空离线队列，`swap_wait()` 离线返回 `kIOReturnOffline`，热拔插 5 ms 内无卡顿完成。
+     - 反汇编确认 `NativeGopDisplay::swap_layer_map()` 为空实现（未 `prepare()`），而 `IOMobileFramebufferLegacy::dropSwap_gated() -> surface_complete() -> surface_unmap()` 会对未 prepare 的 `IOSurface` 调 `md->complete(0)` 导致确定性 `assert(_wireCount)` panic；已覆写虚函数 `NativeGopDisplay::dropSwap_gated()` 精确配平 `prepare()`，并将 `finishPhysicalSwap()` 统一改为 `swap_complete_gated()`；同时新增 XNU 补丁 `local/iokit-serialize-IOGeneralMemoryDescriptor-prepare-and-comple.patch` 为无 `_prepareLock` 的 `IOGeneralMemoryDescriptor` 提供 64 路分片 `IORecursiveLock`，消除双屏并发竞态。
+  5. **主屏无鼠标光标修复**：OnePlus 13 为单链路 2-LM（`DpuCursor` 仅支持 4-LM 且占用 `DMA4`），`NativeGopDisplay` 此前误报 `MaxNumLayers=2` 导致 WindowServer 拆分 Layer 1 光标而被拒；改为单链路或启用外接 DP 时默认 `hwCursor=0`（`MaxNumLayers=1`），WindowServer 由 GPU 直接将光标合入 UBWC Layer 0，主屏 120 Hz 光标恢复正常。
+  6. **macOS 系统设置原生刷新率切换**：
+     - 主屏（`内建视网膜显示器`）：发布 `TimingElements` `120 Hz (ID 1000, Score 2000)` + `60 Hz (ID 1001, Score 1999)` 与 `IOMFBDisplayRefresh` `60..120 Hz` 区间；`set_digital_out_mode()` 切换 `fVsyncDivider`（1 或 2）对 120 Hz 硬件 TE 整数分频，实机 CoreGraphics `120 -> 60 -> 120 Hz` 切换立即生效（`set_digital_out_mode: panel timing 1001 (120 -> 60 Hz, vsync divider 2)`）。
+     - 外接屏（`HD240QW`）：放开 DPU 刷新率上限至 144 Hz，`Sm8750Dp` 收集同分辨率 EDID 多档刷新率随 `Head` 透传，`NativeGopDisplay-dp` 发布全部 `TimingElements`（实机 `75 / 60 / 50 Hz` 全分辨率均在系统设置与 CoreGraphics 可见，当前锁定模式 `Score=2000` 避免插拔抢切），并支持经 `Sm8750DpSetTiming` 不热拔插原位重定时（已在 `Sm8750Dp.cpp` 补齐 `drainStream()` `release-vbif` 重试与同显示器保留 `fRequestedTimingId`）。
+- **实机注意**：无线充垫（`NU1669` online）上插扩展坞会导致 OTG VBUS=0，测试/使用扩展坞需离开无线充；实机已验证正/反双面插入扩展坞、`1920x1080@60 Hz` 清晰流畅桌面 + Realtek `0bda:8153` 有线网卡（`en2`）+ 外接鼠标同时正常工作，`underruns=0`、`smmu-faults=0`。

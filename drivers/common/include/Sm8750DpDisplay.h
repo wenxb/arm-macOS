@@ -9,8 +9,9 @@ constexpr char kBootArg[] = "sm8750-dpu-dp";
 constexpr char kScanoutFunction[] = "Sm8750DpuDpScanout";
 constexpr char kHeadFunction[] = "NativeGopDisplayDpHead";
 constexpr char kSubmitFunction[] = "Sm8750DpSubmit";
+constexpr char kModeFunction[] = "Sm8750DpSetTiming";
 constexpr char kStreamArg[] = "sm8750-dp-stream";
-constexpr uint32_t kVersion = 3;
+constexpr uint32_t kVersion = 4;
 
 constexpr bool enabled(uint32_t arg) { return arg == 1; }
 
@@ -36,6 +37,7 @@ Stream streamProfile(Read arg)
 }
 
 constexpr unsigned kBufferSlots = 2;
+constexpr unsigned kMaxHeadModes = 4;
 
 // From the validated sink EDID. Generation is a nonzero, increasing session
 // number, including after retrain on the same attachment. Timing ID is local
@@ -59,6 +61,10 @@ struct Head {
   uint32_t timingId = 0;
   uint32_t frame = 0;    // INTF_0 counter, modulo 2^32
   uint8_t frontSlot = 0; // only the other slot may be written by the producer
+  uint8_t modeCount = 0;
+  uint8_t activeMode = 0;
+  sm8750dp::DpExternalTiming modes[kMaxHeadModes]{};
+  uint32_t timingIds[kMaxHeadModes]{};
 };
 
 enum class Action : uint32_t { query, connect, present, disconnect };

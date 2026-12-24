@@ -165,3 +165,4 @@ local/vm-preserve-transient-shared-cache-page-faults.patch
 local/arm64-wake-the-reader-of-the-ramoops-console-ring.patch
 local/arm64-let-a-driver-hold-a-wake-interrupt-line-while-awake.patch
 local/arm64-reset-boot-guard-CPU-quiet-state-across-s2idle.patch
+local/iokit-serialize-IOGeneralMemoryDescriptor-prepare-and-comple.patch

@@ -310,7 +310,7 @@ bool DpSm8750::linkClocks(Journal &j, uint32_t hz)
 bool DpSm8750::startStream(DpLink link, uint32_t pixelHz, const DpMsaTu &msa)
 {
   const auto clock = pixelClock(link, pixelHz);
-  const auto tu = tuWords(msa, link, pixelHz * 2);
+  const auto tu = tuWords(msa, link, pixelHz);
   const uint64_t rcg = kDisp + kCcDpPixel0Rcg, branch = kDisp + kCcDpPixel0;
   if (!clock.cfg || !tu.size) return fail("startStream:clock-tu");
   if (pixelUpdate_ || !ready(DpResource::LinkClocks) || !clockOff(read(branch)) || !wait(rcg, 1, 0))
@@ -321,27 +321,33 @@ bool DpSm8750::startStream(DpLink link, uint32_t pixelHz, const DpMsaTu &msa)
       !updateRcg(rcg) || !set(pixel_, branch, 1, 1) || !wait(branch, kCbcrClkOff, 0))
     return fail("startStream:pixel-rcg");
 
-  // INTF_0 supplies timing. P0 is in wide bus with its own TPG and
-  // standalone timing engine idle. MSA still describes the full raster.
+  // INTF_0 supplies 1 px/clk non-widebus timing (matching PR #533 on SM8750).
+  // Keep P0 TPG/BIST/timing engine off and clear DATABUS_WIDEN (bit 4).
   if (!matches(read(kDpP0 + kP0BistEnable), 1, 0) ||
       !matches(read(kDpP0 + kP0TimingEngineEn), 1, 0) ||
-      !set(stream_, kDpP0 + kP0IntfConfig, 1u << 4, 1u << 4))
+      !set(stream_, kDpP0 + 0x7cu, UINT32_MAX, 0u) ||   // MMSS_DP_DSC_DTO
+      !set(stream_, kDpP0 + 0x88u, UINT32_MAX, 0u) ||   // MMSS_DP_ASYNC_FIFO_CONFIG
+      !set(stream_, kDpP0 + kP0IntfConfig, 1u << 4, 0u))
     return fail("startStream:p0");
   const uint32_t version = read(kDpAhb + kAhbHwVersion);
   if (!version || version == UINT32_MAX) return fail("startStream:ver");
   const auto pair = [](uint32_t h, uint32_t v) { return v << 16 | h; };
   const uint32_t sync = pair(msa.hSyncWidth | (uint32_t(!msa.hSyncPositive) << 15),
                              msa.vSyncWidth | (uint32_t(!msa.vSyncPositive) << 15));
+  // Linux dp_ctrl.c / PR #533 / ShengDp: safe_to_exit_level (bits 4:0) in DP_MAINLINK_LEVELS
+  // and synchronous pixel clock (PIXEL0 derives from QMP VCO_DIV, same PLL as link clock).
+  const uint32_t safeLevel = link.lanes >= 4 ? 5u : (link.lanes == 2 ? 8u : 14u);
   const bool ok =
          set(stream_, kDpLink + kLinkMainlinkCtrl, 3u << 23, (version >= 0x10020000 ? 3u : 1u) << 23) &&
-         set(stream_, kDpLink + kLinkConfigCtrl, 1, 0) && // asynchronous, software MVID
+         set(stream_, kDpLink + kLinkLevels, 0x1fu, safeLevel) &&
+         set(stream_, kDpLink + kLinkConfigCtrl, 1, 1) && // synchronous clock (VCO_DIV) + static MVID
          set(stream_, kDpLink + 0x10, UINT32_MAX, msa.mvid) &&
          set(stream_, kDpLink + 0x18, UINT32_MAX, msa.nvid) &&
          set(stream_, kDpLink + kLinkTotalHorVer, UINT32_MAX, pair(msa.hTotal, msa.vTotal)) &&
          set(stream_, kDpLink + 0x20, UINT32_MAX, pair(msa.hStart, msa.vStart)) &&
          set(stream_, kDpLink + 0x24, UINT32_MAX, sync) &&
          set(stream_, kDpLink + kLinkActiveHorVer, UINT32_MAX, pair(msa.hActive, msa.vActive)) &&
-         set(stream_, kDpLink + kLinkMisc, UINT32_MAX, pair(msa.misc0 | uint32_t(msa.misc1) << 8, 0)) &&
+         set(stream_, kDpLink + kLinkMisc, UINT32_MAX, pair((msa.misc0 | 1u) | uint32_t(msa.misc1) << 8, 0)) &&
          set(stream_, kDpLink + 0x30, UINT32_MAX, tu.boundary) &&
          set(stream_, kDpLink + 0x34, UINT32_MAX, tu.moderation) &&
          set(stream_, kDpLink + kLinkTu, UINT32_MAX, tu.size);

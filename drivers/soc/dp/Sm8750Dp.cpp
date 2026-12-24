@@ -252,6 +252,7 @@ class Sm8750Dp : public IOService {
   uint64_t fNextConnect = 0;
   unsigned fConnectRetries = 0, fConnectTries = 0;
   bool fStreamOnline = false;
+  uint32_t fActiveTimingId = 0, fRequestedTimingId = 0;
   uint32_t fFrame = 0;
   uint64_t fLastFrameMs = 0, fFrameReportDue = 0;
   unsigned fHead = 0, fCount = 0;
@@ -449,7 +450,26 @@ IOReturn Sm8750Dp::scanout(sm8750dpd::Request &request, const void *connection, 
 IOReturn Sm8750Dp::callPlatformFunction(const OSSymbol *name, bool wait, void *p1, void *p2, void *p3, void *p4)
 {
   using namespace sm8750dpd;
-  if (!name || !name->isEqualTo(kSubmitFunction))
+  if (!name) return IOService::callPlatformFunction(name, wait, p1, p2, p3, p4);
+  if (name->isEqualTo(kModeFunction)) {
+    const uint32_t requested = uint32_t(uintptr_t(p1));
+    if (!requested || fStream != Stream::desktop) return kIOReturnBadArgument;
+    if (!fStreamLock) return kIOReturnNotReady;
+    IOLockLock(fStreamLock);
+    bool validTiming = false;
+    for (size_t i = 0; i < fModes.count; ++i) {
+      if (fModes.timingId(i) == requested) {
+        validTiming = true;
+        break;
+      }
+    }
+    if (validTiming) fRequestedTimingId = requested;
+    IOLockUnlock(fStreamLock);
+    if (!validTiming) return kIOReturnBadArgument;
+    thread_wakeup((event_t)this);
+    return kIOReturnSuccess;
+  }
+  if (!name->isEqualTo(kSubmitFunction))
     return IOService::callPlatformFunction(name, wait, p1, p2, p3, p4);
   auto *r = static_cast<Request *>(p1);
   if (!r || !valid(*r) || r->action != sm8750dpd::Action::present || !p2) return kIOReturnBadArgument;
@@ -489,12 +509,62 @@ void Sm8750Dp::connectStream()
   Result reason = Result::busy;
   if (fDpu) {
     reason = Result::mode;
-    for (size_t i = 0; i < fModes.count && fTicket.current(); ++i) {
+    size_t order[DpExternalModes::kMaxModes]{};
+    size_t orderCount = 0;
+    if (fRequestedTimingId) {
+      for (size_t i = 0; i < fModes.count; ++i)
+        if (fModes.timingId(i) == fRequestedTimingId) order[orderCount++] = i;
+    }
+    for (size_t i = 0; i < fModes.count; ++i)
+      if (!fRequestedTimingId || fModes.timingId(i) != fRequestedTimingId) order[orderCount++] = i;
+    for (size_t idx = 0; idx < orderCount && fTicket.current(); ++idx) {
+      const size_t i = order[idx];
       const auto &timing = fModes.modes[i];
+      const uint32_t timingId = fModes.timingId(i);
       if (fStream == Stream::pattern && timing != kTest1080p60) continue;
       fSession.begin(fTicket);
       Request request{.action = sm8750dpd::Action::connect, .generation = fSession.generation()};
-      const Connection connection{fSink, timing, fLink};
+      Connection connection{fSink, timing, fLink, timingId};
+      // Collect all admitted same-resolution EDID refresh rates so macOS Settings shows a native Refresh Rate menu.
+      const uint32_t maxSingleMdpHz = 337000000u;
+      for (size_t j = 0; j < fModes.count && connection.modeCount < kMaxHeadModes; ++j) {
+        const auto &cand = fModes.modes[j];
+        if (cand.horizontal.active != timing.horizontal.active || cand.vertical.active != timing.vertical.active) continue;
+        const uint32_t candHz = (cand.refresh16_16 + 32768u) >> 16;
+        if (candHz < 30 || candHz > 144) continue;
+        const uint32_t maxPclk = cand.horizontal.active > 2560 ? maxSingleMdpHz * 2u : maxSingleMdpHz;
+        if (cand.pixelHz > maxPclk) continue;
+        bool dup = false;
+        for (unsigned k = 0; k < connection.modeCount; ++k)
+          if (((connection.modes[k].refresh16_16 + 32768u) >> 16) == candHz) dup = true;
+        if (dup) continue;
+        connection.modes[connection.modeCount] = cand;
+        connection.timingIds[connection.modeCount] = fModes.timingId(j);
+        ++connection.modeCount;
+      }
+      // Sort same-resolution modes highest refresh rate first; ensure active timing is included.
+      for (unsigned a = 0; a < connection.modeCount; ++a) {
+        for (unsigned b = a + 1; b < connection.modeCount; ++b) {
+          if (connection.modes[b].refresh16_16 > connection.modes[a].refresh16_16) {
+            const auto tm = connection.modes[a]; connection.modes[a] = connection.modes[b]; connection.modes[b] = tm;
+            const auto ti = connection.timingIds[a]; connection.timingIds[a] = connection.timingIds[b]; connection.timingIds[b] = ti;
+          }
+        }
+      }
+      bool foundActive = false;
+      for (unsigned k = 0; k < connection.modeCount; ++k) {
+        if (connection.timingIds[k] == timingId) {
+          connection.activeMode = uint8_t(k);
+          foundActive = true;
+          break;
+        }
+      }
+      if (!foundActive) {
+        connection.modeCount = 1;
+        connection.activeMode = 0;
+        connection.modes[0] = timing;
+        connection.timingIds[0] = timingId;
+      }
       ++fConnectTries;
       const IOReturn status = scanout(request, &connection, &source);
       reason = status == kIOReturnBusy ? Result::busy :
@@ -504,16 +574,21 @@ void Sm8750Dp::connectStream()
              (timing.refresh16_16 + 32768) >> 16, fConnectTries, kConnectTries, scanoutResultName(reason));
       if (reason == Result::ok) {
         fStreamOnline = true;
+        fActiveTimingId = timingId;
+        fRequestedTimingId = timingId;
         fLastFrameMs = nowMs();
         fFrameReportDue = fLastFrameMs + 1000;
         fFrame = 0;
         setProperty("sm8750-dp-stream-generation", fSession.generation(), 64);
         char st[160];
-        snprintf(st, sizeof st, "online gen %llu %ux%u@%u kHz", (unsigned long long)fSession.generation(),
-                 timing.horizontal.active, timing.vertical.active, timing.pixelHz / 1000);
+        snprintf(st, sizeof st, "online gen %llu %ux%u@%u Hz (%u kHz, %u rates)",
+                 (unsigned long long)fSession.generation(), timing.horizontal.active, timing.vertical.active,
+                 (timing.refresh16_16 + 32768u) >> 16, timing.pixelHz / 1000, unsigned(connection.modeCount));
         setProperty("sm8750-dp-stream-status", st);
-        note("D%u: generation %llu, INTF_0 latched %ux%u at %u kHz", fStream == Stream::pattern ? 4 : 5,
-             fSession.generation(), timing.horizontal.active, timing.vertical.active, timing.pixelHz / 1000);
+        note("D%u: generation %llu, INTF_0 latched %ux%u@%u Hz (%u kHz, %u timing modes)",
+             fStream == Stream::pattern ? 4 : 5, fSession.generation(), timing.horizontal.active,
+             timing.vertical.active, (timing.refresh16_16 + 32768u) >> 16, timing.pixelHz / 1000,
+             unsigned(connection.modeCount));
         return;
       }
       fSession.revoke();
@@ -540,6 +615,7 @@ bool Sm8750Dp::drainStream()
   using namespace sm8750dpd;
   fNextConnect = 0;
   fStreamOnline = false;
+  fActiveTimingId = 0;
   fSession.revoke();
   if (!fSession.generation()) return true;
   Request request{.action = sm8750dpd::Action::disconnect, .generation = fSession.generation()};
@@ -556,10 +632,29 @@ bool Sm8750Dp::serviceStream()
 {
   using namespace sm8750dpd;
   if (fNextConnect && nowMs() >= fNextConnect) connectStream();
+  if (fStreamOnline && fRequestedTimingId && fRequestedTimingId != fActiveTimingId) {
+    note("DP stream: switching timing %u -> %u", fActiveTimingId, fRequestedTimingId);
+    bool drained = false;
+    for (unsigned attempt = 0; attempt < 15 && !drained; ++attempt) {
+      drained = drainStream();
+      if (!drained) IOSleep(25);
+    }
+    if (!drained) return false;
+    fConnectRetries = 10;
+    fConnectTries = 0;
+    connectStream();
+    return true;
+  }
   if (!fSession.generation()) return true;
+  IOReturn lastStatus = kIOReturnSuccess;
+  uint64_t lastHeadGen = 0;
+  uint32_t lastHeadFrame = 0;
   if (fStreamOnline) {
     Request request;
     const IOReturn status = scanout(request);
+    lastStatus = status;
+    lastHeadGen = request.head.generation;
+    lastHeadFrame = request.head.frame;
     if (status == kIOReturnBusy) return true;
     if (status == kIOReturnSuccess && request.head.generation == fSession.generation()) {
       if (request.head.frame != fFrame) {
@@ -573,6 +668,10 @@ bool Sm8750Dp::serviceStream()
       if (nowMs() - fLastFrameMs < 250) return true;
     }
   }
+  note("DP stream: dropping gen %llu (online=%u status=%#x headGen=%llu frame=%u/%u staleMs=%llu)",
+       (unsigned long long)fSession.generation(), fStreamOnline ? 1u : 0u, unsigned(lastStatus),
+       (unsigned long long)lastHeadGen, lastHeadFrame, fFrame,
+       (unsigned long long)(nowMs() >= fLastFrameMs ? nowMs() - fLastFrameMs : 0));
   IOSimpleLockLock(fLock);
   fConnector.invalidateIfCurrent(fTicket.generation);
   IOSimpleLockUnlock(fLock);
@@ -600,7 +699,10 @@ bool Sm8750Dp::trainLink(const PortEvent &e, DpAuxEngine &aux, const DpTrainingT
     if (fStream != sm8750dpd::Stream::off && fModes.count && fAppliedLevel >= 3) {
       fTicket = ticket;
       fLink = result.training.link;
-      fSink = displaySink(result.edid);
+      const auto newSink = displaySink(result.edid);
+      if (!(fSink == newSink)) fRequestedTimingId = 0;
+      fSink = newSink;
+      fActiveTimingId = 0;
       fConnectRetries = 50;
       fConnectTries = 0;
       connectStream();
