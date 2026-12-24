@@ -148,6 +148,34 @@ struct MissGuard {
 };
 constexpr MissGuard missGuard(uint32_t limit) { return MissGuard{limit, 0, 0, false}; }
 
+// Activity-driven polling period: fastMs while the last activity is less than holdMs old, then midMs until idleAfterMs more have
+// passed, then idleMs. Before the first activity: idleMs.
+struct Backoff {
+  uint32_t fastMs, midMs, idleMs, holdMs, idleAfterMs;
+  uint64_t lastMs;
+  bool seen;
+  void activity(uint64_t nowMs)
+  {
+    lastMs = nowMs;
+    seen = true;
+  }
+  unsigned tier(uint64_t nowMs) const   // 0 fast, 1 mid, 2 idle
+  {
+    if (!seen) return 2;
+    const uint64_t since = nowMs >= lastMs ? nowMs - lastMs : 0;
+    return since < holdMs ? 0 : since < uint64_t(holdMs) + idleAfterMs ? 1 : 2;
+  }
+  uint32_t periodMs(uint64_t nowMs) const
+  {
+    const unsigned t = tier(nowMs);
+    return t == 0 ? fastMs : t == 1 ? midMs : idleMs;
+  }
+};
+constexpr Backoff backoff(uint32_t fastMs, uint32_t midMs, uint32_t idleMs, uint32_t holdMs, uint32_t idleAfterMs)
+{
+  return Backoff{fastMs, midMs, idleMs, holdMs, idleAfterMs, 0, false};
+}
+
 // The longest wait of a thread whose interrupt or kick may come at any time: once a minute it looks anyway, so one that got lost never
 // parks it for good. The minute of the wake-up line, as ErhaiTouchWake.h's kActiveIdleWaitMs.
 constexpr uint32_t kLongestWaitMs = 60000;
