@@ -22,6 +22,7 @@ class DpSm8750 {
   DpComboOps ops();
   bool startStream(DpLink, uint32_t pixelHz, const DpMsaTu &);
   bool stopStream();
+  const char *lastFailure() const { return lastFail_; }
 
  private:
   struct Change {
@@ -44,6 +45,8 @@ class DpSm8750 {
   uint32_t enabled_ = 0;
   Journal pixel_{}, stream_{};
   bool pixelUpdate_ = false;
+  const char *lastFail_ = "none";
+  bool fail(const char *why) { lastFail_ = why; return false; }
 
   bool claim(DpComboMode mode, bool flipped);
   void unclaim();

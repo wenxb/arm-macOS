@@ -133,11 +133,12 @@ bool DpSm8750::pipeOnUtmi()
 
 bool DpSm8750::claim(DpComboMode mode, bool flipped)
 {
-  if (mode_ != DpComboMode::UsbOnly) return false;
-  if (mode != DpComboMode::Dp4LaneOnly && mode != DpComboMode::Usb3PlusDp2Lane) return false;
+  lastFail_ = "none";
+  if (mode_ != DpComboMode::UsbOnly) return fail("claim:busy");
+  if (mode != DpComboMode::Dp4LaneOnly && mode != DpComboMode::Usb3PlusDp2Lane) return fail("claim:mode");
   const bool parked = usbParked();
   const bool utmi = pipeOnUtmi();
-  if (lease_.usb2HostHeld() && !utmi) return false;
+  if (lease_.usb2HostHeld() && !utmi) return fail("claim:usb2-not-utmi");
 
   // Check whether QMP USB3 PCS is currently live. On OnePlus 13 docks running
   // USB2 UTMI host (Sm8750UsbHost), QMP USB3 is collapsed: Pin D (2-lane DP + USB)
@@ -147,11 +148,11 @@ bool DpSm8750::claim(DpComboMode mode, bool flipped)
   const bool liveUsb3 = mode == DpComboMode::Usb3PlusDp2Lane && qmpOn() && usb3Ready();
   sharedUsb3_ = liveUsb3;
 
-  if (!parked && !utmi && !liveUsb3) return false;
+  if (!parked && !utmi && !liveUsb3) return fail("claim:usb-active");
   if (utmi) pipePresent_ = false; // UTMI is already selected; never write QSCRATCH.
 
   if (!sharedUsb3_) {
-    if (!lease_.claimDp(false, flipped)) return false;
+    if (!lease_.claimDp(false, flipped)) return fail("claim:lease");
     ownsDp_ = true;
   }
   mode_ = mode;
@@ -167,24 +168,41 @@ void DpSm8750::unclaim()
 
 bool DpSm8750::qmpDomain(Journal &j)
 {
-  if (!io_.railsReady || !io_.railsReady(io_.mmio.context)) return false;
+  if (!io_.railsReady || !io_.railsReady(io_.mmio.context)) return fail("qmpDomain:rails");
   if (sharedUsb3_)
-    return matches(read(kPhyGdsc), kGdscPwrOn | kGdscSwCollapse, kGdscPwrOn);
+    return matches(read(kPhyGdsc), kGdscPwrOn | kGdscSwCollapse, kGdscPwrOn) ? true : fail("qmpDomain:shared-gdsc");
 
   const uint32_t state = read(kPhyGdsc);
-  if (state == UINT32_MAX) return false;
-  if (state & kGdscPwrOn) return !(state & kGdscSwCollapse);
-  if (!(state & kGdscSwCollapse)) return false;
-  domainRaised_ = true;
-  if (!set(j, kPhyGdsc, kGdscSwCollapse | kGdscWaitMask | kGdscRetainFf, kQmpWaits | kGdscRetainFf) ||
-      !wait(kPhyGdsc + kGdscCfgOff, kGdscPowerUpComplete, kGdscPowerUpComplete)) return false;
-  // Only the cold, exclusive route can assert the shared GCC resets.
-  const unsigned domainChanges = j.count;
-  if (!matches(read(kUsbPhyBcr), 1, 0) || !matches(read(kComboBcr), 1, 0) ||
-      !set(j, kUsbPhyBcr, 1, 1) || !set(j, kComboBcr, 1, 1)) return false;
-  delay(10);
-  if (!set(j, kComboBcr, 1, 0) || !set(j, kUsbPhyBcr, 1, 0)) return false;
-  j.count = domainChanges; // Both BCRs are back at their inherited values.
+  if (state == UINT32_MAX) return fail("qmpDomain:gdsc-read");
+  if (state & kGdscPwrOn) {
+    if (state & kGdscSwCollapse) return fail("qmpDomain:gdsc-collapsing");
+  } else {
+    if (!(state & kGdscSwCollapse)) return fail("qmpDomain:gdsc-state");
+    domainRaised_ = true;
+    if (!set(j, kPhyGdsc, kGdscSwCollapse | kGdscWaitMask | kGdscRetainFf, kQmpWaits | kGdscRetainFf) ||
+        !wait(kPhyGdsc + kGdscCfgOff, kGdscPowerUpComplete, kGdscPowerUpComplete)) return fail("qmpDomain:gdsc-up");
+  }
+  // Cold exclusive QMP bring-up: pulse & deassert GCC_USB3_PHY_PRIM_BCR (0x50000) and
+  // GCC_USB3_DP_PHY_PRIM_BCR (0x50008). OnePlus 13 boots with QMP GDSC on and USB3_PHY_PRIM_BCR
+  // asserted (1), so journal any inherited 1->0 deassertion for symmetric restore on unplug.
+  const uint32_t usbBcr = read(kUsbPhyBcr), comboBcr = read(kComboBcr);
+  if (usbBcr == UINT32_MAX || comboBcr == UINT32_MAX) return fail("qmpDomain:bcr-read");
+  if (domainRaised_ || ((usbBcr | comboBcr) & 1u)) {
+    const unsigned beforePulse = j.count;
+    if (!set(j, kUsbPhyBcr, 1, 1) || !set(j, kComboBcr, 1, 1)) return fail("qmpDomain:bcr-assert");
+    delay(10);
+    if (!(comboBcr & 1u)) {
+      write(kComboBcr, read(kComboBcr) & ~1u);
+      if (!matches(read(kComboBcr), 1, 0)) return fail("qmpDomain:combo-deassert");
+    }
+    if (!(usbBcr & 1u)) {
+      write(kUsbPhyBcr, read(kUsbPhyBcr) & ~1u);
+      if (!matches(read(kUsbPhyBcr), 1, 0)) return fail("qmpDomain:usb-deassert");
+    }
+    j.count = beforePulse;
+    if ((comboBcr & 1u) && !set(j, kComboBcr, 1, 0)) return fail("qmpDomain:combo-journal");
+    if ((usbBcr & 1u) && !set(j, kUsbPhyBcr, 1, 0)) return fail("qmpDomain:usb-journal");
+  }
   return true;
 }
 
@@ -213,20 +231,20 @@ bool DpSm8750::qmpClocks(Journal &j)
 {
   if (!sharedUsb3_ && (!set(j, kTcsrUsb3ClkRef, 1, 1) ||
                        !set(j, kPhyAux, 1, 1) || !set(j, kPhyComAux, 1, 1) ||
-                       !wait(kPhyAux, kCbcrClkOff, 0) || !wait(kPhyComAux, kCbcrClkOff, 0))) return false;
+                       !wait(kPhyAux, kCbcrClkOff, 0) || !wait(kPhyComAux, kCbcrClkOff, 0))) return fail("qmpClocks:enable");
   // Shared GCC resets are deasserted here. DP_COM owns subsequent DP resets.
-  if (!qmpOn()) return false;
+  if (!qmpOn()) return fail("qmpClocks:qmpOn");
 
   const uint32_t mode = read(kQmp + kDpComPhyMode);
   const uint32_t pcs = read(kQmp + kPcs + kPcsStart);
-  if (mode == UINT32_MAX || pcs == UINT32_MAX || (mode & 7) > kPhyModeUsb3) return false;
+  if (mode == UINT32_MAX || pcs == UINT32_MAX || (mode & 7) > kPhyModeUsb3) return fail("qmpClocks:dpcom-mode");
   const bool usb3 = (mode & kPhyModeUsb3) && (pcs & 3);
-  if (!sharedUsb3_) return !usb3;
-  if (!usb3 || !usb3Ready()) return false;
+  if (!sharedUsb3_) return !usb3 ? true : fail("qmpClocks:usb3-active");
+  if (!usb3 || !usb3Ready()) return fail("qmpClocks:usb3-not-ready");
 
   ownsDp_ = lease_.claimDp(true, flipped_);
   if (!ownsDp_) ownsDp_ = inheritedUsb3_ = lease_.borrowUsb3ForDp(flipped_);
-  return ownsDp_;
+  return ownsDp_ ? true : fail("qmpClocks:lease");
 }
 
 bool DpSm8750::setUsbss(bool dp, bool usb, uint8_t orientation)
@@ -264,20 +282,21 @@ bool DpSm8750::pulseDpReset(Journal &j, uint64_t reg, uint32_t mask)
 
 bool DpSm8750::auxClocks(Journal &j)
 {
-  if (!dispOn()) return false;
+  if (!dispOn()) return fail("auxClocks:dispOff");
   constexpr uint32_t exclusive[] = {kCcDpAux, kCcDpLink, kCcDpLinkIntf, kCcDpRouterLinkIntf, kCcDpCrypto, kCcDpPixel0, kCcDpPixel1};
   for (uint32_t offset : exclusive)
-    if (!clockOff(read(kDisp + offset))) return false;
+    if (!clockOff(read(kDisp + offset))) return fail("auxClocks:busy-branch");
 
   mmcxAttempted_ = true;
-  if (!io_.voteMmcx || !io_.voteMmcx(io_.mmio.context, true) ||
-      !dispOn() ||
-      !set(j, kDisp + kCcDpAuxRcg + 4, kRcgMask, kRcgXo, kDisp + kCcDpAuxRcg) ||
-      !set(j, kDisp + kCcDpAux, 1, 1) || !wait(kDisp + kCcDpAux, kCbcrClkOff, 0)) return false;
+  if (!io_.voteMmcx || !io_.voteMmcx(io_.mmio.context, true)) return fail("auxClocks:mmcx");
+  if (!dispOn()) return fail("auxClocks:dispOff2");
+  if (!set(j, kDisp + kCcDpAuxRcg + 4, kRcgMask, kRcgXo, kDisp + kCcDpAuxRcg) ||
+      !set(j, kDisp + kCcDpAux, 1, 1) || !wait(kDisp + kCcDpAux, kCbcrClkOff, 0)) return fail("auxClocks:aux-cbcr");
 
-  if (!pulseDpReset(j, kDpAhb + kAhbSwReset, 1)) return false;
+  if (!pulseDpReset(j, kDpAhb + kAhbSwReset, 1)) return fail("auxClocks:sw-reset");
   const uint32_t version = read(kDpAhb + kAhbHwVersion);
-  return version != UINT32_MAX && version && pulseDpReset(j, kDpAhb + kAhbPhyCtrl, 5);
+  if (version == UINT32_MAX || !version) return fail("auxClocks:hw-version");
+  return pulseDpReset(j, kDpAhb + kAhbPhyCtrl, 5) ? true : fail("auxClocks:phy-reset");
 }
 
 bool DpSm8750::linkClocks(Journal &j, uint32_t hz)

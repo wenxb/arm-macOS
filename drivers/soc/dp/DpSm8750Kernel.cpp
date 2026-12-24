@@ -26,8 +26,9 @@ struct Page {
   uint64_t base;
   IOMemoryMap *map;
 };
-Page gPages[32];
+Page gPages[64];
 unsigned gPageCount;
+IOMemoryMap *gSpmiMaps[3];
 IOMemoryMap *gRpmhMap;
 Sm8750RpmhArc gMmcx;
 bool gMmcxRequested, gMmcxUncertain;
@@ -81,21 +82,44 @@ void delay(void *, unsigned us)
   if (us % 1000) IODelay(us % 1000);
 }
 
-uint64_t spmiAddress(sm8750spmi::Window window, uint32_t offset)
+void spmiDelay(void *, unsigned us)
+{
+  // SPMI transactions run with interrupts masked (sm8750spmi::Hold): busy-wait only, never sleep.
+  if (us) IODelay(us);
+}
+
+bool mapSpmiWindows()
 {
   using namespace sm8750spmi;
-  constexpr uint64_t bases[] = {kSpmiCore, kSpmiCnfg, kSpmiObsv};
-  return bases[unsigned(window)] + offset;
+  constexpr uint64_t bases[3] = {kSpmiCore, kSpmiCnfg, kSpmiObsv};
+  constexpr uint32_t sizes[3] = {kSpmiCoreBytes, kSpmiCnfgBytes, kSpmiObsvBytes};
+  for (unsigned i = 0; i < 3; ++i) {
+    if (!gSpmiMaps[i]) gSpmiMaps[i] = mapRange(bases[i], sizes[i]);
+    if (!gSpmiMaps[i]) return false;
+  }
+  return true;
 }
 
 bool railsReady(void *)
 {
   using namespace sm8750spmi;
+  // Pre-map all three SPMI windows with interrupts enabled: spmiRead() masks interrupts inside
+  // sm8750spmi::Hold, so lazy IODeviceMemory/zalloc inside the observer callback would panic XNU.
+  if (!mapSpmiWindows()) return false;
+  constexpr uint32_t sizes[3] = {kSpmiCoreBytes, kSpmiCnfgBytes, kSpmiObsvBytes};
   static const Io io{
     nullptr,
-    [](void *, Window w, uint32_t off) { return read(nullptr, spmiAddress(w, off)); },
-    [](void *, Window w, uint32_t off, uint32_t val) { write(nullptr, spmiAddress(w, off), val); },
-    delay,
+    [](void *, Window w, uint32_t off) -> uint32_t {
+      const unsigned i = unsigned(w);
+      if (i >= 3 || !gSpmiMaps[i] || (off & 3u) || off + 4 > sizes[i]) return UINT32_MAX;
+      return load(gSpmiMaps[i]->getVirtualAddress() + off);
+    },
+    [](void *, Window w, uint32_t off, uint32_t val) {
+      const unsigned i = unsigned(w);
+      if (i < 3 && gSpmiMaps[i] && !(off & 3u) && off + 4 <= sizes[i])
+        store(gSpmiMaps[i]->getVirtualAddress() + off, val);
+    },
+    spmiDelay,
   };
   // Shared LDOs (ldod2 0.88-0.912V, ldog3 1.2-1.256V) verified read-only via SPMI observer.
   const auto arb = spmiArbiter(io);
@@ -103,6 +127,7 @@ bool railsReady(void *)
 
   const auto ldoReady = [&](uint16_t ppid, unsigned low, unsigned high) {
     const auto apid = spmiFindApid(io, arb, ppid).apid;
+    if (apid < 0) return false;
     uint8_t type = 0, status = 0, setpoint[7]{};
     if (spmiRead(io, apid, 4, &type, 1) != ReadResult::ok || type != 4 ||
         spmiRead(io, apid, 8, &status, 1) != ReadResult::ok ||

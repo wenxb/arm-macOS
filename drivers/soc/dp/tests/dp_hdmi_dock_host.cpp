@@ -163,7 +163,7 @@ struct FakeBranchHardware {
     regs[kGcc + kGccUsb3PhyComAux] = kCbcrClkEnable;
     regs[kGcc + kGccUsb3PhyPipe] = kCbcrClkOff | kCbcrClkEnable;
     regs[kTcsrUsb3ClkRef] = 0;
-    regs[kGcc + 0x50000] = 0;
+    regs[kGcc + 0x50000] = 1; // Live OnePlus 13 boots with GCC_USB3_PHY_PRIM_BCR asserted (1)!
     regs[kGcc + 0x50008] = 0;
     regs[kQmp + kDpComPhyMode] = 0x01;
     regs[kQmp + kDpComSwReset] = 0x01;

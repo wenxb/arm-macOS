@@ -508,6 +508,10 @@ void Sm8750Dp::connectStream()
         fFrameReportDue = fLastFrameMs + 1000;
         fFrame = 0;
         setProperty("sm8750-dp-stream-generation", fSession.generation(), 64);
+        char st[160];
+        snprintf(st, sizeof st, "online gen %llu %ux%u@%u kHz", (unsigned long long)fSession.generation(),
+                 timing.horizontal.active, timing.vertical.active, timing.pixelHz / 1000);
+        setProperty("sm8750-dp-stream-status", st);
         note("D%u: generation %llu, INTF_0 latched %ux%u at %u kHz", fStream == Stream::pattern ? 4 : 5,
              fSession.generation(), timing.horizontal.active, timing.vertical.active, timing.pixelHz / 1000);
         return;
@@ -522,6 +526,10 @@ void Sm8750Dp::connectStream()
     --fConnectRetries;
     fNextConnect = nowMs() + 100;
   } else {
+    char st[160];
+    snprintf(st, sizeof st, "refused: %s (%u modes, %u tries)", scanoutResultName(reason),
+             unsigned(fModes.count), fConnectTries);
+    setProperty("sm8750-dp-stream-status", st);
     note("DP stream refused: %s (%u mode(s) admitted, %u connect attempt(s))", scanoutResultName(reason),
          unsigned(fModes.count), fConnectTries);
   }
@@ -575,11 +583,16 @@ bool Sm8750Dp::trainLink(const PortEvent &e, DpAuxEngine &aux, const DpTrainingT
 {
   const auto status = aux.trainingEvent(gArgs.train, e, ticket, fDiscovery);
   const auto &result = fDiscovery;
-  char caps[48] = "";
+  char caps[48] = "", diag[240] = "";
   if (result.capsRetries)
     snprintf(caps, sizeof caps, "; caps after %u retr%s", unsigned(result.capsRetries), result.capsRetries == 1 ? "y" : "ies");
   if (status == DpDiscoveryStatus::Trained) {
     fModes = buildDpExternalModes(result.edid, result.training.link, DpPixelFormat::Rgb8);
+    snprintf(diag, sizeof diag, "trained %ux%u kHz (%u tries) dpcd %#x branch=%u sinks=%u edid=%u modes=%u audio=%s%s",
+             result.training.link.lanes, result.training.link.rateKhz, result.training.attempts, result.caps.revision,
+             unsigned(result.caps.downstream), unsigned(result.sinkCount), 1u + result.edid.extensionCount,
+             unsigned(fModes.count), result.edid.hasAudio() ? "yes" : "no", caps);
+    setProperty("sm8750-dp-last", diag);
     note("D3: trained %u lanes at %u kHz (%u attempts); DPCD %#x (branch=%u sinks=%u), EDID %u blocks, %u RGB8 timings, audio %s%s",
          result.training.link.lanes, result.training.link.rateKhz, result.training.attempts, result.caps.revision,
          unsigned(result.caps.downstream), unsigned(result.sinkCount), 1u + result.edid.extensionCount,
@@ -593,17 +606,29 @@ bool Sm8750Dp::trainLink(const PortEvent &e, DpAuxEngine &aux, const DpTrainingT
       connectStream();
     }
   } else if (status == DpDiscoveryStatus::NoDownstreamSink) {
+    snprintf(diag, sizeof diag, "no-downstream-sink dpcd %#x branch=%u sinks=0 restore=%u%s",
+             result.caps.revision, unsigned(result.caps.downstream), result.restorePending ? 1u : 0u, caps);
+    setProperty("sm8750-dp-last", diag);
     note("D3: branch device attached with no downstream HDMI/DP sink (SINK_COUNT=0); DP idle, awaiting IRQ_HPD%s%s",
          result.restorePending ? " (restore pending)" : "", caps);
   } else if (status == DpDiscoveryStatus::Probed) {
+    snprintf(diag, sizeof diag, "probed dpcd %#x edid=%u%s", result.caps.revision, 1u + result.edid.extensionCount, caps);
+    setProperty("sm8750-dp-last", diag);
     note("D3: probed at machdep.sm8750_usbc.dp=1: DPCD %#x, EDID %u blocks (no training)%s%s",
          result.caps.revision, 1u + result.edid.extensionCount, result.restorePending ? " restore pending" : "", caps);
   } else if (status == DpDiscoveryStatus::Disconnected) {
+    setProperty("sm8750-dp-last", "disconnected");
     note("D3: mainlink and AUX stopped, shared route restored");
   } else if (status != DpDiscoveryStatus::Ignored) {
-    note("D3: discovery %u (EDID read %u, parse %u, training %u, AUX %u, sinks %u, caps retries %u)%s",
+    snprintf(diag, sizeof diag, "err=%u edid=%u/%u train=%u aux=%u sinks=%u retries=%u combo=%s board=%s restore=%u",
+             unsigned(status), unsigned(result.edidRead), unsigned(result.edidParse), unsigned(result.training.status),
+             unsigned(result.training.auxStatus), unsigned(result.sinkCount), unsigned(result.capsRetries),
+             fCombo ? fCombo->lastFailure() : "none", dpBoard().lastFailure(), result.restorePending ? 1u : 0u);
+    setProperty("sm8750-dp-last", diag);
+    note("D3: discovery %u (EDID read %u, parse %u, training %u, AUX %u, sinks %u, caps retries %u; combo=%s board=%s)%s",
          unsigned(status), unsigned(result.edidRead), unsigned(result.edidParse), unsigned(result.training.status),
          unsigned(result.training.auxStatus), unsigned(result.sinkCount), unsigned(result.capsRetries),
+         fCombo ? fCombo->lastFailure() : "none", dpBoard().lastFailure(),
          result.restorePending ? ", shared route restore pending" : "");
   }
   return aux.restorePending();

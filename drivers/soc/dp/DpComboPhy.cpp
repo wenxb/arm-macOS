@@ -109,20 +109,22 @@ bool DpComboPhy::selectPipe(uint32_t bits, const DpTrainingTicket *ticket)
 // A lease covers begin through end, including rollback after a failed checkpoint.
 bool DpComboPhy::begin(unsigned level, const PinInfo &pin, bool reversed, const DpTrainingTicket *ticket)
 {
+  lastFail_ = "none";
   auto &io = ops_.mmio;
   if (level <= 1 || !pin.supported || (ticket && !ticket->current()) || !io.valid() || !ops_.claim || !ops_.unclaim ||
-      !ops_.acquire || !ops_.ready || !ops_.release || !ops_.setUsbss) return false;
+      !ops_.acquire || !ops_.ready || !ops_.release || !ops_.setUsbss) return fail("begin:args");
 
   const auto mode = DpComboMode(pin.qmpMode);
-  if (!ops_.claim(io.context, mode, reversed)) return false;
+  if (!ops_.claim(io.context, mode, reversed)) return fail("begin:claim");
   claimed_ = true;
   requestedMode_ = mode;
   reversed_ = reversed;
   const bool shareUsb3 = mode == DpComboMode::Usb3PlusDp2Lane && ops_.sharedUsb3 && ops_.sharedUsb3(io.context);
   coldQmp_ = !shareUsb3;
   const bool needPipe = coldQmp_ && (!ops_.pipePresent || ops_.pipePresent(io.context));
-  if ((needPipe && !acquire(DpResource::UsbGlue, ticket)) ||
-      !acquire(DpResource::QmpDomain, ticket) || !acquire(DpResource::QmpClocks, ticket)) return false;
+  if (needPipe && !acquire(DpResource::UsbGlue, ticket)) return fail("begin:usbGlue");
+  if (!acquire(DpResource::QmpDomain, ticket)) return fail("begin:qmpDomain");
+  if (!acquire(DpResource::QmpClocks, ticket)) return fail("begin:qmpClocks");
 
   savedMode_ = qmpRead8(io, kMode);
   savedTypec_ = qmpRead8(io, kTypec);
@@ -130,23 +132,23 @@ bool DpComboPhy::begin(unsigned level, const PinInfo &pin, bool reversed, const 
   // The provider must hand over a USB-only or idle block. Refuse USB4 and an
   // existing DP route even if the provider granted the lease.
   if (savedMode_ == UINT32_MAX || savedTypec_ == UINT32_MAX || savedReset_ == UINT32_MAX ||
-      (savedMode_ & kModeMask & ~sm8750usbhost::kPhyModeUsb3)) return false;
+      (savedMode_ & kModeMask & ~sm8750usbhost::kPhyModeUsb3)) return fail("begin:saved-mode");
   if (coldQmp_) {
     savedComPower_ = qmpRead8(io, kComPower);
     savedComReset_ = qmpRead8(io, kComReset);
     savedSwi_ = qmpRead8(io, kSwi);
-    if (savedComPower_ == UINT32_MAX || savedComReset_ == UINT32_MAX || savedSwi_ == UINT32_MAX) return false;
+    if (savedComPower_ == UINT32_MAX || savedComReset_ == UINT32_MAX || savedSwi_ == UINT32_MAX) return fail("begin:saved-com");
   }
-  if (!acquire(DpResource::AuxClocks, ticket) || (ticket && !ticket->current())) return false;
+  if (!acquire(DpResource::AuxClocks, ticket) || (ticket && !ticket->current())) return fail("begin:auxClocks");
   if (needPipe) {
-    if (!ops_.ready(io.context, DpResource::UsbGlue)) return false;
+    if (!ops_.ready(io.context, DpResource::UsbGlue)) return fail("begin:pipe-ready");
     const uint32_t cfg = io.read(kPipeCfg);
-    if (cfg == UINT32_MAX) return false;
+    if (cfg == UINT32_MAX) return fail("begin:pipe-read");
     savedPipe_ = cfg & kPipeMask;
-    if (!selectPipe(kPipeSelect, ticket)) return false;
+    if (!selectPipe(kPipeSelect, ticket)) return fail("begin:pipe-select");
   }
 
-  if (ticket && !ticket->current()) return false;
+  if (ticket && !ticket->current()) return fail("begin:ticket1");
   comDirty_ = true;
   const uint32_t targetQmpMode = shareUsb3 ? uint32_t(sm8750usbhost::kPhyModeUsb3 | sm8750usbhost::kPhyModeDp)
                                            : uint32_t(sm8750usbhost::kPhyModeDp);
@@ -163,22 +165,22 @@ bool DpComboPhy::begin(unsigned level, const PinInfo &pin, bool reversed, const 
   }
   if ((qmpRead8(io, kMode) & kModeMask) != targetQmpMode ||
       (qmpRead8(io, kTypec) & kTypecMask) != (sm8750usbhost::kTypecPortSelectMux | unsigned(reversed)) ||
-      (qmpRead8(io, kReset) & resetMask) != (coldQmp_ ? kUsbResetMask : 0)) return false;
+      (qmpRead8(io, kReset) & resetMask) != (coldQmp_ ? kUsbResetMask : 0)) return fail("begin:dpcom-verify");
   if (coldQmp_) {
     const uint32_t power = qmpRead8(io, kComPower);
-    if (power == UINT32_MAX || !(power & 1) || (qmpRead8(io, kComReset) & 1) || (qmpRead8(io, kSwi) & 3)) return false;
+    if (power == UINT32_MAX || !(power & 1) || (qmpRead8(io, kComReset) & 1) || (qmpRead8(io, kSwi) & 3)) return fail("begin:dpcom-cold-verify");
   }
-  if (ticket && !ticket->current()) return false;
+  if (ticket && !ticket->current()) return fail("begin:ticket2");
   io.write(kPhy + kDpPhyPdCtl, kPhyAuxPower | kPdPsr);
   phyOn_ = true;
   io.write(kPhy + kDpPhyMode, reversed ? 0x4c : 0x5c);
   io.write(kSerdes + kSerdesBias, 0x17);
   program(io, kPhy, sm8750_dp_qmp_aux_dp_phy);
   io.write(kPhy + kPhyIrqMask, 0x1f);
-  if (qmpRead8(io, kPhy + kDpPhyPdCtl) != (kPhyAuxPower | kPdPsr)) return false;
+  if (qmpRead8(io, kPhy + kDpPhyPdCtl) != (kPhyAuxPower | kPdPsr)) return fail("begin:phy-pdctl");
   const bool wantUsb2 = pin.usb3 || keepUsb2_;
   routeDirty_ = true;
-  if (!ops_.setUsbss(io.context, true, wantUsb2, reversed ? 1u : 0u)) return false;
+  if (!ops_.setUsbss(io.context, true, wantUsb2, reversed ? 1u : 0u)) return fail("begin:usbss");
 
   __atomic_store_n(&mode_, uint8_t(mode), __ATOMIC_RELEASE);
   return true;
@@ -272,12 +274,12 @@ bool DpComboPhy::setPhy(DpLink link, DpDrive drive, const DpTrainingTicket *tick
     constexpr uint8_t cfgStart[] = {0x01, 0x05, 0x01, 0x09};
     for (uint8_t cfg : cfgStart) io.write(kPhy + kDpPhyCfg, cfg);
     io.write(kSerdes + kSerdesResetSm, 0x20);
-    if (!io.waitSet(kSerdes + kSerdesCReadyStatus, kCReady, 500, 20, ticket) ||
-        !io.waitSet(kSerdes + kSerdesCmnStatus, kCmnFreqDone, 500, 20, ticket) ||
-        !io.waitSet(kSerdes + kSerdesCmnStatus, kCmnPllLocked, 500, 20, ticket)) return false;
+    if (!io.waitSet(kSerdes + kSerdesCReadyStatus, kCReady, 500, 20, ticket)) return fail("setPhy:cready");
+    if (!io.waitSet(kSerdes + kSerdesCmnStatus, kCmnFreqDone, 500, 20, ticket)) return fail("setPhy:freq");
+    if (!io.waitSet(kSerdes + kSerdesCmnStatus, kCmnPllLocked, 500, 20, ticket)) return fail("setPhy:pll");
 
     io.write(kPhy + kDpPhyCfg, 0x19);
-    if (!io.waitSet(kPhy + kDpPhyStatus, kPhyTsyncDone | kPhyReady, 500, 20, ticket)) return false;
+    if (!io.waitSet(kPhy + kDpPhyStatus, kPhyTsyncDone | kPhyReady, 500, 20, ticket)) return fail("setPhy:tsync");
 
     for (unsigned bank = 0; bank < 2; ++bank) {
       const bool active = link.lanes == 4 || bank == unsigned(!reversed_);
@@ -288,12 +290,12 @@ bool DpComboPhy::setPhy(DpLink link, DpDrive drive, const DpTrainingTicket *tick
     }
     io.write(kPhy + kDpPhyCfg, 0x18);
     io.delay(2000);
-    if (ticket && !ticket->current()) return false;
+    if (ticket && !ticket->current()) return fail("setPhy:ticket");
     io.write(kPhy + kDpPhyCfg, 0x19);
-    if (!io.waitSet(kPhy + kDpPhyStatus, kPhyReady, 500, 20, ticket)) return false;
+    if (!io.waitSet(kPhy + kDpPhyStatus, kPhyReady, 500, 20, ticket)) return fail("setPhy:ready");
 
     for (uint64_t tx : kTxBanks) io.write(tx + kTxPolarity, 0x0a);
-    if (!acquire(DpResource::LinkClocks, ticket, settings.rate->link_clk_hz)) return false;
+    if (!acquire(DpResource::LinkClocks, ticket, settings.rate->link_clk_hz)) return fail("setPhy:linkClocks");
     link_ = link;
   }
 

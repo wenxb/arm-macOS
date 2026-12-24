@@ -49,6 +49,7 @@ class DpComboPhy {
   // Whether to keep USB2 D+/D- routed through WCD9395 in Pin C/E (Pin D/F always keeps USB2 on).
   void keepUsb2(bool on) { keepUsb2_ = on; }
   bool keepsUsb2() const { return keepUsb2_; }
+  const char *lastFailure() const { return lastFail_; }
 
  private:
   friend class DpAuxEngine;
@@ -61,6 +62,8 @@ class DpComboPhy {
   uint32_t savedComPower_ = 0, savedComReset_ = 0, savedSwi_ = 0;
   DpComboMode requestedMode_ = DpComboMode::UsbOnly;
   DpLink link_{};
+  const char *lastFail_ = "none";
+  bool fail(const char *why) { lastFail_ = why; return false; }
 
   bool begin(unsigned level, const PinInfo &pin, bool reversed, const DpTrainingTicket *ticket);
   bool end();
