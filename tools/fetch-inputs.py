@@ -5,7 +5,7 @@
 # UniXNU-xiaomipad8pro's tooling/k273/ipsw-members.py (BSD-2-Clause-Patent, Copyright (c) 2026 Leo Zhang).
 """Fetch the pinned Apple inputs: single members of Apple's restore IPSWs, by HTTP range.
 
-Only the members the build uses are downloaded (about 13 GB of the 27 GB macOS 27.3 IPSW). The lock
+Only the members the build uses are downloaded (about 14 GB of the 26 GB macOS 27.3.1 IPSW). The lock
 (pins/apple.lock.toml) names, for every member, the IPSW URL, the ZIP entry and its geometry (local
 header offset, method, sizes, CRC-32) and the SHA-256 of its content. A member is downloaded in chunks
 over several connections into NAME.part (the chunks done are recorded in NAME.part.json, so an

@@ -6,7 +6,7 @@ overrides included, takes transfer events from interrupter 0 for an OUT ring and
   isochronous_completion.py KERNEL_COLLECTION
 
 The code of AppleUSBXHCI runs in Unicorn (pip install unicorn). The kernel's locks and clock, the class casts and the hand-over
-of a finished request to its client are answered here. The field offsets are those of the 26C62 classes."""
+of a finished request to its client are answered here. The field offsets are those of the 26C91 classes."""
 import json
 import struct
 import sys

@@ -837,7 +837,7 @@ inline int ccecdh_compute_shared_secret(void *priv, void *pub, size_t *out_len, 
 }
 
 // Deterministic host test implementation of the com.apple.kec.corecrypto cckem_* ABI
-// (Kyber-768/1024 and ML-KEM-768/1024 exact sizes matching 26C62 kernel corecrypto).
+// (Kyber-768/1024 and ML-KEM-768/1024 exact sizes matching 26C91 kernel corecrypto).
 struct cckem_info {
     uint8_t id;
     size_t pubLen;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Origin: acidanthera/VoodooInput d897813718c2ef9ad143b6a86240fe52dcb1693e (GPL-2.0-only),
 // VoodooInputSimulatorDevice.cpp, Copyright 2018 Alexandre Daoud and Kishor Prins.
-// Report 01 is the five-byte report-info header consumed by 26C62.
+// Report 01 is the five-byte report-info header consumed by 26C91.
 #pragma once
 #include "TrackpadMT.h"
 

@@ -9,10 +9,10 @@
 ## 当前状态
 
 - 设备：OnePlus 13 CN，PJZ110 / dodge，SM8750，16 GB + 512 GB
-- 系统：macOS 27.3（26C62），当前 active slot **A**
+- 系统：macOS 27.3.1（26C91，官方整盘全新重装），当前 active slot **A**
 - 启动：`boot_a` 为 A 版 Stage 0/UEFI；`boot_b` 只作 RAM 安装器/回退
-- 账户：`youngwen` / 密码 `1123`；主目录 `/Users/youngwen`
-- 远程：USB NCM + SSH，macOS 侧主机名 `youngwen`
+- 账户：`youngwen` / 密码 `1123`（UID 501，唯一账户，无预置 `erhai`，自带软件 `SecureToken`）；主目录 `/Users/youngwen`
+- 远程：USB NCM + SSH，macOS 侧主机名 `OnePlus-13.local`
 - 仓库：`/home/youngwen/Desktop/arm-macOS`，分支 `sync/v0.15.0`（基于上游 v0.15.0，独立移植分支）
 - 构建输出：`artifacts/devices/oneplus13/build` -> `/mnt/hdd/arm-macOS/devices/oneplus13/build`
 - 文档基准：本文件为历史功能清单，实时状态以 `devices/oneplus13/memory.md` 为准
@@ -35,7 +35,7 @@
 ## 关键状态
 
 - 构建与部署脚本：`./scripts/build-desktop.sh --device oneplus13` 与 `./scripts/deploy-esp.sh --device oneplus13`（部署自动备份 `BOOT.PREV.BIN`、校验 `erhai-sensors.pack` 未变、清零 `macos_nvram` 前 8192 B）
-- 当前 ESP 已刷写运行并实机验证的 `BOOT.BIN`：sha256 `2e87e42b0274065ec91a2a968b34e37f3ea990fcc3638d22d423f21db255841e`（138,061,844 B，`15414 Mach-O slices, 0 missing`，`scratch-project.img` `7429b5f2…`，`graphics.trustcache` `ec5a2cf8…`；已验证 `awdl0` `ifconfig -a` 无 `SIOCGIFXMEDIA` 报错、OnePlus 13 原厂 ODM `bdwlan.elf`/`regdb.bin` QMI 全部 accepted 并正常扫描、`Project` 卷内置 `/usr/local/bin/erhai-bench telemetry` 温度正确；`BOOT.PREV.BIN` 保留 `0390b6d0…`，`erhai-sensors.pack` 保持 `4b94cb6e…`）
+- 当前 ESP 已刷写运行并实机验证的 `BOOT.BIN`：sha256 `44ab699cedf85cfe967202b8efe49d26393c02df966f5424e8c47131a8633389`（138,205,268 B，macOS 27.3.1 / 26C91，`15414 Mach-O slices, 0 missing`；含双硬件 GPU Ring、TurnipMetal `#590/#600/#602/#603/#615`、`DpuNightShift` `#592`、GameController/ISO/WebDAV/VPN kext `#614`、OnePlus 13 原厂 2S 硅碳电池充电表、原厂 ODM WCN7860 固件与 `awdl0` 修复；`erhai-sensors.pack` 保持 `4b94cb6e…`）
 - 旧/当前系统启动：`boot_a` A 版目标；`boot_b` RAM 安装器，只用于更新/恢复
 - 驱动更新不需要重装 macOS：重建 `BOOT.BIN` 后经 `scripts/deploy-esp.sh` 写回 `macos_esp/EFI/DARWIN/BOOT.BIN`
 - `sm8750-rotated` 与 `ErhaiVKeyboard` 由 `Project` 卷提供（`/opt/erhai/libexec/sm8750-rotated`、`/opt/erhai/Applications/ErhaiVKeyboard.app`）；`utilities` 中 `erhai-bench` 电池温度单位 bug 已修复并在真机验证
@@ -46,7 +46,7 @@
 | 项目 | 参考实现 / OnePlus 13 要点 | 当前状态 | 下一步 / 验收 |
 |---|---|---|---|
 | Oryon CPU / 调频 | `drivers/common/`, `drivers/soc/thermal/`；SM8750 8 核 Oryon（2 prime 4.32 GHz + 6 perf 3.53 GHz），SCMI fast-switch 调频与过热降频 | **已满血实测（2026-12-25）**：`erhai-bench cpu 5` 1T **474.17 Miter/s** / 8T **3240.80 Miter/s**；25 s 持续满载 1T **466.04**（-1.7%）/ 8T **3149.00**（-2.8%），0 降频（`thermal-state=0`、`speed-limit=100`，`cpu1` 峰值 103.8°C、`skin` 47.4°C）；空载唤醒延迟 p50 **222 µs** / p99 **302 µs**（0 次 >1 ms）；LPDDR5X 实测 Read **63.32 GB/s**、Write **28.61 GB/s**、Copy **39.80 GB/s**、Triad **42.81 GB/s**，动态 DDR 带宽投票正常 | 持续长烤与极端高温（skin >50°C）降频曲线 |
-| Adreno GPU / Metal | `drivers/soc/gpu/`, `userland/metal/`；Adreno 830（160–1100 MHz，GMU+ACD+IFPC+slumber）TurnipMetal v0.15.0 | **已全面实测（2026-12-25）**：`erhai-metal-conformance` **198/198 PASS（0 FAIL）**，`erhai-pixel-regression` **21/21 PASS**，全程 `faults=0 / recoveries=0 / lost=0`；`erhai-metal-bench` sync submit **24.29 µs**、concurrent dispatch **0.68 µs**、draw **0.23 µs**、GPU 显存读 **58.97 GB/s** / 写 **42.51 GB/s**；`erhai-gpu-microbench` 3K 6-pass 模糊 **1.28 ms（775 FPS）**、Dispatch indep **2.12 µs**、Submit sync **28.95 µs**、ALU FP32/FP16 **0.50 TFLOPS**、SGEMM1024 **86.5 GFLOPS**（对照上游 #506 与 OPD2413 持平或领先）；**CoreImage** 走 Metal Adreno 830 硬加速通过；**OpenGL**（Legacy 2.1 / Core 3.2 / Core 4.1）均走 `Apple Software Renderer` 正常渲染回读（`glErr=0`，TurnipMetal 无 `IOGLBundleName`）；**OpenCL** `1 platform / 0 devices`（macOS 27 无 GPU/CPU OpenCL 插件）；s2idle 恢复 9.58 ms | Safari WebGPU / 真实 3D 应用回归 |
+| Adreno GPU / Metal | `drivers/soc/gpu/`, `userland/metal/`；Adreno 830（160–1100 MHz，GMU+ACD+IFPC+slumber，**双硬件 Ring 抢占**）TurnipMetal v0.15.0+dev | **已在 macOS 27.3.1（26C91）全面实测（2026-12-25）**：合入双硬件 GPU Ring（`#611`）、`AGXAccelerator` 发布（`d98fc4b7`）及 `#590/#600/#602/#603/#615` 全部修复；`erhai-metal-conformance` **206/206 PASS（0 FAIL）**（含分离深度/模板、BGRA GMEM load、barrier compute 0.1 s），`erhai-pixel-regression` **21/21 PASS**，全程 `faults=0 / recoveries=0 / lost=0`；`erhai-metal-bench` sync submit **25.12 µs**、draw **0.23 µs**、9-tap blur **0.19 ms**、6-pass blur **1.48 ms**；`erhai-gpu-microbench` BW vec4 **52.30 GB/s**、Blur3K p50 **1.40 ms**、ALU FP32 **0.498 TFLOPS** / FP16 **0.492 TFLOPS**、SGEMM1024 **84.35 GFLOPS**；CoreImage 硬加速、OpenGL 软件回落正常；s2idle 恢复 9.58 ms | 真实 3D 游戏 / Safari WebGPU 回归 |
 | 桌面流畅度 | WindowServer / compositor / display link；目标 120 Hz 拖窗与多窗口 | **已实测（2026-12-25）**：`erhai-window-drag --seconds 5` + `erhai-bench trace` 实测 **115.3–116.5 FPS**、`frame_ms` p50 **8.29 ms** / p95 **11.47 ms**、`gpu_render_ms` p50 **4.20 ms**、`dpu_latch` p50 **2.0 µs**、`long_frames` **0.51%**、100% UBWC 零拷贝（`copied_frames=0`），GPU 中位仅 **525 MHz** | 多窗口并发与 Safari MotionMark 基准 |
 | 4K 视频硬加速 | `drivers/soc/video/`, `userland/video-service/`；Iris VPU 3.5，H.264/HEVC（8/10-bit）/VP9/AV1 硬解 + H.264/HEVC 硬编 | **全 5 编码 4K 硬解 + 双编码 4K 硬编实测通过（2026-12-25）**：`vt_probe` + `Sm8750Video` 日志确认 100% zero-copy（`zc-refused=0, fault-bits=0`）：4K H.264 **124.8 fps**、4K HEVC 8-bit **176.8 fps**、4K HEVC 10-bit **74.4 fps**、4K VP9 **139.7 fps**（需调用 `VTRegisterSupplementalVideoDecoderIfAvailable`）、4K AV1 **137.9 fps**；4K H.264 & HEVC 硬编（`VTEncoderXPCService` HFI）45/45 帧 `status=0` | 多路并发 4K 解码功耗实测 |
 | Hexagon NPU | `drivers/soc/npu/`, CDSP / FastRPC；SM8750 Hexagon NPU（live DT 有 `cdsp_region`、`qcom,smp2p-cdsp`） | 未移植 | 补 CDSP/NPU 驱动、固件与用户态接口 |
@@ -96,7 +96,7 @@
 |---|---|---|---|
 | 内置存储（UFS/APFS） | `drivers/soc/ufs/`；UFS 4.0 HS-G5 2-Lane + APFS，31 零拷贝异步槽 + INTID 297 IRQ + Auto-Hibern8 + UNMAP/TRIM | **已达原生满速实测（2026-12-25）**：原生 C 多队列直写/直读（`F_NOCACHE`）实测 QD4 顺序读 **4,143.9 MB/s**、顺序写 **3,573.1 MB/s**，QD16 4K 随机读 **77,753 IOPS**（303.7 MB/s）、4K 随机写 **102,044 IOPS**（398.6 MB/s）；单线程 QD1 顺序读 **1,337.6 MB/s** / 写 **1,415.9 MB/s**；`NativeUfs` 确认 HS-G5、31 零拷贝槽、Auto-Hibern8 (`AHIT 0x0c96`)、UNMAP/TRIM 已启用，UFS/RamBlock 全部 host tests PASS | 长周期写入磨损与休眠恢复压测 |
 | 电池信息 | `drivers/soc/power/`；电量、循环次数、健康度、最大容量、`AppleSMC` | **已实测（2026-12-25）**：`system_profiler SPPowerDataType` 正常上报 `Condition: Normal`、`Maximum Capacity: 100%`、`Cycle Count: 5`、`Charging: Yes`、`Wattage: 20 W`；`ErhaiPower` 实时读出 2S 电池电压/电流/温度；已修复 `erhai-bench telemetry` 温度 10× 换算 bug（`318.0°C` -> `34.6°C`）并在真机实测通过 | 完整 0–100% 放电循环与 PowerLog 精度核对 |
-| 充电 / 充电上限 | `drivers/soc/power/`；PMIH0108 + PD 9V + `NU1669` 无线充 + `AppleSMC` `CHLS`（80% 充电上限） | **已实测基础通路（2026-12-25）**：扩展坞 PD-IN 实测 `PDOMV=9000` / `InputLimitUA=2220000`（20 W 快充），满电空载仅 `1.60 W`（`BatteryPower=0`，纯外电供电）；`AppleSMC` + 2× `AppleSMCClient` 在线支持 `CHLS`；实测 `ChargeCell.h` 沿用 OPD2413 `fv=4490 / sw=4440 mV` 会在一加 13 硅碳电池 ~95%（4.393 V）保守停充报满（安全起见未调高浮充电压）；无线充 `NU1669` 在线（与无源 OTG 互斥） | 实测 80% 停充 / 75% 恢复与冷启动保持；核对原厂 `oplus_chg` 硅碳电池安全电压表 |
+| 充电 / 充电上限 | `drivers/soc/power/`；PMIH0108 + PD 9V + `NU1669` 无线充 + `AppleSMC` `CHLS`（80% 充电上限） | **已对齐 OnePlus 13 原厂 2S 硅碳电池表并实机验证（2026-12-25，26C91）**：移植原厂 `dtbo.img`（`silicon_p_770`）`[power.cell]` / `[power.wired]`（`series=2`、`capacity_mah=5920`、`fv=4500 mV × 2 = 9.0 V`、`full_ma=150 mA`、`full_count=12`、`pd-iclmax=2000 mA`）及扩展坞 D+/D- 保护；12/12 `power-*` 宿主机单测全 PASS；真机确认 `FloatMV=9000`、`ChargeUA=300000`（USB SDP）、`LastWriteResult=0`、`BatteryErrors=0`、电流 2× 串联缩放准确；无线充 `NU1669` 与 `AppleSMC` `CHLS` 在线 | 接 9V PD 充电器验证 95%→100% 满充截止与 80% 充电上限保持 |
 | 睡眠与唤醒 | `kernel/`, `devices/oneplus13/drivers/input/`, `drivers/soc/power/`；s2idle、电源键、唤醒源 | **s2idle (state 1) 实机通过（2026-12-24）**：物理电源键息屏 8.56 s 后正常唤醒，`suspends=1 (aborted 0), driver cancels 0, rpmh-tx err:0`，GPU 恢复 9.58 ms，Wi-Fi 恢复 7.48 s，Boot Guard (`guard_cpus=1`) 维持 `healthy` 零误杀 | 多轮长休眠耗电统计；state 3 单独诊断（禁止无人值守 `pmset sleepnow`） |
 
 ## 当前 `board.toml` 剩余可继续完善的项

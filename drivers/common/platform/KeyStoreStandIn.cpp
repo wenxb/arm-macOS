@@ -111,7 +111,7 @@ constexpr uint32_t kSelCreateBag = 2, kSelSaveBag = 3, kSelUnloadBag = 4, kSelSe
 constexpr uint32_t kSelLockState = 7, kSelWrapKey = 10, kSelUnwrapKey = 11, kSelUnlockBag = 12, kSelLockBag = 13;
 constexpr uint32_t kSelGetSystem = 14, kSelDeviceState = 17, kSelBagUuid = 23, kSelExtendedDeviceState = 35;
 constexpr uint32_t kSelSetConfig = 30, kSelGetConfig = 31, kSelGeneration = 40, kSelCacheFlow = 160;
-// macOS 26C62 AppleKeyStore.framework uses selector 142 for the read-only internal-state query
+// macOS 26C91 AppleKeyStore.framework uses selector 142 for the read-only internal-state query
 // (same 1-handle / bounded DER state contract as selectors 17 and 35) and selector 150 for a
 // zero-argument system-capability probe.
 constexpr uint32_t kSelInternalState = 142;
@@ -154,9 +154,9 @@ struct ClientRule {
 };
 
 // Entitlement-to-capability policy table (evaluated additively in open(); add rows here without changing structure).
-// Verified against macOS 27.3 (26C62) OS volume:
+// Verified against macOS 27.3.1 (26C91) OS volume:
 //   - access-keychain-keys: secd (UID 501 / root), securityd_system, coreauthd, ctkd
-//   - sik.access (26C62): ctkd, identityservicesd, akd (ref-key selector 43 only; hardware attestation ops rejected)
+//   - sik.access (26C91): ctkd, identityservicesd, akd (ref-key selector 43 only; hardware attestation ops rejected)
 //   - domain.select + config.set.user_uuid (root): matches only /usr/libexec/applekeystored
 //     (excludes keybagd which lacks domain.select, and opendirectoryd/loginwindow/storagekitd which lack config.set.user_uuid)
 //   - BluetoothServices (root): bluetoothd
@@ -1621,7 +1621,7 @@ constexpr uint32_t kAcmCredTypePassphrase = 1;           // kACMCredentialTypePa
 constexpr uint32_t kAcmCredTypeFileVault = 10;           // SecureToken/FileVault credential (BootPolicy / policy 1014)
 constexpr uint32_t kAcmCredVersion = 1;                  // _Util_AllocCredential
 constexpr uint32_t kAcmCredDefaultTag = 0xffffffffu;     // _Util_AllocCredential (+0x0c)
-constexpr uint32_t kAcmPasscodeDataBytes = 28;           // sizeof(ACMCredentialDataPasscodeValidated) in 26C62 ACM
+constexpr uint32_t kAcmPasscodeDataBytes = 28;           // sizeof(ACMCredentialDataPasscodeValidated) in 26C91 ACM
 constexpr uint32_t kAcmPasscodeFlagValidated = 1u << 1;  // bit 1 required by _findValidCredential; bits 0 and 5 clear
 constexpr size_t kAcmPasscodeUuidOff = 12;               // keybagUuid; this call names no keybag, so the user's UUID
 constexpr uint32_t kAcmFvDataBytes = 52;                 // 0x34 payload size for credType 10 (_DeserializeCredential)
@@ -2017,7 +2017,7 @@ constexpr size_t kRefKeyNonceBytes = 16;
 constexpr size_t kRefKeyMacBytes = SHA256_DIGEST_LENGTH;
 constexpr size_t kRefKeyUuidBytes = 16;
 constexpr int64_t kRefKeyVersion = 1;
-// macOS 26C62 CryptoTokenKit aks_key_type values (verified against -[TKLocalSEPRefKey keyType]/[keySize]):
+// macOS 26C91 CryptoTokenKit aks_key_type values (verified against -[TKLocalSEPRefKey keyType]/[keySize]):
 // 4/5 = P-256/compact, 7/8 = P-384/compact, 9/10 = Kyber-768/1024, 13/14 = ML-KEM-768/1024.
 constexpr int64_t kRefKeyTypeEc256 = 4, kRefKeyTypeEc256Compact = 5;
 constexpr int64_t kRefKeyTypeEc384 = 7, kRefKeyTypeEc384Compact = 8;
@@ -3093,7 +3093,7 @@ class AppleKeyStoreUserClient final : public IOUserClient {
 
     // aks_ref_key_* (selector 43): 1 scalar (bag_handle); struct in/out: libaks DER.
     // Supports software P-256 / P-384 and Kyber / ML-KEM oc, osgn, ock, okd, oke, odel, ovk, oskc; rejects attestation.
-    // Resolves the selector 43 keybag scope (matching 26C62 AppleSEPKeyStore ImplicitHandleTranslate +
+    // Resolves the selector 43 keybag scope (matching 26C91 AppleSEPKeyStore ImplicitHandleTranslate +
     // effective_bag_handle_actual): 0 and -3 isolate UID >= 500 to their own unlocked user bag (system 0 for daemons);
     // -6 targets system scope 0 only for callers holding access-keychain-keys (kCapKeys); -2/-uid require caller's bag.
     IOReturn resolveRefKeyScope(uint64_t rawHandle, uint32_t &scopeUidOut) const

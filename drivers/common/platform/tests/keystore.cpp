@@ -289,7 +289,7 @@ int main()
     auto *service = new AppleKeyStore;
     assert(service->init());
 
-    // Real macOS 27.3 caller profiles (verified from 26C62 OS volume).
+    // Real macOS 27.3.1 caller profiles (verified from 26C91 OS volume).
     MockTask loginwindow{true, {"com.apple.keystore.config.set", "com.apple.keystore.console",
                                 "com.apple.keystore.device", "com.apple.keystore.device.smart-card",
                                 "com.apple.keystore.domain.console", "com.apple.keystore.stash.access"}};
@@ -2177,7 +2177,7 @@ int main()
                                  refDict({{"o", derUtf8("ock")}, {"rk", kBlob}, {"pub", derOct(pub256)}}),
                                  out, true) == kAksError);
             }
-            // Invalid 26C62 aks_key_type slots 11 and 12 stay rejected; KEM ops on EC key rejected.
+            // Invalid 26C91 aks_key_type slots 11 and 12 stay rejected; KEM ops on EC key rejected.
             assert(callSel43(ctkd501, -501, refDict({{"o", derUtf8("oc")}, {"kt", derInt(11)}, {"bc", derInt(7)}}),
                              out) == kAksUnsupported);
             assert(callSel43(ctkd501, -501, refDict({{"o", derUtf8("oc")}, {"kt", derInt(12)}, {"bc", derInt(7)}}),
