@@ -31,17 +31,31 @@ struct SurfacePixels {
 };
 
 static constexpr uint64_t surfaceAlign(uint64_t value, uint64_t alignment) { return (value + alignment - 1) / alignment * alignment; }
+
+// UBWC 5.0 layout (SurfacePixels.h): flags for every 16 x 4 pixels, then rows of 16-row tiles.
+struct SurfaceUbwc {
+    uint64_t row, flagsRow, flags, tiles;
+    constexpr uint64_t bytes() const { return flags + tiles; }
+};
+static constexpr SurfaceUbwc surfaceUbwcLayout(uint64_t width, uint64_t height)
+{
+    const uint64_t flagsRow = surfaceAlign(surfaceAlign(width, 16) / 16, 64);
+    const uint64_t flags = surfaceAlign(flagsRow * surfaceAlign(surfaceAlign(height, 4) / 4, 16), 4096);
+    const uint64_t row = surfaceAlign(width * 4, 256);
+    const uint64_t tiles = surfaceAlign(row * surfaceAlign(height, 16), 4096);
+    return {row, flagsRow, flags, tiles};
+}
+static constexpr uint64_t surfaceUbwcBytes(uint64_t width, uint64_t height) { return surfaceUbwcLayout(width, height).bytes(); }
+
 static constexpr SurfacePixels surfacePixels(const SurfacePlane &plane)
 {
     const uint32_t pixels = plane.elementPixels ? plane.elementPixels : 1;
     const uint32_t bytesPerPixel = plane.bytesPerElement % pixels ? 0 : plane.bytesPerElement / pixels;
     const uint64_t rowBytes = plane.width * bytesPerPixel;
     if (plane.compressionType && plane.planes == 1 && bytesPerPixel == 4 && plane.width >= 64 && plane.offset % 4096 == 0) {
-        const uint64_t flagsRow = surfaceAlign(surfaceAlign(plane.width, 16) / 16, 64);
-        const uint64_t flags = surfaceAlign(flagsRow * surfaceAlign(surfaceAlign(plane.height, 4) / 4, 16), 4096);
-        const uint64_t row = surfaceAlign(rowBytes, 256), tiles = surfaceAlign(row * surfaceAlign(plane.height, 16), 4096);
-        if (plane.offset + flags + tiles <= plane.surfaceBytes)
-            return {plane.offset + flags, row, bytesPerPixel, static_cast<uint32_t>(flagsRow), flags};
+        const SurfaceUbwc ubwc = surfaceUbwcLayout(plane.width, plane.height);
+        if (plane.offset + ubwc.bytes() <= plane.surfaceBytes)
+            return {plane.offset + ubwc.flags, ubwc.row, bytesPerPixel, static_cast<uint32_t>(ubwc.flagsRow), ubwc.flags};
     }
     const bool rows = !plane.compressionType || plane.compressionType == SurfaceCompressionAgx;
     return {plane.offset, rows ? plane.bytesPerRow : surfaceAlign(rowBytes, 64), bytesPerPixel, 0, 0};

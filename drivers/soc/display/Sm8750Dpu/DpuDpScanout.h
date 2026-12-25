@@ -70,6 +70,7 @@ struct Plan {
 
 struct Frame {
   uint32_t stride = 0, mappedBytes = 0; // contiguous mapping starting at slotIova(slot), excluding guard pages
+  uint32_t flagsStride = 0, flagsBytes = 0; // compressed UBWC when flagsStride: flags at slotIova, tiles at +flagsBytes
 };
 
 sm8750dpd::Result plan(const Connection &, const Occupancy &, const Budget &, Plan &);
@@ -78,8 +79,9 @@ struct Backend {
   void *context = nullptr;
   bool (*current)(void *, uint64_t) = nullptr;
   bool (*inspect)(void *, Occupancy &, Budget &) = nullptr;
-  bool (*read)(void *, uint32_t, uint32_t &) = nullptr;  // MDP-relative
+  bool (*read)(void *, uint32_t, uint32_t &) = nullptr;  // MDP-relative; MDSS writes use writeMdss
   bool (*write)(void *, uint32_t, uint32_t) = nullptr;
+  bool (*writeMdss)(void *, uint32_t, uint32_t) = nullptr;
   void (*barrier)(void *) = nullptr;
   void (*delayUs)(void *, unsigned) = nullptr;
 

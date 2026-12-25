@@ -344,6 +344,9 @@ public:
     IOReturn surface_layer_unmap(IOMFB::AP::DisplayedData *, unsigned int) override;
     IOReturn set_display_device(unsigned int) override;
     IOReturn set_digital_out_mode(unsigned int, unsigned int) override;
+    IOReturn get_block(task *, unsigned int, unsigned int, unsigned long long const *, unsigned int, unsigned char *,
+                       unsigned long) const override;
+    IOReturn get_block_size(task *, unsigned int, unsigned int *) override;
     IOReturn get_dot_pitch(unsigned int *) override;
     IOReturn get_gamma_table(IOMFBGammaTable *) override;
     IOReturn set_gamma_table(IOMFBGammaTable *) override;
@@ -375,6 +378,7 @@ private:
     // 239x163 mm, about 340 dpi at 3200x2136). macOS offers its HiDPI ("looks like" half the pixels) modes by the density these give.
     uint32_t fWidthMM, fHeightMM;
     static constexpr uint32_t kColorID = 100, kTimingID = 1000;  // AppleParavirtDisplay's IDs of its first color and timing element
+    uint32_t fTimingID = kTimingID;   // the timing element the display runs in (get_block mode block)
 
     bool readFramebuffer();
     bool clean_queue_gated();
@@ -720,6 +724,8 @@ private:
     void pollDpHead();
     bool removeDpHead();
     bool installDpHead(const sm8750dpd::Head &);
+    bool releaseDpHeadResources();
+    bool retimeDpHead(const sm8750dpd::Head &);
     bool runDpJob(const Job &, bool retired);
     void finishPhysicalSwap(bool shown);
     IOReturn queryDpHead(sm8750dpd::Request &);
@@ -1328,14 +1334,11 @@ void NativeGopDisplay::finishPhysicalSwap(bool shown)
     fPendingRelbufAbs = 0;
 }
 
-bool NativeGopDisplay::removeDpHead()
+// Drops everything bound to the head's current raster: queued swaps, in-flight frames, the retained
+// layer surfaces and the scanout buffer. False while the copy thread is still drawing a job; the
+// caller retries on its next poll.
+bool NativeGopDisplay::releaseDpHeadResources()
 {
-    __atomic_store_n(&fDpGeneration, 0ull, __ATOMIC_RELEASE);
-    if (IOLock *const waitLock = __atomic_load_n(&fSwapWaitLock, __ATOMIC_ACQUIRE)) {
-        IOLockLock(waitLock);
-        thread_wakeup(reinterpret_cast<event_t>(&fSwapTimeline));
-        IOLockUnlock(waitLock);
-    }
     IOLockLock(fCopyLock);
     const bool busy = fBusy.serial != 0;
     const Job pending = fSlot.job;
@@ -1368,6 +1371,19 @@ bool NativeGopDisplay::removeDpHead()
     fPanel = {};
     OSSafeReleaseNULL(fRamSurface);
     fScanout = nullptr;
+    return true;
+}
+
+bool NativeGopDisplay::removeDpHead()
+{
+    __atomic_store_n(&fDpGeneration, 0ull, __ATOMIC_RELEASE);
+    if (IOLock *const waitLock = __atomic_load_n(&fSwapWaitLock, __ATOMIC_ACQUIRE)) {
+        IOLockLock(waitLock);
+        thread_wakeup(reinterpret_cast<event_t>(&fSwapTimeline));
+        IOLockUnlock(waitLock);
+    }
+    if (!releaseDpHeadResources())
+        return false;
     fDpState.observe({});
     fPlugged = false;
     fDpRetiming = false;
@@ -1376,6 +1392,53 @@ bool NativeGopDisplay::removeDpHead()
     __atomic_store_n(&fDpPitch, 96u, __ATOMIC_RELAXED);
     hotPlug_notify(0);
     GOPLOG("DP head disconnected\n");
+    return true;
+}
+
+// The stream now runs the requested timing on the same sink. Update the head in place without an
+// unplug/plug cycle: hot-plug notifications make WindowServer re-apply its preferred mode and
+// oscillate between rasters.
+bool NativeGopDisplay::retimeDpHead(const sm8750dpd::Head &head)
+{
+    const bool sameRaster = head.mode.horizontal.active == fDpMode.mode.horizontal.active &&
+                            head.mode.vertical.active == fDpMode.mode.vertical.active;
+    if (!sameRaster) {
+        if (!releaseDpHeadResources())
+            return false;
+        const uint32_t stride = head.mode.horizontal.active * 4;
+        auto *ram = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut,
+                                                               uint64_t(stride) * head.mode.vertical.active, 4096);
+        auto *pixels = ram ? static_cast<uint8_t *>(ram->getBytesNoCopy()) : nullptr;
+        if (!pixels) {
+            OSSafeReleaseNULL(ram);
+            return false;
+        }
+        fRamSurface = ram;
+        fScanout = pixels;
+        fVideo.v_width = head.mode.horizontal.active;
+        fVideo.v_height = head.mode.vertical.active;
+        fVideo.v_rowBytes = stride;
+    }
+    fDpMode = head;
+    fRefreshHz = (head.mode.refresh16_16 + 32768u) >> 16;
+    if (!fRefreshHz)
+        fRefreshHz = 60;
+    fDpState.observe(head);
+    __atomic_store_n(&fDpGeneration, head.generation, __ATOMIC_RELEASE);
+    __atomic_store_n(&fDpPitch, gopdp::dotPitch(head.mode.horizontal.active, head.sink.widthMm), __ATOMIC_RELAXED);
+    fDpRetiming = false;
+    fDpRetimeDeadline = 0;
+    fDpRequestedTiming = head.timingId;
+    if (sameRaster) {
+        setProperty("DPTimingModeId", head.timingId, 32);
+        __atomic_store_n(&fTimingID, head.timingId, __ATOMIC_RELEASE);
+    } else if (!createDisplayAttributes()) {
+        GOPLOG("DP retime %llu: display attributes failed\n", (unsigned long long)head.generation);
+    }
+    GOPLOG("DP retime complete: gen %llu timing %u (%ux%u@%u Hz)\n",
+           (unsigned long long)head.generation, head.timingId,
+           head.mode.horizontal.active, head.mode.vertical.active, fRefreshHz);
+    swap_begin_gated();
     return true;
 }
 
@@ -1432,22 +1495,8 @@ void NativeGopDisplay::pollDpHead()
     const bool live = gopdp::publishable(head);
     if (fPlugged && fDpRetiming) {
         const uint64_t now = mach_absolute_time();
-        if (live && head.generation != dpGeneration() &&
-            head.sink == fDpMode.sink &&
-            head.mode.horizontal.active == fDpMode.mode.horizontal.active &&
-            head.mode.vertical.active == fDpMode.mode.vertical.active) {
-            fDpMode = head;
-            fRefreshHz = (head.mode.refresh16_16 + 32768u) >> 16;
-            if (!fRefreshHz) fRefreshHz = 60;
-            fDpState.observe(head);
-            __atomic_store_n(&fDpGeneration, head.generation, __ATOMIC_RELEASE);
-            fDpRetiming = false;
-            fDpRetimeDeadline = 0;
-            setProperty("DPTimingModeId", head.timingId, 32);
-            GOPLOG("DP retime complete: gen %llu timing %u (%ux%u@%u Hz)\n",
-                   (unsigned long long)head.generation, head.timingId,
-                   head.mode.horizontal.active, head.mode.vertical.active, fRefreshHz);
-            swap_begin_gated();
+        if (live && head.generation != dpGeneration() && head.sink == fDpMode.sink) {
+            retimeDpHead(head);   // false: copy thread busy, retried on the next poll
             return;
         }
         if (now < fDpRetimeDeadline)
@@ -1478,6 +1527,7 @@ void NativeGopDisplay::pollDpHead()
 }
 
 static void invalidateRows(const gopcompose::RowSource &, int64_t x0, int64_t x1, int64_t y0, int64_t y1);
+static void invalidateForRead(const uint8_t *start, uint64_t length, bool barrier = true);
 
 bool NativeGopDisplay::runDpJob(const Job &job, bool retired)
 {
@@ -1497,83 +1547,131 @@ bool NativeGopDisplay::runDpJob(const Job &job, bool retired)
     gopcompose::RowSource baseRows{}, cursorRows{};
     Mapped baseMap{}, cursorMap{};
     const bool showCursor = cursor && !onPanel.empty();
-    if (!fScanout || !ensureBuffers() || width > fBufWidth ||
-        (base && !openSource(base, &baseRows, &baseMap, true)) ||
-        (showCursor && !openSource(cursor, &cursorRows, &cursorMap, false))) {
-        if (fPresented < 3)
-            GOPLOG("DP job prep failed: scanout=%u bufW=%llu w=%u base=%u cur=%u\n",
-                   fScanout != nullptr ? 1u : 0u, (unsigned long long)fBufWidth, width,
-                   base != nullptr ? 1u : 0u, showCursor ? 1u : 0u);
-        return false;
-    }
-    const auto geometry = base ? gopscale::resolve(job.geometry, baseRows.width, baseRows.height, width, height)
-                               : gopcompose::BaseGeometry{};
-    const bool scaled = base && !gopscale::identity(geometry, baseRows.width, baseRows.height, width, height);
-    if (baseMap.cached)
-        invalidateRows(baseRows, 0, baseRows.width, 0, baseRows.height);
-    if (cursorMap.cached)
-        invalidateRows(cursorRows, onPanel.x - overlay.x, onPanel.right() - overlay.x,
-                       onPanel.y - overlay.y, onPanel.bottom() - overlay.y);
-    __asm__ volatile("dsb sy" ::: "memory");
-
-    const uint32_t stride = uint32_t(fVideo.v_rowBytes);
-    const size_t rowBytes = size_t(width) * 4;
-    if (!scaled && base && baseRows.format == gopcompose::kFormatBGRA) {
-        if (!showCursor && baseRows.rowBytes == stride) {
-            memcpy(fScanout, baseRows.bytes, size_t(height) * stride);
-        } else {
-            const int32_t curTop = showCursor ? onPanel.y : -1;
-            const int32_t curBot = showCursor ? onPanel.bottom() : -1;
-            for (uint32_t y = 0; y < height; ++y) {
-                const uint8_t *srcRow = baseRows.bytes + size_t(y) * baseRows.rowBytes;
-                uint8_t *dstRow = fScanout + size_t(y) * stride;
-                if (showCursor && int32_t(y) >= curTop && int32_t(y) < curBot) {
-                    memcpy(fLine, srcRow, rowBytes);
-                    gopcompose::blendOverlayRow(fLine, fOverlayRow, int32_t(y), 0, int32_t(width), &cursorRows, overlay, onPanel);
-                    memcpy(dstRow, fLine, rowBytes);
-                } else {
-                    memcpy(dstRow, srcRow, rowBytes);
-                }
-            }
+    sm8750dpd::Pixels pixels{};
+    bool cached = false;
+    if (base && compressed(base)) {
+        // Compose cannot read UBWC tiles; hand the whole frame to the DPU's UBWC decoder.
+        const SurfacePixels plane = planePixels(base, 0);
+        const uint64_t baseW = ioSurfaceWidth(base), baseH = ioSurfaceHeight(base);
+        const SurfaceUbwc layout = surfaceUbwcLayout(baseW, baseH);
+        IOMemoryDescriptor *memory = ioSurfaceMemory(base);
+        const auto geometry = gopscale::resolve(job.geometry, uint32_t(baseW), uint32_t(baseH), width, height);
+        const uint64_t flagsStart = plane.offset >= plane.flagsBytes ? plane.offset - plane.flagsBytes : ~0ull;
+        if (!memory || showCursor || plane.bytesPerPixel != 4 ||
+            ioSurfacePlaneWidth(base, 0) != baseW || ioSurfacePlaneHeight(base, 0) != baseH ||
+            baseW != width || baseH != height ||
+            !gopscale::identity(geometry, uint32_t(baseW), uint32_t(baseH), width, height) ||
+            plane.bytesPerRow != layout.row || plane.flagsBytesPerRow != layout.flagsRow ||
+            plane.flagsBytes != layout.flags || flagsStart == ~0ull ||
+            flagsStart > memory->getLength() || layout.bytes() > memory->getLength() - flagsStart ||
+            layout.bytes() > UINT32_MAX || layout.flags > UINT32_MAX || layout.flagsRow > UINT32_MAX) {
+            static unsigned refused;
+            if (refused++ < 8)
+                GOPLOG("a compressed frame %llux%llu format %#x row %llu flags %llu/%llu offset %llu cursor=%u is not flipped\n",
+                       (unsigned long long)baseW, (unsigned long long)baseH, ioSurfacePixelFormat(base),
+                       (unsigned long long)plane.bytesPerRow, (unsigned long long)plane.flagsBytes,
+                       (unsigned long long)plane.flagsBytesPerRow, (unsigned long long)flagsStart, showCursor ? 1u : 0u);
+            return false;
+        }
+        const uint8_t *bytes = surfaceBytes(base, memory, &cached);
+        if (!bytes) {
+            GOPLOG("cannot map a compressed %llux%llu frame\n", (unsigned long long)baseW, (unsigned long long)baseH);
+            return false;
+        }
+        const uint8_t *flags = bytes + flagsStart;
+        if (cached)
+            invalidateForRead(flags, layout.bytes(), true);
+        pixels = {flags, uint32_t(layout.row), uint32_t(layout.bytes()),
+                  uint32_t(layout.flagsRow), uint32_t(layout.flags), width, height};
+        static uint64_t loggedLayout;
+        static unsigned layouts;
+        const uint64_t nowLayout = uint64_t(pixels.stride) << 32 | pixels.flagsStride;
+        if (nowLayout != loggedLayout && layouts++ < 8) {
+            loggedLayout = nowLayout;
+            GOPLOG("DP compressed frame %ux%u stride=%u flagsStride=%u flags=%u bytes=%u\n", width, height,
+                   pixels.stride, pixels.flagsStride, pixels.flagsBytes, pixels.bytes);
         }
     } else {
-        uint32_t *scaleRows = nullptr;
-        gopscale::Axis *xmap = nullptr;
-        const uint64_t scaleBytes = scaled ? uint64_t(baseRows.width) * 8 : 0;
-        const uint64_t mapBytes = scaled ? uint64_t(width) * sizeof(gopscale::Axis) : 0;
-        gopscale::Rows scaleCache{};
-        if (scaled) {
-            scaleRows = static_cast<uint32_t *>(IOMalloc(scaleBytes));
-            xmap = static_cast<gopscale::Axis *>(IOMalloc(mapBytes));
-            if (!scaleRows || !xmap) {
-                if (scaleRows) IOFree(scaleRows, scaleBytes);
-                if (xmap) IOFree(xmap, mapBytes);
-                return false;
-            }
-            scaleCache.a = scaleRows;
-            scaleCache.b = scaleRows + baseRows.width;
-            for (int32_t x = 0; x < int32_t(width); ++x)
-                if (x >= geometry.destination.x && x < geometry.destination.right())
-                    xmap[x] = gopscale::axis(x, geometry.destination.x, geometry.destination.w, geometry.source.x, geometry.source.w);
+        if (!fScanout || !ensureBuffers() || width > fBufWidth ||
+            (base && !openSource(base, &baseRows, &baseMap, true)) ||
+            (showCursor && !openSource(cursor, &cursorRows, &cursorMap, false))) {
+            if (fPresented < 3)
+                GOPLOG("DP job prep failed: scanout=%u bufW=%llu w=%u base=%u cur=%u\n",
+                       fScanout != nullptr ? 1u : 0u, (unsigned long long)fBufWidth, width,
+                       base != nullptr ? 1u : 0u, showCursor ? 1u : 0u);
+            return false;
         }
-        for (uint32_t y = 0; y < height; ++y) {
-            if (job.displayGeneration != dpGeneration()) {
-                if (scaleRows) IOFree(scaleRows, scaleBytes);
-                if (xmap) IOFree(xmap, mapBytes);
-                return false;
-            }
-            if (scaled) {
-                gopscale::row(fLine, fRow, int32_t(y), 0, int32_t(width), baseRows, geometry, xmap, scaleCache, *fTables);
+        const auto geometry = base ? gopscale::resolve(job.geometry, baseRows.width, baseRows.height, width, height)
+                                   : gopcompose::BaseGeometry{};
+        const bool scaled = base && !gopscale::identity(geometry, baseRows.width, baseRows.height, width, height);
+        if (baseMap.cached)
+            invalidateRows(baseRows, 0, baseRows.width, 0, baseRows.height);
+        if (cursorMap.cached)
+            invalidateRows(cursorRows, onPanel.x - overlay.x, onPanel.right() - overlay.x,
+                           onPanel.y - overlay.y, onPanel.bottom() - overlay.y);
+        __asm__ volatile("dsb sy" ::: "memory");
+
+        const uint32_t stride = uint32_t(fVideo.v_rowBytes);
+        const size_t rowBytes = size_t(width) * 4;
+        if (!scaled && base && baseRows.format == gopcompose::kFormatBGRA) {
+            if (!showCursor && baseRows.rowBytes == stride) {
+                memcpy(fScanout, baseRows.bytes, size_t(height) * stride);
             } else {
-                const uint32_t count = gopcompose::readBaseSpan(fLine, fRow, int32_t(y), 0, int32_t(width), base ? &baseRows : nullptr);
-                gopcompose::convertBaseSpan(fLine, fRow, 0, int32_t(width), count, base ? &baseRows : nullptr, *fTables);
+                const int32_t curTop = showCursor ? onPanel.y : -1;
+                const int32_t curBot = showCursor ? onPanel.bottom() : -1;
+                for (uint32_t y = 0; y < height; ++y) {
+                    const uint8_t *srcRow = baseRows.bytes + size_t(y) * baseRows.rowBytes;
+                    uint8_t *dstRow = fScanout + size_t(y) * stride;
+                    if (showCursor && int32_t(y) >= curTop && int32_t(y) < curBot) {
+                        memcpy(fLine, srcRow, rowBytes);
+                        gopcompose::blendOverlayRow(fLine, fOverlayRow, int32_t(y), 0, int32_t(width), &cursorRows, overlay, onPanel);
+                        memcpy(dstRow, fLine, rowBytes);
+                    } else {
+                        memcpy(dstRow, srcRow, rowBytes);
+                    }
+                }
             }
-            if (showCursor)
-                gopcompose::blendOverlayRow(fLine, fOverlayRow, int32_t(y), 0, int32_t(width), &cursorRows, overlay, onPanel);
-            memcpy(fScanout + size_t(y) * stride, fLine, rowBytes);
+        } else {
+            uint32_t *scaleRows = nullptr;
+            gopscale::Axis *xmap = nullptr;
+            const uint64_t scaleBytes = scaled ? uint64_t(baseRows.width) * 8 : 0;
+            const uint64_t mapBytes = scaled ? uint64_t(width) * sizeof(gopscale::Axis) : 0;
+            gopscale::Rows scaleCache{};
+            if (scaled) {
+                scaleRows = static_cast<uint32_t *>(IOMalloc(scaleBytes));
+                xmap = static_cast<gopscale::Axis *>(IOMalloc(mapBytes));
+                if (!scaleRows || !xmap) {
+                    if (scaleRows) IOFree(scaleRows, scaleBytes);
+                    if (xmap) IOFree(xmap, mapBytes);
+                    return false;
+                }
+                scaleCache.a = scaleRows;
+                scaleCache.b = scaleRows + baseRows.width;
+                for (int32_t x = 0; x < int32_t(width); ++x)
+                    if (x >= geometry.destination.x && x < geometry.destination.right())
+                        xmap[x] = gopscale::axis(x, geometry.destination.x, geometry.destination.w, geometry.source.x, geometry.source.w);
+            }
+            for (uint32_t y = 0; y < height; ++y) {
+                if (job.displayGeneration != dpGeneration()) {
+                    if (scaleRows) IOFree(scaleRows, scaleBytes);
+                    if (xmap) IOFree(xmap, mapBytes);
+                    return false;
+                }
+                if (scaled) {
+                    gopscale::row(fLine, fRow, int32_t(y), 0, int32_t(width), baseRows, geometry, xmap, scaleCache, *fTables);
+                } else {
+                    const uint32_t count = gopcompose::readBaseSpan(fLine, fRow, int32_t(y), 0, int32_t(width), base ? &baseRows : nullptr);
+                    gopcompose::convertBaseSpan(fLine, fRow, 0, int32_t(width), count, base ? &baseRows : nullptr, *fTables);
+                }
+                if (showCursor)
+                    gopcompose::blendOverlayRow(fLine, fOverlayRow, int32_t(y), 0, int32_t(width), &cursorRows, overlay, onPanel);
+                memcpy(fScanout + size_t(y) * stride, fLine, rowBytes);
+            }
+            if (scaleRows) IOFree(scaleRows, scaleBytes);
+            if (xmap) IOFree(xmap, mapBytes);
         }
-        if (scaleRows) IOFree(scaleRows, scaleBytes);
-        if (xmap) IOFree(xmap, mapBytes);
+        cached = baseMap.cached;
+        pixels = {fScanout, stride, stride * height};
     }
     if (!fDpPort) {
         if (auto *match = IOService::serviceMatching("Sm8750Dp")) {
@@ -1584,7 +1682,6 @@ bool NativeGopDisplay::runDpJob(const Job &job, bool retired)
     if (!fDpPort)
         return false;
     const uint64_t submitStart = mach_absolute_time();
-    sm8750dpd::Pixels pixels{fScanout, stride, stride * height};
     sm8750dpd::Request request{.action = sm8750dpd::Action::present, .generation = job.displayGeneration};
     const bool logThis = fPresented < 3 || fPresented == 9 || fPresented == 29 || fPresented == 119;
     for (unsigned attempt = 0; attempt < 25 && job.displayGeneration == dpGeneration(); ++attempt) {
@@ -1596,7 +1693,7 @@ bool NativeGopDisplay::runDpJob(const Job &job, bool retired)
                 absolutetime_to_nanoseconds(mach_absolute_time() - submitStart, &submitNs);
                 GOPLOG("DP submit #%llu gen=%llu %ux%u cached=%u copy=%llu us submit=%llu us io=%#x res=%u\n",
                        (unsigned long long)(fPresented + 1), (unsigned long long)job.displayGeneration,
-                       width, height, baseMap.cached ? 1u : 0u,
+                       width, height, cached ? 1u : 0u,
                        (unsigned long long)(copyNs / 1000ull), (unsigned long long)(submitNs / 1000ull),
                        unsigned(result), unsigned(request.result));
             }
@@ -3345,7 +3442,7 @@ const uint8_t *NativeGopDisplay::surfaceBytes(IOSurface *surface, IOMemoryDescri
 // read-only mapping takes it; this kernel is not built IO-coherent, so IOKit's incoherent-IO flush would be a set/way flush of the
 // whole cache above its bulk size). Lines this alias never dirtied are only dropped; the next loads fetch what memory holds. It runs
 // after the job's fence wait, over exactly the rows (or row spans) the job reads; one barrier after the last range.
-static void invalidateForRead(const uint8_t *start, uint64_t length, bool barrier = true)
+static void invalidateForRead(const uint8_t *start, uint64_t length, bool barrier)
 {
     uint64_t ctr;
     __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
@@ -4162,6 +4259,9 @@ static bool appendTiming(OSArray *timings, OSArray *colors, uint32_t id, uint32_
     return ok;
 }
 
+// sRGB / ITU-R BT.709 primaries (16.16) for external DisplayPort displays.
+static constexpr uint32_t kSrgbPrimaries[8] = {41943, 21627, 19661, 39322, 9830, 3932, 20493, 21561};
+
 // IOAV Default RGB (16) uses the panel primaries. ColorSync builds the display profile from DisplayAttributes.
 bool NativeGopDisplay::createDisplayAttributes()
 {
@@ -4178,15 +4278,27 @@ bool NativeGopDisplay::createDisplayAttributes()
         return false;
     }
     uint32_t width = static_cast<uint32_t>(fVideo.v_width), height = static_cast<uint32_t>(fVideo.v_height);
+    // External displays describe themselves in sRGB/BT.709; NativeFormat is the preferred (first) EDID raster.
+    uint32_t nativeW = width, nativeH = height;
+    if (fPhysical && fDpMode.generation && fDpMode.modeCount) {
+        if (fDpMode.modes[0].horizontal.active && fDpMode.modes[0].vertical.active) {
+            nativeW = fDpMode.modes[0].horizontal.active;
+            nativeH = fDpMode.modes[0].vertical.active;
+        }
+    }
     bool done = false;
     OSDictionary *attributes = OSDictionary::withCapacity(16), *product = OSDictionary::withCapacity(8);
     OSDictionary *chromaticity = OSDictionary::withCapacity(3);
-    OSDictionary *whitePoint = point(sm8750dpu::kPanelWhiteX, sm8750dpu::kPanelWhiteY);
+    const uint32_t whiteX = fPhysical ? kSrgbPrimaries[6] : sm8750dpu::kPanelWhiteX;
+    const uint32_t whiteY = fPhysical ? kSrgbPrimaries[7] : sm8750dpu::kPanelWhiteY;
+    OSDictionary *whitePoint = point(whiteX, whiteY);
     OSDictionary *transport = OSDictionary::withCapacity(2), *sourceLimits = OSDictionary::withCapacity(5);
     OSDictionary *scalingLimits = OSDictionary::withCapacity(2), *numLayers = OSDictionary::withCapacity(1);
     const unsigned timingCap = fPhysical ? (fDpMode.modeCount ? fDpMode.modeCount : 1u) : (fDynamicRefresh ? 2u : 1u);
     OSArray *colors = OSArray::withCapacity(1), *timings = OSArray::withCapacity(timingCap), *timingColors = OSArray::withCapacity(1);
-    OSObject *color = ioavColorWithCapabilities(2, 8, 0, 0, 0, 16, false, nullptr, nullptr, nullptr, nullptr);
+    // External DisplayPort says ITU-R BT.709 (1): with IOAV Default RGB (16) macOS 27.3 draws a non-main display into
+    // two-plane 'b3a8' surfaces the DPU cannot flip, and ColorSync builds a wrong profile (blurry text).
+    OSObject *color = ioavColorWithCapabilities(2, 8, 0, 0, 0, fPhysical ? 1 : 16, false, nullptr, nullptr, nullptr, nullptr);
     do {
         if (!attributes || !product || !chromaticity || !whitePoint || !transport || !sourceLimits || !scalingLimits || !numLayers || !colors ||
             !timings || !timingColors || !color)
@@ -4254,30 +4366,53 @@ bool NativeGopDisplay::createDisplayAttributes()
                   appendNumber(product, "WeekOfManufacture", 1) && appendNumber(product, "YearOfManufacture", 2025)))
                 break;
         }
-        if (!(appendDictionary(chromaticity, "Red", point(sm8750dpu::kPanelRedX, sm8750dpu::kPanelRedY)) &&
-              appendDictionary(chromaticity, "Green", point(sm8750dpu::kPanelGreenX, sm8750dpu::kPanelGreenY)) &&
-              appendDictionary(chromaticity, "Blue", point(sm8750dpu::kPanelBlueX, sm8750dpu::kPanelBlueY))))
+        if (!(appendDictionary(chromaticity, "Red", point(fPhysical ? kSrgbPrimaries[0] : sm8750dpu::kPanelRedX,
+                                                           fPhysical ? kSrgbPrimaries[1] : sm8750dpu::kPanelRedY)) &&
+              appendDictionary(chromaticity, "Green", point(fPhysical ? kSrgbPrimaries[2] : sm8750dpu::kPanelGreenX,
+                                                             fPhysical ? kSrgbPrimaries[3] : sm8750dpu::kPanelGreenY)) &&
+              appendDictionary(chromaticity, "Blue", point(fPhysical ? kSrgbPrimaries[4] : sm8750dpu::kPanelBlueX,
+                                                            fPhysical ? kSrgbPrimaries[5] : sm8750dpu::kPanelBlueY))))
             break;
         if (!appendNumber(whitePoint, "Gamma", 144179))   // 2.2
             break;
         if (!(attributes->setObject("SupportsPQEOTF", kOSBooleanFalse) && attributes->setObject("ProductAttributes", product) &&
-              attributes->setObject("Chromaticity", chromaticity) && attributes->setObject("DefaultColorSpaceIsSRGB", kOSBooleanFalse) &&
+              attributes->setObject("Chromaticity", chromaticity) &&
+              attributes->setObject("DefaultColorSpaceIsSRGB", fPhysical ? kOSBooleanTrue : kOSBooleanFalse) &&
               attributes->setObject("DefaultWhitePoint", whitePoint) && attributes->setObject("SupportsStandby", kOSBooleanTrue) &&
               appendNumber(attributes, "ContinuousFrequencySupport", 3) &&
               appendNumber(attributes, "MaxHorizontalImageSize", (fWidthMM + 5) / 10) &&
               appendNumber(attributes, "MaxVerticalImageSize", (fHeightMM + 5) / 10) &&
-              appendNumber(attributes, "NativeFormatHorizontalPixels", width) && appendNumber(attributes, "NativeFormatVerticalPixels", height) &&
-              appendNumber(attributes, "PreciseAspectRatio", (static_cast<uint64_t>(width) << 16) / height)))
+              appendNumber(attributes, "NativeFormatHorizontalPixels", nativeW) &&
+              appendNumber(attributes, "NativeFormatVerticalPixels", nativeH) &&
+              appendNumber(attributes, "PreciseAspectRatio", (static_cast<uint64_t>(nativeW) << 16) / nativeH)))
             break;
         if (!(appendString(transport, "Upstream", "Other") && appendString(transport, "Downstream", "Other")))
             break;
-        const uint64_t maxSrcTotal = fPhysical ? 0ull : uint64_t(sm8750dpu::kRenderMaxWidth) * sm8750dpu::kRenderMaxHeight;
+        // Largest raster over the published modes bounds a frame's source; the external DPU pipes do not scale,
+        // so advertising 1/1 keeps WindowServer from synthesizing blurred scaled modes.
+        uint32_t srcW = sm8750dpu::kRenderMaxWidth, srcH = sm8750dpu::kRenderMaxHeight;
+        if (fPhysical) {
+            srcW = width;
+            srcH = height;
+            if (fDpMode.generation && fDpMode.modeCount) {
+                uint32_t maxW = 0, maxH = 0;
+                for (unsigned i = 0; i < fDpMode.modeCount && i < sm8750dpd::kMaxHeadModes; ++i) {
+                    const auto &m = fDpMode.modes[i];
+                    if (m.horizontal.active > maxW) maxW = m.horizontal.active;
+                    if (m.vertical.active > maxH) maxH = m.vertical.active;
+                }
+                if (maxW && maxH) {
+                    srcW = maxW;
+                    srcH = maxH;
+                }
+            }
+        }
+        const uint64_t maxSrcTotal = uint64_t(srcW) * srcH;
         if (!(appendNumber(sourceLimits, "MaxSrcBufferWidth", 16384) && appendNumber(sourceLimits, "MaxSrcBufferHeight", 16384) &&
               appendNumber(sourceLimits, "MaxSrcRectWidth", 8192) && appendNumber(sourceLimits, "MaxSrcRectTotal", maxSrcTotal) &&
               appendNumber(sourceLimits, "IOMFBMaxCompressedSizeInBytes", 0)))
             break;
-        if (!fPhysical) {
-            // One flattened desktop canvas is handed to IOMFB and split across the four VIG pipes by Sm8750Dpu.
+        {
             OSArray *pipeWidths = OSArray::withCapacity(4), *pipeHeights = OSArray::withCapacity(4);
             if (!pipeWidths || !pipeHeights) {
                 OSSafeReleaseNULL(pipeWidths);
@@ -4285,8 +4420,8 @@ bool NativeGopDisplay::createDisplayAttributes()
                 break;
             }
             for (unsigned i = 0; i < 4; ++i) {
-                const uint32_t pw = i == 0 ? sm8750dpu::kRenderMaxWidth : (i == 1 && fHwCursor) ? 512u : 0u;
-                const uint32_t ph = i == 0 ? sm8750dpu::kRenderMaxHeight : (i == 1 && fHwCursor) ? 512u : 0u;
+                const uint32_t pw = i == 0 ? srcW : (i == 1 && fHwCursor) ? 512u : 0u;
+                const uint32_t ph = i == 0 ? srcH : (i == 1 && fHwCursor) ? 512u : 0u;
                 OSNumber *w = OSNumber::withNumber(pw, 32);
                 OSNumber *h = OSNumber::withNumber(ph, 32);
                 if (w) pipeWidths->setObject(w);
@@ -4302,7 +4437,9 @@ bool NativeGopDisplay::createDisplayAttributes()
             if (!pipeLimits)
                 break;
         }
-        if (!(appendNumber(scalingLimits, "RGBLayer_MinScaleFraction", 4) && appendNumber(scalingLimits, "RGBLayer_MaxScale", 4)))
+        const uint32_t scaleLimit = fPhysical ? 1u : 4u;
+        if (!(appendNumber(scalingLimits, "RGBLayer_MinScaleFraction", scaleLimit) &&
+              appendNumber(scalingLimits, "RGBLayer_MaxScale", scaleLimit)))
             break;
         // Expose Layer 1 for the hardware cursor (<= 512x512, matching DpuCursor::kMaxDim) while keeping general RGB/YUV multi-plane off.
         const uint32_t maxLayers = (!fPhysical && fHwCursor) ? 2u : 1u;
@@ -4416,17 +4553,24 @@ IOReturn NativeGopDisplay::set_digital_out_mode(unsigned int colorID, unsigned i
         }
         if (!chosen)
             return kIOReturnBadArgument;
-        at<uint32_t>(this, kDisplayWidth) = static_cast<uint32_t>(fVideo.v_width);
-        at<uint32_t>(this, kDisplayHeight) = static_cast<uint32_t>(fVideo.v_height);
-        setProperty("DisplayWidth", fVideo.v_width, 32);
-        setProperty("DisplayHeight", fVideo.v_height, 32);
+        const uint32_t newW = chosen->horizontal.active ? chosen->horizontal.active : static_cast<uint32_t>(fVideo.v_width);
+        const uint32_t newH = chosen->vertical.active ? chosen->vertical.active : static_cast<uint32_t>(fVideo.v_height);
+        at<uint32_t>(this, kDisplayWidth) = newW;
+        at<uint32_t>(this, kDisplayHeight) = newH;
+        setProperty("DisplayWidth", newW, 32);
+        setProperty("DisplayHeight", newH, 32);
         if (!setProperty("DPTimingModeId", timingID, 32))
             return kIOReturnNoResources;
+        __atomic_store_n(&fTimingID, timingID, __ATOMIC_RELEASE);
         const uint32_t newHz = (chosen->refresh16_16 + 32768u) >> 16;
         if (newHz)
             __atomic_store_n(&fRefreshHz, newHz, __ATOMIC_RELEASE);
+        // A pending switch already asked Sm8750Dp for this timing; repeating the request would only
+        // make it drain and reconnect the stream again.
+        const bool alreadyRequested = fDpRetiming && timingID == fDpRequestedTiming;
         fDpRequestedTiming = timingID;
-        if (fPlugged && fDpMode.generation && timingID != fDpMode.timingId) {
+        if (fPlugged && fDpMode.generation && !alreadyRequested &&
+            (timingID != fDpMode.timingId || fDpRetiming)) {
             if (!fDpPort) {
                 if (auto *match = IOService::serviceMatching("Sm8750Dp")) {
                     fDpPort = IOService::copyMatchingService(match);
@@ -4434,6 +4578,9 @@ IOReturn NativeGopDisplay::set_digital_out_mode(unsigned int colorID, unsigned i
                 }
             }
             if (fDpPort) {
+                // Sm8750Dp drains and reconnects the stream at the requested timing (same raster: retime
+                // in place; different raster: new INTF_0 geometry). pollDpHead updates this head in place
+                // when the new generation appears, keeping the display attached throughout.
                 uint64_t graceAbs = 0;
                 nanoseconds_to_absolutetime(3000000000ull, &graceAbs);
                 fDpRetiming = true;
@@ -4441,8 +4588,8 @@ IOReturn NativeGopDisplay::set_digital_out_mode(unsigned int colorID, unsigned i
                 const IOReturn rc = fDpPort->callPlatformFunction(sm8750dpd::kModeFunction, false,
                                                                   reinterpret_cast<void *>(uintptr_t(timingID)),
                                                                   nullptr, nullptr, nullptr);
-                GOPLOG("set_digital_out_mode: DP timing %u -> %u (%u Hz) rc=%#x\n",
-                       fDpMode.timingId, timingID, newHz, unsigned(rc));
+                GOPLOG("set_digital_out_mode: DP timing %u -> %u (%ux%u@%u Hz) rc=%#x\n",
+                       fDpMode.timingId, timingID, newW, newH, newHz, unsigned(rc));
                 if (rc != kIOReturnSuccess) {
                     fDpRetiming = false;
                     fDpRetimeDeadline = 0;
@@ -4468,6 +4615,7 @@ IOReturn NativeGopDisplay::set_digital_out_mode(unsigned int colorID, unsigned i
     setProperty("DisplayHeight", fVideo.v_height, 32);
     if (!setProperty("DPTimingModeId", timingID, 32))
         return kIOReturnNoResources;
+    __atomic_store_n(&fTimingID, timingID, __ATOMIC_RELEASE);
     if (fDynamicRefresh) {
         const uint32_t prevHz = __atomic_load_n(&fRefreshHz, __ATOMIC_RELAXED);
         const uint32_t div = targetHz ? (fPanelNativeHz / targetHz) : 1u;
@@ -4483,6 +4631,30 @@ IOReturn NativeGopDisplay::set_digital_out_mode(unsigned int colorID, unsigned i
     }
     if (fDpuNightShift)
         nightShiftCall("Sm8750DpuNightShiftModeSet");
+    return kIOReturnSuccess;
+}
+
+// IOMobileFramebufferGetDigitalOutMode's block (0x41): WindowServer asks for the color and timing element in effect as
+// a display wakes; without an answer it reverts to the highest-scoring timing.
+IOReturn NativeGopDisplay::get_block_size(task *, unsigned int block, unsigned int *bytes)
+{
+    if (block != goprefresh::kModeBlock)
+        return kIOReturnUnsupported;
+    if (!bytes)
+        return kIOReturnBadArgument;
+    *bytes = sizeof(goprefresh::ModeBlock);
+    return kIOReturnSuccess;
+}
+
+IOReturn NativeGopDisplay::get_block(task *, unsigned int block, unsigned int offset, unsigned long long const *, unsigned int,
+                                     unsigned char *out, unsigned long bytes) const
+{
+    const goprefresh::ModeBlock mode = {0, kColorID, __atomic_load_n(&fTimingID, __ATOMIC_ACQUIRE), {}};
+    if (block != goprefresh::kModeBlock)
+        return kIOReturnUnsupported;
+    if (!out || offset || bytes != sizeof mode)
+        return kIOReturnBadArgument;
+    memcpy(out, &mode, sizeof mode);
     return kIOReturnSuccess;
 }
 

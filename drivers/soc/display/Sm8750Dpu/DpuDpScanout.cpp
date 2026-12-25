@@ -7,6 +7,8 @@
 #include "DpuBandwidth.h"
 #include "DpuSmmu.h"
 #include "DpuSurvey.h"
+#include "DpuUbwc.h"
+#include "SurfacePixels.h"
 #include "../../dp/DpExternalModes.h"
 
 namespace sm8750dpu::dp {
@@ -142,8 +144,14 @@ bool makeVote(const Connection &c, const Budget &b, Plan &p)
 
 bool validFrame(Frame f, const Plan &p)
 {
-  return f.stride >= p.width * 4 && f.stride <= UINT16_MAX && !(f.stride & 63u) &&
-         f.mappedBytes <= kMaxPages * kDmaPage && uint64_t(f.stride) * p.height <= f.mappedBytes;
+  if (!f.stride || f.stride > UINT16_MAX || (f.stride & 63u) || f.mappedBytes > kMaxPages * kDmaPage) return false;
+  if (f.flagsStride) {
+    if (p.path.count != 1) return false; // tile addressing has no per-pipe crop
+    const SurfaceUbwc layout = surfaceUbwcLayout(p.width, p.height);
+    return f.stride == layout.row && f.flagsStride == layout.flagsRow && !(f.flagsStride & 63u) &&
+           f.flagsStride <= UINT16_MAX && f.flagsBytes == layout.flags && layout.bytes() <= f.mappedBytes;
+  }
+  return f.stride >= p.width * 4 && uint64_t(f.stride) * p.height <= f.mappedBytes;
 }
 
 uint32_t fetchMask(const Pipeline &path)
@@ -168,7 +176,7 @@ Result plan(const Connection &c, const Occupancy &busy, const Budget &budget, Pl
 
 bool Backend::valid() const
 {
-  return current && inspect && read && write && barrier && delayUs && acquire && prepareFrame &&
+  return current && inspect && read && write && writeMdss && barrier && delayUs && acquire && prepareFrame &&
          sendVideo && idle && retireFrames && release;
 }
 
@@ -375,8 +383,35 @@ void Scanout::route(bool enable)
 
 void Scanout::stageFrame(unsigned slot, const Frame &frame)
 {
+  if (frame.flagsStride) {
+    for (const ubwc::Word &w : ubwc::kMdssWords)
+      writeFailed |= !io.writeMdss(io.context, w.offset, w.value);
+    for (unsigned i = 0; i < active.path.count; ++i) {
+      const uint32_t s = kPipes[active.path.pipe[i]].base;
+      for (const ubwc::Word &w : ubwc::kPipeWords) write(s + w.offset, w.value);
+      write(s + kOpMode, kPipeOpMode | ubwc::kOpModeDecompress);
+      write(s + kSrcFormat, (kPipeFormat & ~ubwc::kFormatFrameMask) | ubwc::kFormatFrameUbwc);
+      write(s + kSrc2Addr, slotIova(slot));
+      write(s + kYStride1, frame.flagsStride);
+      write(s + kUbwcError, ubwc::kErrorClear);
+      write(s + kSrc0Addr, slotIova(slot) + frame.flagsBytes);
+      write(s + kYStride0, frame.stride);
+    }
+    return;
+  }
   for (unsigned i = 0; i < active.path.count; ++i) {
     const uint32_t s = kPipes[active.path.pipe[i]].base;
+    write(s + kUnpack, kPipeUnpack);
+    write(s + kUbwcStatic, 0);
+    write(s + kFetchConfig, 0x00000087u);
+    write(s + kCdpCntl, 0x00000009u);
+    write(s + kCreqLut0, 0x22335777u);
+    write(s + kCreqLut1, 0x00112222u);
+    write(s + kOpMode, kPipeOpMode);
+    write(s + kSrcFormat, kPipeFormat);
+    write(s + kSrc2Addr, 0);
+    write(s + kYStride1, 0);
+    write(s + kUbwcError, 1u << 31);
     write(s + kSrc0Addr, slotIova(slot));
     write(s + kYStride0, frame.stride);
   }
@@ -430,7 +465,10 @@ bool Scanout::latch(unsigned slot, const Frame &next, uint32_t &frame, bool wait
       if (!waitNextFrame || (sawFlushedFrame && advance && advance < 0x80000000u)) {
         for (unsigned j = 0; j < active.path.count; ++j) {
           const uint32_t s = kPipes[active.path.pipe[j]].base;
-          if (read(s + kSrc0Addr) != slotIova(slot) || read(s + kYStride0) != next.stride) return false;
+          if (read(s + kSrc0Addr) != slotIova(slot) + next.flagsBytes || read(s + kYStride0) != next.stride) return false;
+          if (next.flagsStride &&
+              (read(s + kSrc2Addr) != slotIova(slot) || read(s + kYStride1) != next.flagsStride))
+            return false;
         }
         frame = sample;
         return current();

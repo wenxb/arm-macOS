@@ -11,7 +11,7 @@ constexpr char kHeadFunction[] = "NativeGopDisplayDpHead";
 constexpr char kSubmitFunction[] = "Sm8750DpSubmit";
 constexpr char kModeFunction[] = "Sm8750DpSetTiming";
 constexpr char kStreamArg[] = "sm8750-dp-stream";
-constexpr uint32_t kVersion = 4;
+constexpr uint32_t kVersion = 5;
 
 constexpr bool enabled(uint32_t arg) { return arg == 1; }
 
@@ -37,7 +37,7 @@ Stream streamProfile(Read arg)
 }
 
 constexpr unsigned kBufferSlots = 2;
-constexpr unsigned kMaxHeadModes = 4;
+constexpr unsigned kMaxHeadModes = 16;
 
 // From the validated sink EDID. Generation is a nonzero, increasing session
 // number, including after retrain on the same attachment. Timing ID is local
@@ -72,9 +72,13 @@ enum class Result : uint32_t { offline, ok, stale, busy, mode, resources, budget
 
 // Borrowed kernel RAM for one synchronous submit. The caller owns the
 // composed pixels until return. DPU copies into its inactive wired slot.
+// flagsStride is zero for plain rows; otherwise the buffer holds the UBWC
+// flags at offset 0 followed by the tiles at flagsBytes (SurfacePixels.h).
 struct Pixels {
   const void *address = nullptr;
   uint32_t stride = 0, bytes = 0;
+  uint32_t flagsStride = 0, flagsBytes = 0;
+  uint32_t width = 0, height = 0;
 };
 
 struct Request {

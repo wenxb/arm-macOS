@@ -525,31 +525,26 @@ void Sm8750Dp::connectStream()
       fSession.begin(fTicket);
       Request request{.action = sm8750dpd::Action::connect, .generation = fSession.generation()};
       Connection connection{fSink, timing, fLink, timingId};
-      // Collect all admitted same-resolution EDID refresh rates so macOS Settings shows a native Refresh Rate menu.
+      // Publish every admitted EDID mode as a real timing so WindowServer switches DP timing natively
+      // instead of synthesizing scaled/HiDPI modes through a single 1920x1080 timing element.
       const uint32_t maxSingleMdpHz = 337000000u;
       for (size_t j = 0; j < fModes.count && connection.modeCount < kMaxHeadModes; ++j) {
         const auto &cand = fModes.modes[j];
-        if (cand.horizontal.active != timing.horizontal.active || cand.vertical.active != timing.vertical.active) continue;
+        if (!cand.horizontal.active || !cand.vertical.active) continue;
+        if (cand.horizontal.active > 3840 || cand.vertical.active > 2160) continue;
+        if (cand.vertical.total <= cand.vertical.active || cand.vertical.total - cand.vertical.active < 24) continue;
+        if (cand.pixelHz % 1000u || cand.pixelHz > sm8750dp::kDpExternalMaxPixelKhz * 1000u) continue;
         const uint32_t candHz = (cand.refresh16_16 + 32768u) >> 16;
         if (candHz < 30 || candHz > 144) continue;
         const uint32_t maxPclk = cand.horizontal.active > 2560 ? maxSingleMdpHz * 2u : maxSingleMdpHz;
         if (cand.pixelHz > maxPclk) continue;
         bool dup = false;
         for (unsigned k = 0; k < connection.modeCount; ++k)
-          if (((connection.modes[k].refresh16_16 + 32768u) >> 16) == candHz) dup = true;
+          if (connection.modes[k] == cand) dup = true;
         if (dup) continue;
         connection.modes[connection.modeCount] = cand;
         connection.timingIds[connection.modeCount] = fModes.timingId(j);
         ++connection.modeCount;
-      }
-      // Sort same-resolution modes highest refresh rate first; ensure active timing is included.
-      for (unsigned a = 0; a < connection.modeCount; ++a) {
-        for (unsigned b = a + 1; b < connection.modeCount; ++b) {
-          if (connection.modes[b].refresh16_16 > connection.modes[a].refresh16_16) {
-            const auto tm = connection.modes[a]; connection.modes[a] = connection.modes[b]; connection.modes[b] = tm;
-            const auto ti = connection.timingIds[a]; connection.timingIds[a] = connection.timingIds[b]; connection.timingIds[b] = ti;
-          }
-        }
       }
       bool foundActive = false;
       for (unsigned k = 0; k < connection.modeCount; ++k) {

@@ -12,6 +12,7 @@
 #include "DpuCursor.h"
 #include "DpuDpKernel.h"
 #include "Sm8750DpuFlipClient.h"
+#include "SurfacePixels.h"
 
 namespace sm8750dpu::dp {
 
@@ -142,9 +143,9 @@ struct Bandwidth {
 struct Live {
   Source source{};
   const Pixels *producer = nullptr;
-  uintptr_t mdp = 0, vbif = 0, disp = 0, gcc = 0;
+  uintptr_t mdp = 0, vbif = 0, disp = 0, gcc = 0, mdss = 0;
   void *frames[kSlotCount]{};
-  uint32_t stride = 0, width = 0, height = 0, haltMask = 0;
+  uint32_t stride = 0, width = 0, height = 0, haltMask = 0, slotBytes = 0;
   bool querying = false, queryBusy = false;
   bool dmaPinned = false, streamAttempted = false, haltRequested = false, haltAcknowledged = false;
   char failDetail[128] = "none";
@@ -181,8 +182,9 @@ struct Live {
     if (!disp) disp = map(kDispCc, 0xd000);
     if (!mdp) mdp = map(kMdp, kMdpBytes);
     if (!vbif) vbif = map(kVbif, 4096);
-    if (!mdp || !vbif || !disp || !gcc) {
-      snprintf(failDetail, sizeof failDetail, "map(m=%d v=%d d=%d g=%d)", mdp != 0, vbif != 0, disp != 0, gcc != 0);
+    if (!mdss) mdss = map(kMdss, 4096);
+    if (!mdp || !vbif || !disp || !gcc || !mdss) {
+      snprintf(failDetail, sizeof failDetail, "map(m=%d v=%d d=%d g=%d u=%d)", mdp != 0, vbif != 0, disp != 0, gcc != 0, mdss != 0);
       return false;
     }
     if (dpDmaHealth(true) != kIOReturnSuccess) {
@@ -208,6 +210,8 @@ struct Live {
     stride = (plan.width * 4 + 63u) & ~63u;
     width = plan.width;
     height = plan.height;
+    const uint32_t compressed = uint32_t(surfaceUbwcBytes(width, height));
+    slotBytes = compressed > stride * height ? compressed : stride * height;
     haltMask = 0;
     for (unsigned i = 0; i < plan.path.count; ++i)
       haltMask |= 1u << (kFirstDpXin + kPipes[plan.path.pipe[i]].id - 4);
@@ -232,8 +236,8 @@ struct Live {
     }
     dmaPinned = true;
     for (unsigned i = 0; i < kSlotCount; ++i)
-      if (!mapDpDma(i, stride * height, frames[i])) {
-        snprintf(failDetail, sizeof failDetail, "map-dma(slot=%u bytes=%u %s)", i, stride * height, dpDmaHealthDetail());
+      if (!mapDpDma(i, slotBytes, frames[i])) {
+        snprintf(failDetail, sizeof failDetail, "map-dma(slot=%u bytes=%u %s)", i, slotBytes, dpDmaHealthDetail());
         return false;
       }
     if (gStream == Stream::pattern) {
@@ -251,6 +255,18 @@ struct Live {
     if (slot >= kSlotCount || !frames[slot]) return false;
     if (producer) {
       const auto &p = *producer;
+      if (p.flagsStride) {
+        const SurfaceUbwc layout = surfaceUbwcLayout(width, height);
+        if (!p.address || p.width != width || p.height != height ||
+            p.stride != layout.row || p.flagsStride != uint32_t(layout.flagsRow) ||
+            p.flagsBytes != uint32_t(layout.flags) || uint64_t(p.bytes) != layout.bytes() ||
+            p.bytes > slotBytes)
+          return false;
+        memcpy(frames[slot], p.address, p.bytes);
+        cleanDpDma(frames[slot], p.bytes);
+        frame = {p.stride, p.bytes, p.flagsStride, p.flagsBytes};
+        return true;
+      }
       if (!p.address || p.stride < width * 4 || uint64_t(p.stride) * height != p.bytes) return false;
       const auto *src = static_cast<const uint8_t *>(p.address);
       auto *dst = static_cast<uint8_t *>(frames[slot]);
@@ -332,6 +348,7 @@ struct Live {
     }
     dmaPinned = false;
     for (auto &p : frames) p = nullptr;
+    slotBytes = 0;
     // Unhalt VBIF XIN immediately after DMA pages are retired while MDSS clocks & MM0 vote
     // are still held, before unconfiguring the stream or dropping the bandwidth vote.
     if (haltRequested) {
@@ -399,6 +416,12 @@ const Backend kBackend{
     auto &s = *static_cast<Live *>(p);
     if (reg >= kMdpBytes || (reg & 3) || !s.gate().readable) return false;
     wr32(s.mdp + reg, value);
+    return true;
+  },
+  [](void *p, uint32_t reg, uint32_t value) {
+    auto &s = *static_cast<Live *>(p);
+    if (reg >= 4096 || (reg & 3) || !s.mdss || !s.gate().readable) return false;
+    wr32(s.mdss + reg, value);
     return true;
   },
   [](void *) { dsb(); },
