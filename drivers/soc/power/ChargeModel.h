@@ -14,8 +14,8 @@
 // a session ends normally.
 #pragma once
 #include "ChargeCell.h"
-#include "ChargeEnvelope.h"
 #include "ChargeSupply.h"
+#include "BatteryLimit.h"             // the board's: with charge pumps or without
 
 namespace erhaipower {
 struct ChargeSummary {
@@ -78,6 +78,7 @@ struct ChargeModel {
     bool otgVbus = false;             // the boost as last acknowledged
     bool otgMaTried = false;          // the current limit was written (a refusal is not retried, as in Linux)
     uint64_t strayOtgAt = 0;          // backoff for clearing an autonomous firmware OTG 5V boost
+    BatteryLimit limit;
 
     // Linux drivers/power/supply/qcom_battmgr.c (CHARGE_CTRL_END_THR_MIN..MAX,
     // CHARGE_CTRL_DELTA_SOC, qcom_battmgr_charge_limited): 55..100 % end threshold
@@ -485,9 +486,8 @@ private:
     // A PPS session may start: a qualified cell below the curve's CV, its
     // battery limits known (pps_deployable, pps_save_buck_fcc).
     bool ppsCellOk(const Facts &f) const {
-        const int temp = f.battery.temp < 0 ? -1 : f.battery.temp;
         return f.battery.known && f.battery.qualified && f.battery.fccKnown && f.battery.fccMaxKnown &&
-            envelope::entry(int(f.battery.capacity / 100), temp, f.battery.mv);
+            BatteryLimit::ppsCell(int(f.battery.capacity / 100), f.battery.temp, f.battery.mv);
     }
     // qcom_battmgr_charge_enable, which the PPS sequences write: off for a
     // user hold, a stop, the cell supervisor's own stop and a pump tail.
@@ -916,15 +916,18 @@ private:
         if (cell.stalled(sample, !cell.disable && !cell.timeLimited && !held, now)) stallOff = true;
     }
 
+    // BATT_VOLT_MAX is the float voltage of the cells in series (oplus_hal_adsp.c oplus_chg_8350_set_fv).
+    static uint32_t floatMv(int cellMv) { return uint32_t(cellMv * kCell.series); }
+
     // qcom_battmgr_buck_apply.
     void cellPlan(const Cell &c, bool off, Plan &p) const {
         bool enable = !c.disable && !c.timeLimited && !off;
-        if (c.tempRegion >= 7 && sample.mv > c.fvMv - cellWarmFvMarginMv && !levers.same(Fv, uint32_t(c.fvMv)))
+        if (c.tempRegion >= 7 && sample.mv > c.fvMv - cellWarmFvMarginMv && !levers.same(Fv, floatMv(c.fvMv)))
             enable = false;
         const Levers::Applied &fv = levers.applied[Fv];
-        p.disableFirst = !enable || !levers.applied[ChgEn].known || !fv.known || fv.value < uint32_t(c.fvMv);
+        p.disableFirst = !enable || !levers.applied[ChgEn].known || !fv.known || fv.value < floatMv(c.fvMv);
         // oplus_comm_check_allow_set_fv keeps the power path above a warm cell.
-        if (c.tempRegion < 7 || sample.mv <= c.fvMv - cellWarmFvMarginMv) p.fv = {true, uint32_t(c.fvMv)};
+        if (c.tempRegion < 7 || sample.mv <= c.fvMv - cellWarmFvMarginMv) p.fv = {true, floatMv(c.fvMv)};
         // HAL set_full_para_qbg: the newer enum has an extra region after 1;
         // the FFC stage field counts wait, fast and idle from 1.
         const int region = c.tempRegion >= 2 ? c.tempRegion + 1 : c.tempRegion;
@@ -937,7 +940,7 @@ private:
     // qcom_battmgr_buck_pause: no usable sample, so no charging, normal FV.
     void pausePlan(Plan &p) const {
         p.disableFirst = true;
-        if (cell.normalFvMv && cell.tempRegion < 7) p.fv = {true, uint32_t(cell.normalFvMv)};
+        if (cell.normalFvMv && cell.tempRegion < 7) p.fv = {true, floatMv(cell.normalFvMv)};
         p.enable = {true, 0};
     }
 
@@ -948,40 +951,31 @@ private:
         Cell c = cell;
         c.phase = Cell::Normal; c.disable = true; c.fvMv = c.normalFvMv; c.fccMa = 0;
         cellPlan(c, true, p);
-        p.disableFirst = !levers.applied[ChgEn].known || !levers.same(Fv, uint32_t(c.normalFvMv));
-        p.enable = {true, releaseEnable && levers.same(Fv, uint32_t(c.normalFvMv))};
+        p.disableFirst = !levers.applied[ChgEn].known || !levers.same(Fv, floatMv(c.normalFvMv));
+        p.enable = {true, releaseEnable && levers.same(Fv, floatMv(c.normalFvMv))};
     }
 
     // Battery-side limit: during a PPS session the session's cell row
-    // (pps_buck_fcc), else the cell supervisor's own vote, else on the
-    // raised input the cell envelope (qcom_battmgr_pd_fcc, not during a pump
-    // tail), else the firmware's own value, read and saved before the first
-    // write and written back after.
+    // (pps_buck_fcc), else on wireless the Qi BPP/EPP cap, else the board's
+    // BatteryLimit, else the firmware's own value, read and saved before the
+    // first write and written back after.
     void fccPlan(const Facts &f, Plan &p) {
         const PumpRoute &r = supply.pump;
         uint32_t want = 0;
         if (online && r.kind == PumpWant::Pps && (r.open || r.closing) && r.pps.started) {
             if (f.pump.ppsCellMa && f.battery.fccMaxKnown) ppsFccUA = ppsFcc(f);
             want = ppsFccUA;
-        } else if (online && f.battery.known && cell.normalFvMv && cell.fccMa) {
-            want = uint32_t(cell.fccMa) * 1000;
-            if (wireless) {
-                const uint32_t wlsCap = wirelessEpp ? 2000000u : 1200000u;
-                if (want > wlsCap) want = wlsCap;
-            }
         } else if (online && wireless && f.battery.known) {
-            want = wirelessEpp ? 2000000u : 1200000u;
+            const uint32_t wlsCap = wirelessEpp ? 2000000u : 1200000u;
+            const uint32_t cellFcc = (cell.normalFvMv && cell.fccMa) ? uint32_t(cell.fccMa) * 1000 : wlsCap;
+            want = cellFcc < wlsCap ? cellFcc : wlsCap;
             if (f.battery.fccMaxKnown && want > f.battery.fccMaxUA) want = f.battery.fccMaxUA;
-        } else if (raised(f) && f.battery.known && !held && sample.qualified && f.battery.fccMaxKnown &&
-                   (cell.phase == Cell::Off || cell.phase == Cell::Normal) && !r.tail) {
-            if (const envelope::Step *step = envelope::entry(sample.soc, sample.temp < 0 ? -1 : sample.temp, sample.mv)) {
-                const uint32_t curve = uint32_t(step->ma) * 2000;
-                want = curve < f.battery.fccMaxUA ? curve : f.battery.fccMaxUA;
-            }
+        } else if (online && f.battery.known) {
+            want = limit.ua(*this, f);
         }
         if (want && !fccTouched) {
             if (!f.battery.fccKnown) return;
-            fccSaved = f.battery.fccUA; fccTouched = true;
+            fccSaved = BatteryLimit::firmwareUA(f); fccTouched = true;
         }
         if (want) { p.fcc = {true, want}; return; }
         if (!fccTouched) return;

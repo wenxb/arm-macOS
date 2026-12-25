@@ -651,6 +651,19 @@ int main() {
         // BrickID in REAL_TYPE alone is no serial response. A DCP can still be tested for QC.
         Sim n; n.dcp(); n.f.usb.realKnown = true; n.f.usb.realType = 9; n.run(60000);
         assert(n.count(QcDetect) && n.count(Qc) == 0 && !n.m.supply.pump.evidence && n.find(Icl, 2000000) < 0);
+        // A dock that charges the device: nothing takes its D+/D-, whatever the adapter type; a PPS source keeps its pumps.
+        for (const unsigned type : {0u, 2u, 5u, 9u, 0x81u}) {
+            Sim d; d.brick(); d.f.usb.adapterType = type; d.f.port.peripheral = true; d.run(60000);
+            assert(!d.m.pumpWant.session && d.count(QcDetect) == 0 && d.count(Qc) == 0);
+        }
+        {
+            Facts f; f.usb.known = f.usb.online = true; f.usb.adapterType = 17;
+            f.port.known = f.port.connected = f.port.sink = f.port.pd = true; f.port.pdos = 2;
+            f.port.pdo[0] = 100u << 10 | 300; f.port.pdo[1] = 0xcu << 28 | 110u << 17 | 33u << 8 | 100;
+            assert(classify(f, 9000).dedicated && classify(f, 9000).apdo);
+            f.port.peripheral = true;
+            assert(!classify(f, 9000).dedicated && classify(f, 9000).listed && classify(f, 9000).apdo);
+        }
         // An unconfirmed BrickID probe stays stopped on 9, while reclassification to DCP retains dedicated/QC routing.
         Sim r; r.brick(); r.f.usb.adapterType = 9; r.tick(1000);
         r.f.pump.end = PumpStatus::Failed; r.tick(1000);

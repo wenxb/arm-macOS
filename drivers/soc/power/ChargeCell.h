@@ -7,6 +7,7 @@
 // charging-positive convention, temperatures are in 0.1 C.
 #pragma once
 #include <stdint.h>
+#include "ErhaiPowerBoard.h"
 
 namespace erhaipower {
 // oplus_chg_comm.c VBAT_COLD_WARM_COMP, used by check_allow_set_fv.
@@ -47,15 +48,13 @@ struct Cell {
     uint64_t stallSince = 0, chargeSince = 0;
 
     static int ageMv(int cycles) {
-        // dec-vol-cc-full-thr / dec-vol-fv-full-mv, including 1200 -> 40.
-        return cycles >= 800 ? 40 : cycles >= 400 ? 20 : 0;
+        return cycles >= kCell.agedCycles[1] ? kCell.agedDropMv[1] : cycles >= kCell.agedCycles[0] ? kCell.agedDropMv[0] : 0;
     }
 
     void temperature(int temp) {
-        static const int bounds[] = {-100, 0, 50, 120, 160, 350, 450, 530};
         int region, boundary, previousEnum, nextEnum;
         for (region = 0; region < 8; region++) {
-            boundary = bounds[region];
+            boundary = kCell.tempBounds[region];
             if (tempOffset && region == tempBoundary) boundary += tempOffset;
             if (temp < boundary) break;
         }
@@ -76,10 +75,9 @@ struct Cell {
     }
 
     static int ffcRegionOf(int previous, int temp) {
-        static const int bounds[] = {120, 210, 350, 440};
         int i, bound;
         for (i = 0; i < 4; i++) {
-            bound = bounds[i];
+            bound = kCell.ffcTempBounds[i];
             if (i == previous - 1 && previous > 3) bound -= 20;
             else if (i == previous && previous < 3) bound += 20;
             if (temp < bound) break;
@@ -88,16 +86,13 @@ struct Cell {
     }
 
     void normalLimits(const CellSample &s) {
-        static const int fv[] = {4490, 4490, 4490, 4490, 4490, 4490, 4470, 4130, 4130};
-        static const int sw[] = {4440, 4440, 4440, 4440, 4440, 4440, 4420, 4080, 4080};
-        static const int recharge[] = {0, 4190, 4290, 4390, 4390, 4390, 4370, 4030, 0};
         const int region = tempRegion, age = ageMv(s.cycles);
-        normalFvMv = s.qualified ? fv[region] - age : 3980;
+        normalFvMv = s.qualified ? kCell.fvMv[region] - age : kCell.unqualifiedFvMv;
         fvMv = normalFvMv - fvDecrement;
-        cutoffMv = s.qualified ? sw[region] - age : 3930;
-        cutoffMa = 597;
-        rechargeMv = s.qualified ? recharge[region] - age : 3680;
-        fccMa = s.qualified ? 0 : 500; // zero releases the FFC FCC vote
+        cutoffMv = s.qualified ? kCell.fullMv[region] - age : kCell.unqualifiedFullMv;
+        cutoffMa = kCell.fullMa;
+        rechargeMv = s.qualified ? kCell.rechargeMv[region] - age : kCell.unqualifiedRechargeMv;
+        fccMa = s.qualified ? 0 : kCell.unqualifiedMa; // zero releases the FFC FCC vote
         disable = region == 0 || region == 8 || overVoltage;
         // check_allow_set_fv: a warm battery above FV must not be charged
         // against the old higher FV while the PMIC power path is retained.
@@ -144,9 +139,9 @@ struct Cell {
         nextSample = now + cellGateMs;
         temperature(s.temp);
         ffcRegion = ffcRegionOf(ffcRegion, s.temp);
-        // common.dtsi vbatt-ov-thr-mv; check_vbatt_is_good has 200 mV recovery.
-        if (s.mv >= 4600) overVoltage = true;
-        else if (s.mv < 4400) overVoltage = false;
+        // check_vbatt_is_good has 200 mV recovery.
+        if (s.mv >= kCell.overvoltageMv) overVoltage = true;
+        else if (s.mv < kCell.overvoltageMv - 200) overVoltage = false;
         normalLimits(s);
         if (phase == FfcWait) {
             disable = true;
@@ -154,7 +149,7 @@ struct Cell {
                 if (waitUntil < nextSample) nextSample = waitUntil;
                 return;
             }
-            if (s.soc == 100 && s.mv >= 4485) {
+            if (s.soc == 100 && s.mv >= kCell.ffcSkipMv) {
                 phase = Full; // full_pre_ffc_judge
             } else if (s.qualified && ffcRegion >= 1 && ffcRegion <= 3 && !overVoltage) {
                 phase = FfcFast;
@@ -172,8 +167,8 @@ struct Cell {
                 goto limits;
             }
             // The vendor accumulates voltage hits, but current hits are consecutive.
-            if (s.mv >= 4540 - ageMv(s.cycles)) voltageCount++;
-            if ((s.ma < 0 ? -s.ma : s.ma) < (step ? 900 : 1300)) currentCount++;
+            if (s.mv >= kCell.ffcFullMv[step][ffcRegion - 1] - ageMv(s.cycles)) voltageCount++;
+            if ((s.ma < 0 ? -s.ma : s.ma) < kCell.ffcFullMa[step]) currentCount++;
             else currentCount = 0;
             if (voltageCount >= 4 || currentCount >= 2) {
                 step++;
@@ -200,12 +195,12 @@ struct Cell {
         hwCount = s.mv > hwMv ? hwCount + 1 : 0;
         if (s.mv > cutoffMv && s.ma <= cutoffMa) swCount++;
         else swCount = 0;
-        if (hwCount > 4 || swCount > unsigned(s.ma > 0 ? 5 : 10)) {
+        if (hwCount > 4 || swCount > unsigned(s.ma > 0 ? kCell.fullCount : 2 * kCell.fullCount)) {
             phase = Full;
             fvDecrement = 0;
         }
         // check_fv_over: VFLOAT_OVER_NUM=2, reduce by sw-over-fv-dec-mv.
-        overMv = s.qualified ? normalFvMv + 10 : 3990;
+        overMv = normalFvMv + 10;
         overCount = s.mv > overMv ? overCount + 1 : 0;
         if (overCount > 2 && phase != Full) {
             fvDecrement += 8;
@@ -215,10 +210,10 @@ struct Cell {
         if (phase == Full) ffcUsed = true;
         fvMv = normalFvMv - fvDecrement;
         if (phase == FfcFast) {
-            fvMv = 4630;
-            fccMa = step ? 1000 : 1500;
-            cutoffMv = 4540 - ageMv(s.cycles);
-            cutoffMa = step ? 900 : 1300;
+            fvMv = kCell.ffcFvMv;
+            fccMa = kCell.ffcMa[step];
+            cutoffMv = kCell.ffcFullMv[step][ffcRegion - 1] - ageMv(s.cycles);
+            cutoffMa = kCell.ffcFullMa[step];
         } else if (phase == FfcIdle || phase == Full) {
             disable = true;
         }
@@ -265,8 +260,7 @@ struct Cell {
     // It runs from plug-in, is not checked while full and restarts at each
     // recharge. True once, when it runs out; charging then stays off until
     // the cable is removed.
-    static constexpr unsigned capacityMah = 12140;
-    static constexpr uint64_t maxChargeMs = uint64_t(capacityMah / 250 * 3600) * 1000;
+    static constexpr uint64_t maxChargeMs = uint64_t(kCell.capacityMah / 250 * 3600) * 1000;
 
     bool chargeTime(uint64_t now) {
         if (timeLimited || phase == Off || phase == Full) return false;

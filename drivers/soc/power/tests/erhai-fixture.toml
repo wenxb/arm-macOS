@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Reference OPD2413 (1S parallel + charge pump) fixture for existing pump/cell host tests.
+[power]
+battery_layout = "oplus"
+fixed_pd_mv = 9000
+fixed_pd_max_input_ua = 3000000
+pump_source_5v_input_ua = 2000000
+otg_boost_ma = 1250
+glink_channel = "PMIC_RTR_ADSP_APPS"
+ucsi_connector = 1
+
+[power.cell]
+series = 1
+capacity_mah = 12140
+temp_bounds = [-100, 0, 50, 120, 160, 350, 450, 530]
+fv_mv = [4490, 4490, 4490, 4490, 4490, 4490, 4470, 4130, 4130]
+full_mv = [4440, 4440, 4440, 4440, 4440, 4440, 4420, 4080, 4080]
+recharge_mv = [0, 4190, 4290, 4390, 4390, 4390, 4370, 4030, 0]
+full_ma = 597
+full_count = 5
+unqualified_fv_mv = 3980
+unqualified_full_mv = 3930
+unqualified_recharge_mv = 3680
+unqualified_ma = 500
+overvoltage_mv = 4600
+aged_cycles = [400, 800]
+aged_drop_mv = [20, 40]
+ffc_temp_bounds = [120, 210, 350, 440]
+ffc_skip_mv = 4485
+ffc_fv_mv = 4630
+ffc_ma = [1500, 1000]
+ffc_full_mv = [[4540, 4540, 4540], [4540, 4540, 4540]]
+ffc_full_ma = [1300, 900]

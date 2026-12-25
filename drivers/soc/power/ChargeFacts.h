@@ -40,6 +40,7 @@ struct Facts {
     struct {
         bool known = false;          // UCSI connector status is fresh
         bool connected = false, sink = false, pd = false;
+        bool peripheral = false;     // the partner's data role: a device, a hub or a dock
         unsigned pdos = 0;
         uint32_t pdo[7] = {};
     } port;
@@ -90,23 +91,25 @@ inline Source classify(const Facts &f, uint32_t fixedMv) {
     // charger and a data port. Unknown and Type-C current (0, 5) take
     // the USB data role in Linux and are only guesses.
     const uint32_t type = f.usb.adapterType, real = f.usb.realKnown ? f.usb.realType : 0;
-    s.hvdcp = s.usbOnline && ((type >= 0x80 && type <= 0x82) || (real >= 0x80 && real <= 0x82));
-    s.dcp = s.usbOnline && type == 2 && !s.hvdcp;
+    // D+/D- of a dock that charges the device carry its USB devices.
+    const bool charger = s.usbOnline && !(f.port.known && f.port.peripheral);
+    s.hvdcp = charger && ((type >= 0x80 && type <= 0x82) || (real >= 0x80 && real <= 0x82));
+    s.dcp = charger && type == 2 && !s.hvdcp;
     s.dedicated = s.hvdcp || s.dcp;
     // A PD source whose list could not be read (the firmware list publishes
     // as empty) is not known: an empty list is no evidence about 9 V.
     s.portKnown = f.port.known && !(s.pd && !f.port.pdos);
     if (!s.portKnown) s.pd = false;
-    s.brickId = s.usbOnline && !s.pd && type == 9;
+    s.brickId = charger && !s.pd && type == 9;
     if (!s.portKnown) return s;
     if (s.pd) s.dedicated = false;
-    s.guess = s.usbOnline && !s.pd && (type == 0 || type == 5);
+    s.guess = charger && !s.pd && (type == 0 || type == 5);
     // The mandatory first object must be vSafe5V. Never infer a fixed
     // voltage from a programmable range.
     if (!s.pd || !f.port.pdos || f.port.pdos > 7 || !fixedPdo(f.port.pdo[0], 5000)) return s;
     s.listed = true;
     // A PD charger whose first object does not claim USB communication.
-    s.dedicated = s.usbOnline && !(f.port.pdo[0] & (1u << 26));
+    s.dedicated = charger && !(f.port.pdo[0] & (1u << 26));
     for (unsigned i = 0; i < f.port.pdos; ++i)
         if (fixedPdo(f.port.pdo[i], fixedMv)) { s.fixedUA = (f.port.pdo[i] & 1023u) * 10000u; break; }
     // PPS APDO: bits 31:28 = 1100b; maximum and minimum voltage in 100 mV

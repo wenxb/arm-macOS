@@ -340,14 +340,60 @@ speaker_route = [
 battery_layout = "oplus"
 # Fixed PDO the stock charger protocol table raises to (oplus-chg-erhai-common.dtsi, PD 9 V).
 fixed_pd_mv = 9000
-## PM8550 HAL usb_icl[] maximum, qcom_battmgr.c at Linux 658c139d.
-fixed_pd_max_input_ua = 3000000
+# OnePlus 13 stock dtbo.img (fragment@59 oplus,wired oplus_spec,pd-iclmax-ma = 2000).
+fixed_pd_max_input_ua = 2000000
 # Input limit at 5 V for a charger known to speak SUPERVOOC (stock input-power-mw, 10 W).
 pump_source_5v_input_ua = 2000000
 # 5 V OTG boost current limit on the USB-C connector (OTG_BOOST_CURRENT_MA in qcom_battmgr.c at erhai-v0.12.2); 0 disables OTG source mode.
 otg_boost_ma = 1250
 glink_channel = "PMIC_RTR_ADSP_APPS"
 ucsi_connector = 1
+
+[power.cell]
+# Stock OnePlus 13 (dodge / PJZ110) dtbo.img fragment@59/__overlay__/oplus,comm/silicon_p_770
+# (oplus,batt_num = 2, oplus,batt_capacity_mah = 5920; fields are drivers/soc/power/ChargeBoard.h's).
+# Voltages are per cell, temperatures in 0.1 C, rows by temperature region.
+series = 2
+capacity_mah = 5920
+temp_bounds = [-100, 0, 50, 120, 160, 350, 450, 530]
+fv_mv = [4500, 4500, 4500, 4500, 4500, 4500, 4475, 4130, 4130]
+full_mv = [4450, 4450, 4450, 4450, 4450, 4450, 4425, 4080, 4080]
+recharge_mv = [0, 4200, 4300, 4400, 4400, 4400, 4375, 4030, 0]
+full_ma = 150
+full_count = 12
+unqualified_fv_mv = 3980
+unqualified_full_mv = 3930
+unqualified_recharge_mv = 3680
+unqualified_ma = 500
+overvoltage_mv = 4600
+aged_cycles = [400, 800]
+aged_drop_mv = [20, 40]
+ffc_temp_bounds = [120, 210, 350, 440]
+ffc_skip_mv = 4495
+ffc_fv_mv = 4590
+ffc_ma = [550, 350]
+ffc_full_mv = [[4550, 4525, 4490], [4520, 4505, 4475]]
+ffc_full_ma = [400, 200]
+
+[power.wired]
+# Stock OnePlus 13 (dodge / PJZ110) dtbo.img fragment@59/__overlay__/oplus,comm + oplus,wired/silicon_p_770
+# (oplus_spec,fcc-gear-thr-mv, fcc-gear-shake-mv, fccmax-ma-lv / fccmax-ma-hv rows [0=DCP/Other, 1=SDP, 2=CDP, 5=PD/QC]).
+gear_mv = 4180
+gear_drop_mv = [400, 400, 400, 300, 300, 180, 180, 180, 180]
+fcc_ma = [
+    [
+        [0, 252, 1100, 1100, 1100, 1100, 1100, 1100, 0],
+        [0, 252, 300, 300, 300, 300, 300, 300, 0],
+        [0, 252, 800, 800, 800, 800, 800, 800, 0],
+        [0, 252, 1262, 2020, 2200, 2200, 2200, 1543, 0],
+    ],
+    [
+        [0, 252, 505, 757, 1100, 1100, 1100, 1100, 0],
+        [0, 252, 300, 300, 300, 300, 300, 300, 0],
+        [0, 252, 505, 757, 800, 800, 800, 800, 0],
+        [0, 252, 505, 757, 1262, 2200, 2200, 1543, 0],
+    ],
+]
 
 [power.wireless]
 # OnePlus 13 (dodge): NuVolta NU1669 Qi wireless receiver on i2c@98c000 (qupv3_hub_i2c3,

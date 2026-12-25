@@ -156,7 +156,7 @@ public:
             number("TestPercent", testPercent);
         }
         const bool online = p.online;
-        const int64_t net = -(int64_t)v[PbmCurrent];
+        const int64_t net = -(int64_t)v[PbmCurrent] * erhaipower::kCell.series;
         const bool charging = p.charging;
         setBatteryInstalled(v[PbmPresent] != 0);
         const auto r = erhaipower::reserve(reserveState, p, now);

@@ -540,6 +540,8 @@ static Facts facts(uint64_t now) {
     f.port.known = sm8750_contract_status_fresh(&c, now);
     if (f.port.known) {
         f.port.connected = c.connected; f.port.sink = c.sink; f.port.pd = c.pd;
+        const unsigned partner = c.status_raw[3] >> 5;   // UCSI: 2 a UFP, 4 a powered cable and a UFP
+        f.port.peripheral = partner == 2 || partner == 4;
         f.port.pdos = c.pdos < 7 ? c.pdos : 7;
         for (unsigned i = 0; i < f.port.pdos; ++i) f.port.pdo[i] = c.source_pdo[i];
     }
