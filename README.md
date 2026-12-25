@@ -176,7 +176,7 @@
      └─▶ 板级 UEFI → macos_esp 上的 UniXNU 启动菜单
           ├─▶ Ubuntu：Ext4Dxe 从 linux_rootfs 读 /boot/erhai
           └─▶ macOS：DarwinLoader 读 EFI/DARWIN/BOOT.BIN，算出内存表，交出 Apple 设备树
-               └─▶ XNU（EL1，4 KiB 页）+ 保留的 Apple 内核扩展 + 本项目驱动
+               └─▶ XNU（EL1，4 KiB 内核页 / 16 KiB 用户页）+ 保留的 Apple 内核扩展 + 本项目驱动
                     └─▶ macOS 桌面（系统盘在 macos 分区上）
 ```
 

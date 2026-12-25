@@ -66,7 +66,7 @@ The bulk of the Apple device tree is generated at build time by `boot/adt/` from
 
 ### XNU
 
-The stock Gunyah hypervisor holds EL2 and cannot be replaced, so XNU runs at EL1. Apple's released kernels use 16 KiB pages, and the SM8750's CPU hardware does not support the 16 KiB granule (`TGran16` of `ID_AA64MMFR0_EL1` is 0); the kernel is therefore a 4 KiB-page arm64e kernel built from Apple's open XNU source, with the patches in `kernel/patches/`. User-space allocations keep their 16 KiB alignment, so stock macOS programs run unchanged.
+The stock Gunyah hypervisor holds EL2 and cannot be replaced, so XNU runs at EL1. Apple's released kernels use 16 KiB pages, and the SM8750's CPU hardware does not support the 16 KiB granule (`TGran16` of `ID_AA64MMFR0_EL1` is 0); the kernel is therefore a 4 KiB-page arm64e kernel built from Apple's open XNU source, with the patches in `kernel/patches/`. 64-bit arm64 user space still follows stock macOS's 16 KiB page contract: the commpage and task `vm_map`s use a 16 KiB page granularity, so programs that depend on 16 KiB user pages work as expected.
 
 ### Boot guard and fallback
 

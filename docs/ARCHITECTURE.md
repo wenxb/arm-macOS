@@ -68,7 +68,7 @@ Apple 设备树的主体在构建时由 `boot/adt/` 从板级参数生成，随 
 
 ### XNU
 
-原厂的 Gunyah 虚拟化层占着 EL2，替换不了，XNU 只能跑在 EL1。Apple 发布的内核用 16 KiB 页，而 SM8750 的 CPU 硬件不支持 16 KiB 页粒度（`ID_AA64MMFR0_EL1` 的 `TGran16` 为 0），所以内核是从 Apple 公开的 XNU 源码自编的 4 KiB 页 arm64e 内核，补丁在 `kernel/patches/`。用户态的地址分配仍按 16 KiB 对齐，原版的 macOS 程序照常运行。
+原厂的 Gunyah 虚拟化层占着 EL2，替换不了，XNU 只能跑在 EL1。Apple 发布的内核用 16 KiB 页，而 SM8750 的 CPU 硬件不支持 16 KiB 页粒度（`ID_AA64MMFR0_EL1` 的 `TGran16` 为 0），所以内核是从 Apple 公开的 XNU 源码自编的 4 KiB 页 arm64e 内核，补丁在 `kernel/patches/`。用户态（64 位 arm64 任务）仍按原版 macOS 的 16 KiB 页契约运行：commpage 与任务 `vm_map` 都使用 16 KiB 页粒度，避免依赖 16 KiB 用户页的程序出错。
 
 ### 启动守卫与回退
 

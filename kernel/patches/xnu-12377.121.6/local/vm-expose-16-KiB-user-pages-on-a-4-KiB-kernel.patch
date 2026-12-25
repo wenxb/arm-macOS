@@ -1,0 +1,170 @@
+From 172e081ebedf81d863102516e90b424a5a529c2e Mon Sep 17 00:00:00 2001
+From: youngwen <wjhzlq999@163.com>
+Date: Fri, 25 Dec 2026 17:56:47 +0800
+Subject: [PATCH] vm: expose 16 KiB user pages on a 4 KiB kernel
+
+Restore the Apple arm64 64-bit userspace page-size contract while keeping
+the kernel at 4 KiB: advertise 16 KiB user page shift in arm_init/commpage,
+create 64-bit task and shared-region VM maps with a 16 KiB page shift, and
+fix mixed-shift copy helpers (wired copyout, 4K->16K physcopy size, trim
+clipping mask, VME_OFFSET alignment check).
+
+Size the fault lookup range to the kernel page so 16 KiB user maps do not
+reject valid 4 KiB faults that share a map page with a guard object slot
+(KERN_INVALID_GUARD_OBJECT_SLOT killed logd/configd/cfprefsd at boot).
+---
+ bsd/kern/mach_loader.c        |  4 ----
+ osfmk/arm/arm_init.c          |  4 ----
+ osfmk/arm/commpage/commpage.c |  6 +-----
+ osfmk/vm/vm_fault.c           |  8 +++++++-
+ osfmk/vm/vm_map.c             | 13 +++++++++----
+ osfmk/vm/vm_map_store.c       |  3 ++-
+ osfmk/vm/vm_shared_region.c   |  4 ----
+ 7 files changed, 19 insertions(+), 23 deletions(-)
+
+diff --git a/bsd/kern/mach_loader.c b/bsd/kern/mach_loader.c
+index 243a3c8..a09f026 100644
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -800,12 +800,8 @@ load_machfile(
+ 	int vm_map_pageshift = PAGE_SHIFT;
+ #if defined(__arm64__)
+ 	if (result->is_64bit_addr) {
+-#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
+-		vm_map_pageshift = FOURK_PAGE_SHIFT;
+-#else
+ 		/* enforce 16KB alignment of VM map entries */
+ 		vm_map_pageshift = SIXTEENK_PAGE_SHIFT;
+-#endif
+ 	} else {
+ 		vm_map_pageshift = (int)page_shift_user32;
+ 	}
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index ce0332e..08103dd 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -472,12 +472,8 @@ arm_init(
+ 
+ #endif
+ 
+-#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
+-		page_shift_user32 = ARM_PGSHIFT;
+-#else
+ 		/* 32-bit apps always see 16KB page size */
+ 		page_shift_user32 = PAGE_MAX_SHIFT;
+-#endif
+ #ifdef  APPLETYPHOON
+ 		if (PE_parse_boot_argn("cpus_defeatures", &cpus_defeatures, sizeof(cpus_defeatures))) {
+ 			if ((cpus_defeatures & 0xF) != 0) {
+diff --git a/osfmk/arm/commpage/commpage.c b/osfmk/arm/commpage/commpage.c
+index 802a6bf..cd6d448 100644
+--- a/osfmk/arm/commpage/commpage.c
++++ b/osfmk/arm/commpage/commpage.c
+@@ -154,13 +154,9 @@ commpage_populate(void)
+ #if __arm64__
+ 	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_32_LEGACY + _COMM_PAGE_RW_OFFSET)) = (uint8_t) page_shift_user32;
+ 	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_32 + _COMM_PAGE_RO_OFFSET)) = (uint8_t) page_shift_user32;
+-#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
+-	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64_LEGACY + _COMM_PAGE_RW_OFFSET)) = (uint8_t) FOURK_PAGE_SHIFT;
+-	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64 + _COMM_PAGE_RO_OFFSET)) = (uint8_t) FOURK_PAGE_SHIFT;
+-#else
++	/* 64-bit arm64 tasks always see 16 KiB pages, even on a 4 KiB kernel. */
+ 	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64_LEGACY + _COMM_PAGE_RW_OFFSET)) = (uint8_t) SIXTEENK_PAGE_SHIFT;
+ 	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64 + _COMM_PAGE_RO_OFFSET)) = (uint8_t) SIXTEENK_PAGE_SHIFT;
+-#endif
+ #endif /* __arm64__ */
+ 
+ 	commpage_update_timebase();
+diff --git a/osfmk/vm/vm_fault.c b/osfmk/vm/vm_fault.c
+index 79f983b..62c4b20 100644
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -4601,8 +4601,14 @@ vm_map_lookup_object_and_lock_entry(
+ 		ctx = vml_ctx_for_vaddr;
+ 	} else {
+ 		vm_map_t tmp_map = original_map;
++		/*
++		 * A fault covers at most one kernel page: on a 4 KiB kernel
++		 * with 16 KiB user maps, the fault is still a 4 KiB page.
++		 * Locking the whole map page here crosses guard object slots
++		 * and makes valid faults fail with KERN_INVALID_GUARD_OBJECT_SLOT.
++		 */
+ 		kr = vm_map_range_sh_lock(ctx, &tmp_map, vaddr,
+-		    vaddr + VM_MAP_PAGE_SIZE(tmp_map), flags);
++		    vaddr + MIN(VM_MAP_PAGE_SIZE(tmp_map), PAGE_SIZE), flags);
+ 		if (kr != KERN_SUCCESS) {
+ 			return kr;
+ 		}
+diff --git a/osfmk/vm/vm_map.c b/osfmk/vm/vm_map.c
+index 8a9c9df..96254be 100644
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -10978,7 +10978,7 @@ vm_map_copyout_internal(
+ 			uint8_t object_lock_type = OBJECT_LOCK_EXCLUSIVE;
+ 
+ 			/* TODO4K would need to use actual page size */
+-			assert(VM_MAP_PAGE_SHIFT(dst_map) == PAGE_SHIFT);
++			assert(VM_MAP_PAGE_SHIFT(dst_map) >= PAGE_SHIFT);
+ 
+ 			object = VME_OBJECT(entry);
+ 			offset = VME_OFFSET(entry);
+@@ -16301,7 +16301,7 @@ vm_map_copy_to_physcopy(
+ 	}
+ 
+ 	/* allocate new VM object */
+-	size = VM_MAP_ROUND_PAGE(copy_map->size, PAGE_MASK);
++	size = VM_MAP_ROUND_PAGE(copy_map->size, VM_MAP_PAGE_MASK(target_map));
+ 	new_object = vm_object_allocate(size, VM_MAP_SERIAL_NONE);
+ 	assert(new_object);
+ 
+@@ -16466,9 +16466,14 @@ vm_map_copy_trim(
+ 	trim_start += vm_map_copy_first_entry(copy_map)->vme_start;
+ 	trim_end += vm_map_copy_first_entry(copy_map)->vme_start;
+ 
+-	/* use the new page_shift to do the clipping */
++	/*
++	 * Clipping can split source entries at boundaries aligned to the
++	 * target page size.  Use the finer of the source and target page sizes
++	 * while clipping so every resulting fragment still satisfies the
++	 * header alignment invariants.
++	 */
+ 	copy_page_shift = VM_MAP_COPY_PAGE_SHIFT(copy_map);
+-	copy_map->cpy_hdr.page_shift = new_page_shift;
++	copy_map->cpy_hdr.page_shift = MIN(copy_page_shift, new_page_shift);
+ 
+ 	for (entry = vm_map_copy_first_entry(copy_map);
+ 	    entry != vm_map_copy_to_entry(copy_map);
+diff --git a/osfmk/vm/vm_map_store.c b/osfmk/vm/vm_map_store.c
+index 1f68e1c..ed87b17 100644
+--- a/osfmk/vm/vm_map_store.c
++++ b/osfmk/vm/vm_map_store.c
+@@ -2629,7 +2629,8 @@ vm_map_hdr_store_insert(
+ 
+ 		assert(VM_MAP_PAGE_ALIGNED(entry->vme_start, VM_MAP_HDR_PAGE_MASK(hdr)));
+ 		assert(VM_MAP_PAGE_ALIGNED(entry->vme_end, VM_MAP_HDR_PAGE_MASK(hdr)));
+-		assert(VM_MAP_PAGE_ALIGNED(VME_OFFSET(entry), VM_MAP_HDR_PAGE_MASK(hdr)));
++		assert(VM_MAP_PAGE_ALIGNED(VME_OFFSET(entry),
++		    MIN(VM_MAP_HDR_PAGE_MASK(hdr), PAGE_MASK_64)));
+ 		assert(entry->vme_next == VM_MAP_ENTRY_NULL);
+ 		assert(entry->vme_prev == VM_MAP_ENTRY_NULL);
+ 	}
+diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
+index 8457c73..5346f86 100644
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -801,15 +801,11 @@ vm_shared_region_create(
+ 			csm_setup_nested_address_space(nested_pmap, base_address, size);
+ #endif /* CODE_SIGNING_MONITOR */
+ 			int vm_map_pageshift = PAGE_SHIFT;
+-#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
+-			vm_map_pageshift = FOURK_PAGE_SHIFT;
+-#else
+ 			if (is_64bit ||
+ 			    page_shift_user32 == SIXTEENK_PAGE_SHIFT) {
+ 				/* enforce 16KB alignment of VM map entries */
+ 				vm_map_pageshift = SIXTEENK_PAGE_SHIFT;
+ 			}
+-#endif
+ #if __ARM_MIXED_PAGE_SIZE__
+ 			if (cputype == CPU_TYPE_ARM64 &&
+ 			    target_page_shift == FOURK_PAGE_SHIFT) {

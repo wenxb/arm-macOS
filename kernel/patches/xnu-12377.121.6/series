@@ -166,3 +166,4 @@ local/arm64-wake-the-reader-of-the-ramoops-console-ring.patch
 local/arm64-let-a-driver-hold-a-wake-interrupt-line-while-awake.patch
 local/arm64-reset-boot-guard-CPU-quiet-state-across-s2idle.patch
 local/iokit-serialize-IOGeneralMemoryDescriptor-prepare-and-comple.patch
+local/vm-expose-16-KiB-user-pages-on-a-4-KiB-kernel.patch
