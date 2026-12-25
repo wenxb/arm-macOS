@@ -2,6 +2,8 @@
 
 先查看对应机型的记忆文件（当前活跃机型：`devices/oneplus13/memory.md`）。
 
+任何决策之前先参考在线资料、参考项目是否已有更好的做法、实现，避免造轮子
+
 ## 环境与安全约束
 - 启动 macOS 较慢（USB NCM 约 16s，WindowServer 约 40s）。
 - macOS (`youngwen`) 和本机 root/sudo 密码均为 `1123`。
