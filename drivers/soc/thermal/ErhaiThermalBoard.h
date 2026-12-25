@@ -8,21 +8,13 @@ namespace erhai {
 // Sensors 1..passiveLast carry the controller's passive zones.
 struct Controller { uint32_t tm; unsigned count, passiveLast; };
 constexpr Controller tsens[] = {{0xc228000,15,12},{0xc229000,7,4},{0xc22a000,16,8},{0xc22b000,9,0}};
-// Trips in millidegrees, linux-sm8750 e87020348141 (erhai-v1.0.2):
-//  every TSENS zone: hot 120/5 C, critical 125 C (sm8750.dtsi 7480-7497 and on); Linux's hot trip has no action here.
-//  CPU, TSENS0 s1-12 (CPUs 0-5) and TSENS1 s1-4 (CPUs 6-7): passive 118/8 C, poll 250 ms (sm8750-erhai.dts 381-747).
-//  GPU, TSENS2 s1-8: passive 105/5 C (sm8750.dtsi gpuss0-7, 7876 on); unpolled there, every 4 ms in the stock
-//  vendor_boot DTB (gpuss-0..7), so evaluated at each TSENS read.
-//  XO: passive 88/8 C on both clusters and the GPU from state 5, 90/10 C on both clusters, hot 100 C, poll 5 s
-//  (sm8750-erhai.dts 768-822, the stock sys-therm-0 zone).
+// Trips in millidegrees. The zone wiring is the erhai trees': TSENS0 s1-12 -> CPU0 (CPUs 0-5), TSENS1 s1-4 -> CPU1
+// (CPUs 6-7), TSENS2 s1-8 -> GPU, every other TSENS zone hot-only; XO passive 0 binds both clusters and the GPU from
+// state 5, passive 1 binds both clusters; the PM8550 skin NTC binds both clusters and the GPU. The trip values and
+// polling delays are board data from devices/<device>/board.toml [thermal], generated into ErhaiThermalTrips.h.
 struct Trip { int milliC, hystMilliC; };
-constexpr Trip tsensHot{120000, 5000}, cpuPassive{118000, 8000}, gpuPassive{105000, 5000};
-constexpr Trip xoPassive0{88000, 8000}, xoPassive1{90000, 10000}, xoHot{100000, 0};
-constexpr int criticalMilliC = 125000;
-// polling-delay-passive: sm8750-erhai.dts cpu-*-*-thermal and xo-thermal, stock vendor_boot DTB gpuss-0..7.
-constexpr unsigned cpuPollMs = 250, gpuPollMs = 4, xoPollMs = 5000;
-constexpr unsigned xoGpuLowerState = 5;
 }
+#include "ErhaiThermalTrips.h"
 namespace sm8750thermal::scmi {
 constexpr uint64_t kShmemTx=0x17b4e000, kMboxTx=0x17830000;
 constexpr uint32_t kDoorbell=0x104, kShmemBytes=0x200;
@@ -54,8 +46,8 @@ struct ChannelDesc {
 };
 
 constexpr ChannelDesc xo={"xo","xo-therm","xo",0x44,Gen::gen3,1360,200,Role::board};
-// sm8750-erhai.dts pmk8550_vadc channel@144: PM8550 (SID 1) skin NTC, set up as xo-therm. Telemetry only: the stock
-// zone on it (sys-therm-2, 60 C) skips GPU snapshots and cools nothing.
+// OnePlus 13 DTBO pm8550_vadc channel@144 (pm8550_skin_therm): PM8550 (SID 1) skin NTC, set up as xo-therm.
+// Sm8750Thermal publishes it as skin-mC and cools CPU0/CPU1/GPU through erhai::skinPassive.
 constexpr ChannelDesc skin={"skin","skin-therm","skin",0x144,Gen::gen3,1360,200,Role::board};
 constexpr uint16_t kDecimations[3] = {85, 340, 1360};
 constexpr uint32_t kSettleUs[16] = {15, 100, 200, 300, 400, 500, 600, 700, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000};

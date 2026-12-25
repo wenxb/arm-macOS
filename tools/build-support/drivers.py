@@ -389,7 +389,7 @@ def extra_driver(name):
 def thermal_driver():
     thermal = DRIVERS / 'soc/thermal'
     stage_common_headers()
-    run(sys.executable, thermal / 'board-header.py', BOARD_TOML, INCLUDE / 'ErhaiThermalConnectors.h')
+    run(sys.executable, thermal / 'board-header.py', BOARD_TOML, INCLUDE)
     compile_driver('Sm8750Thermal', [thermal / 'Sm8750Thermal.cpp'], [INCLUDE], descriptor=thermal / 'Sm8750Thermal.json')
 
 

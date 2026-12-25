@@ -84,7 +84,7 @@ class Zones {
 public:
     static constexpr unsigned kTsensSensors = 16;
     Zone tsens[4][kTsensSensors]{};
-    Zone xo{};
+    Zone xo{}, skin{};
     CoolingDevice cdev[kCdevs]{};
 
     Zones()
@@ -113,6 +113,8 @@ public:
         xo.hot = erhai::xoHot;
         xo.hasHot = true;
         xo.pollMs = erhai::xoPollMs;
+        bindPassive(skin, erhai::skinPassive, kCpu0, kCpu1, kGpu);
+        skin.pollMs = erhai::skinPollMs;
     }
 
     // Evaluates the zone on a trip crossing (the threshold interrupt) or when its passive poll is due. A sensor without
@@ -186,6 +188,7 @@ private:
         for (const auto &controller : tsens)
             for (const Zone &z : controller) f(z);
         f(xo);
+        f(skin);
     }
 
     void update(unsigned d)

@@ -587,3 +587,17 @@ ssh -o BindInterface="$ncm" erhai@fe80::XXXX%${ncm}
   - **2S 电池与充电实测**：`ErhaiPower` `ChargeModel` 确认 `FloatMV = 9000`（4500 mV × 2）、`ChargeUA = 300000`（USB SDP 档精确命中 OnePlus 13 `[power.wired]`）、`LastWriteResult = 0`、`BatteryErrors = 0`、`BatteryTimeouts = 0`、`NetChargeCurrentUA = 30000 -> InstantAmperage = 60`（2× 串联缩放）；待接 9V PD 充电器观察满充 100% 曲线。
   - **GPU / TurnipMetal / 双 Ring 实测**：`AGXAccelerator`（父节点 `NativeAdrenoGpuPublished`）正常发布，`erhai-metal-conformance` **206/206 PASS（0 FAIL）**（新增 `#600` 分离深度/模板、`#603` BGRA GMEM load、`#615` `compute.barriers-in-a-threadgroup` 0.1 s & `compute.concurrent-with-barriers` 0.1 s 全部通过），`erhai-pixel-regression` **21/21 PASS**，`erhai-gpu-microbench` BW vec4 **52.30 GB/s** / ALU FP32 **0.498 TFLOPS** / FP16 **0.492 TFLOPS** / SGEMM1024 **84.35 GFLOPS** / Blur3K p50 **1.40 ms**，`erhai-metal-bench` sync submit **25.12 µs** / draw **0.23 µs** / 9-tap blur **0.19 ms** / 6-pass blur **1.48 ms**，全程 `machdep.sm8750_gpu_recovery` `lost=0 recoveries=0 faults=0`。
   - **CPU / 内存 / 存储 / 外设实测**：`erhai-bench cpu 5` 1T **474.24** / 8T **3227.08 Miter/s**，`stream 64 10` Triad **41.98 GB/s**（best 42.53 GB/s），`storage /tmp 256 4000` QD1 seqR **1401.63 MB/s** / randR4K **10,616.7 IOPS** / randW4K **34,508.9 IOPS**，`wakeup 5` p50 **212.71 µs** / p99 **303.50 µs**，`telemetry 3` **30.9°C**；`ifconfig -a` exit 0（`awdl0` `media: autoselect`）、原厂 ODM WCN7860 `bdwlan.elf`（`b95a047c…`）/ `regdb.bin`（`353df6eb…`）稳定扫描 13–14 网络、蓝牙 `State: On`（`completions=148, LE-reports=35, TX-timeouts=0`）、6/6 传感器（`tcs3720` ALS `lux=3970`）、4/4 摄像头与 2ch 内置音频均正常。
+
+## 2026-12-26 OnePlus 13 温控阈值与皮肤 NTC 降频修复（实机验证通过）
+- **实机 BOOT**：sha256 `53ae1c927e221f143a082f8132c6fc2c706b42929b7576a9fd8328f4a0e4e9f6`（138,205,268 B），经 `scripts/deploy-esp.sh` 写入 ESP 两处，保留 `BOOT.PREV.BIN` 与 `erhai-sensors.pack`（`4b94cb6e…`），清零 `macos_nvram` 前 8192 字节。
+- **根因**：`ErhaiThermalBoard.h` 沿用 erhai 平板阈值（CPU passive 118°C、GPU 105°C），而 OnePlus 13 的 SCMI 固件/硬件在结温 ~92°C 就开始压 Prime 频率、105–107°C 把两个簇压到 ~2.2 GHz；旧策略下 `thermal-state=0`、`cpu-speed-limit=100`，8T rustc 满载 CPU 105–107°C、skin 67.5°C。
+- **修复**：
+  - 阈值/轮询参数迁到 `devices/oneplus13/board.toml [thermal]`，`drivers/soc/thermal/board-header.py` 生成 `ErhaiThermalTrips.h`：CPU passive **88°C**（hyst 5）、GPU passive **85°C**（hyst 5）、skin passive **43°C**（hyst 3，poll 1 s）；`tsens_hot` 120°C、XO 88/90/100°C 与 critical 125°C 保持。
+  - `ThermalEnvelope.h` 新增 `skin` zone（绑定 CPU0/CPU1/GPU）；`Sm8750Thermal.cpp` 每秒读 `skin-mC` 时送入 `zones.sample(zones.skin, …)`。
+  - 更新 `envelope_governor.cpp`（新增 `testSkinStepsAtPassiveTrip`）、`tests/host-tests.toml`、`tools/build-support/drivers.py`；host tests `thermal-channels` / `thermal-envelope-governor` / `gpu-opp-policy` 全 PASS。
+- **实机实测（新 BOOT）**：
+  - `erhai-bench cpu 45 8`：1T **443.56 Miter/s**、8T **2339.82 Miter/s**；`erhai-bench cpu 90 8` 1T **424.75 Miter/s**（8T 阶段中途进入 s2idle，`seconds=662` 含睡眠时间，不作吞吐参考）。
+  - 满载期间 `thermal-state` 0→1，`cpu-speed-limit` 100%→97/88/76/71%，`cpu1-ceiling-khz` 4320→4204.8→4089.6→3801.6→3283.2/3072 MHz，`cpu0-ceiling-khz` 3532.8→3321.6→2918.4→2745.6 MHz；`gpu-cooling-state` 0→3/4。
+  - `skin-mC` 稳定在 **42.7–43.6°C**（修复前 67.5°C）；CPU 结温峰值 **97.7°C**（修复前持续 105–107°C），`cpu0/cpu1-temp` 被拉回 88°C 阈值附近。
+  - 卸载/唤醒后恢复：`thermal-state=0`、`cpu-speed-limit=100`、`cpu0/1-ceiling-khz` 回到 3532800/4320000；skin 38.9°C、cpu0 47.3°C、cpu1 67.5°C 回落中。
+  - 注意：登录窗无 HID 活动时 macOS 空闲约 10 分钟进入 s2idle，期间 USB NCM/SSH 断开，需物理电源键唤醒（本次测试中途 02:55 入睡、03:04 电源键唤醒，`uptime` 连续、无 panic/crash dump，非温控导致）。

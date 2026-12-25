@@ -493,6 +493,7 @@ ASAN_OPTIONS=detect_leaks=0 "$OUT/t"
 name = "gpu-opp-policy"
 paths = ["drivers/soc/gpu/", "drivers/soc/thermal/ThermalEnvelope.h", "devices/oneplus13/board.toml"]
 run = '''
+python3 drivers/soc/thermal/board-header.py devices/oneplus13/board.toml "$OUT"
 a=drivers/soc/gpu/Sm8750Gpu/adreno830
 mkdir -p "$OUT/host/IOKit" "$OUT/host/kern"
 for h in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOBufferMemoryDescriptor.h IOKit/IOLib.h kern/task.h; do
@@ -795,18 +796,19 @@ c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 name = "thermal-channels"
 paths = ["drivers/soc/thermal/", "drivers/common/include/", "devices/oneplus13/board.toml"]
 run = '''
-python3 drivers/soc/thermal/board-header.py devices/oneplus13/board.toml "$OUT/ErhaiThermalConnectors.h"
+python3 drivers/soc/thermal/board-header.py devices/oneplus13/board.toml "$OUT"
 c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/thermal -I"$OUT" -Idrivers/common/include drivers/soc/thermal/tests/channels.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
 [[test]]
 name = "thermal-envelope-governor"
-paths = ["drivers/soc/thermal/", "drivers/common/include/Sm8750Bandwidth.h"]
+paths = ["drivers/soc/thermal/", "drivers/common/include/Sm8750Bandwidth.h", "devices/oneplus13/board.toml"]
 run = '''
-c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/thermal -Idrivers/common/include drivers/soc/thermal/tests/envelope_governor.cpp -o "$OUT/t_env"
+python3 drivers/soc/thermal/board-header.py devices/oneplus13/board.toml "$OUT"
+c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/thermal -I"$OUT" -Idrivers/common/include drivers/soc/thermal/tests/envelope_governor.cpp -o "$OUT/t_env"
 "$OUT/t_env"
-c++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/thermal drivers/soc/thermal/governor-model.cpp -o "$OUT/t_gov"
+c++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/thermal -I"$OUT" drivers/soc/thermal/governor-model.cpp -o "$OUT/t_gov"
 "$OUT/t_gov" >/dev/null
 '''
 
