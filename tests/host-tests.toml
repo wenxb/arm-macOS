@@ -466,7 +466,7 @@ mkdir -p "$OUT/host/IOKit" "$OUT/host/libkern/c++" "$OUT/obj"
 for h in IOKit/{IOTypes,IOReturn,IOLib,IOBufferMemoryDescriptor}.h libkern/c++/OSObject.h; do echo '#include "GpuHost.h"' > "$OUT/host/$h"; done
 flags="-O1 -DADRENO830_HOST_TEST -fsanitize=address,undefined -fno-sanitize-recover=all -isystem $OUT/host -Idrivers/soc/gpu/tests -Idrivers/soc/gpu -I$g -I$g/core -I$g/adreno830 -I$g/adreno830/tests -I$g/kits/ArmSmmu4K -I$g/kits/AdrenoPM4"
 for f in "$g"/kits/ArmSmmu4K/*.c "$g/kits/AdrenoPM4/AdrenoPM4.c"; do cc -std=c11 $flags -c "$f" -o "$OUT/obj/$(basename "$f" .c).o"; done
-for f in "$g"/core/Gpu{Device,Memory,Residency,Scheduler,Space,SurfaceCache}.cpp "$g"/adreno830/NativeAdreno{Ring,SmmuContext}.cpp; do
+for f in "$g"/core/Gpu{Device,Memory,Residency,Scheduler,Space,SurfaceCache}.cpp "$g"/adreno830/{A830Rings,NativeAdrenoRing,NativeAdrenoSmmuContext}.cpp; do
   c++ -std=c++23 -Wall -Wextra -Werror $flags -c "$f" -o "$OUT/obj/$(basename "$f" .cpp).o"
 done
 c++ -std=c++23 $flags -c "$g/adreno830/tests/A830HostSched.cpp" -o "$OUT/obj/A830HostSched.o"
@@ -1450,10 +1450,10 @@ c++ -std=c++20 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-
 '''
 
 [[test]]
-name = "metal-coded-variants"
-paths = ["userland/metal/driver/CodedVariants.h", "tests/metal/coded_variants.cpp"]
+name = "metal-pipeline-variants"
+paths = ["userland/metal/driver/PipelineVariants.h", "tests/metal/pipeline_variants.cpp"]
 run = '''
-c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all tests/metal/coded_variants.cpp -o "$OUT/t"
+c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all tests/metal/pipeline_variants.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 

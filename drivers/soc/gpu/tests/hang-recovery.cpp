@@ -51,7 +51,7 @@ static void testMinimalRecovery()
     CHECK(gOps.count("cxTimerSeed")==0 && gOps.count("smmuRestore")==0 && gOps.count("cxPowerOn")==0 &&
           gOps.count("cxPowerOff")==0);
     /* GMU started at the DCVS target (here the start level), after the RSCC sleep of forceOff; CX stayed up. */
-    CHECK(gOps.lastArgs.level==4 && gOps.lastArgs.bus==3 && gOps.lastArgs.rsccWake && !gOps.lastArgs.cxLost && gOps.fence==120);
+    CHECK(gOps.lastArgs.level==4 && gOps.lastArgs.bus==3 && gOps.lastArgs.rsccWake && !gOps.lastArgs.cxLost);
     /* Registers: mask 0 before the GBIF halt, the halt order, RBBM_GBIF_HALT not released (hw_init does it). */
     const long mask=gHw.writeAt(A830PowerWinGpu,G(A8XX_RBBM_INT_0_MASK),0,before);
     const long gx=gHw.writeAt(A830PowerWinGpu,G(A8XX_RBBM_GBIF_HALT),A8XX_RBBM_GBIF_HALT_GX,before);

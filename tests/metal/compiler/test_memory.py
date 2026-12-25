@@ -59,6 +59,34 @@ class Clears(unittest.TestCase):
                     self.assertEqual(want, run(MEMSET.format(1, 4, '%b', byte, size), words))
                     self.assertEqual(want, run(private('[300 x i32]', MEMSET.format(0, 4, '%x', byte, size), 300), words))
 
+    def test_of_padding_byte_by_byte_cost_nothing(self):
+        """How Metal's front end writes the initializer of a structure with padding: a loop with a pointer for its counter."""
+        loop = '''%begin = getelementptr { i32, [12 x i8], <4 x i32> }, ptr %x, i32 0, i32 1, i32 0
+%end = getelementptr i8, ptr %begin, i64 12
+br label %each
+each:
+%at = phi ptr [ %begin, %0 ], [ %next, %each ]
+store i8 0, ptr %at
+%next = getelementptr i8, ptr %at, i64 1
+%done = icmp eq ptr %next, %end
+br i1 %done, label %after, label %each
+after:
+'''
+        body = '''%x = alloca {{ i32, [12 x i8], <4 x i32> }}, align 16
+{}%o = getelementptr i32, ptr addrspace(1) %b, i64 4
+%v = load <4 x i32>, ptr addrspace(1) %o
+%p = getelementptr {{ i32, [12 x i8], <4 x i32> }}, ptr %x, i32 0, i32 2
+store <4 x i32> %v, ptr %p
+%i = load i32, ptr addrspace(1) %b
+store i32 %i, ptr %x
+%m = load i32, ptr %x
+%w = load <4 x i32>, ptr %p
+%n = insertelement <4 x i32> %w, i32 %m, i32 0
+store <4 x i32> %n, ptr addrspace(1) %b
+'''
+        self.assertEqual(*(list(compile(body.format(clear))[1].codeBytes) for clear in ('', loop)))
+        self.assertEqual([1, 6, 7, 8, 5, 6, 7, 8], run(body.format(loop), list(range(1, 9))))
+
 
 class Moves(unittest.TestCase):
     def test_onto_themselves(self):

@@ -6,12 +6,16 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <regex>
+#include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <unistd.h>
 
 #include <mach/mach_time.h>
 #include "darwin/backend/adreno.h"
+#include "tu_util.h"
 #include "../../../drivers/common/include/SurfacePixels.h"
 #include "streams.h"
 
@@ -186,12 +190,23 @@ struct Picture {
     Allocation memory;
 };
 
+static VkImageAspectFlags aspects(VkFormat format) {
+    switch (format) {
+    case VK_FORMAT_D16_UNORM: case VK_FORMAT_D32_SFLOAT: return VK_IMAGE_ASPECT_DEPTH_BIT;
+    case VK_FORMAT_S8_UINT: return VK_IMAGE_ASPECT_STENCIL_BIT;
+    case VK_FORMAT_D32_SFLOAT_S8_UINT: return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+    default: return VK_IMAGE_ASPECT_COLOR_BIT;
+    }
+}
+
 static Picture picture(uint32_t width, uint32_t height, VkFormat format = VK_FORMAT_B8G8R8A8_UNORM, bool memoryless = false,
                        VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT, const Allocation *memory = nullptr) {
     Picture p;
-    const VkImageUsageFlags usage = memoryless ? VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-                                               : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
-                                                     VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+    const bool color = aspects(format) == VK_IMAGE_ASPECT_COLOR_BIT;
+    const VkImageUsageFlags attachment = color ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    const VkImageUsageFlags usage = attachment | (memoryless ? VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT
+                                                             : VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) |
+                                    (color && !memoryless ? VK_IMAGE_USAGE_STORAGE_BIT : 0);
     const VkImageCreateInfo info = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = format,
                                     .extent = {width, height, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = samples, .usage = usage};
     CHECK(vkCreateImage(device->handle, &info, nullptr, &p.image) == VK_SUCCESS);
@@ -200,7 +215,7 @@ static Picture picture(uint32_t width, uint32_t height, VkFormat format = VK_FOR
     p.memory = memory ? *memory : allocation(needs.size, memoryless ? Storage::Memoryless : Storage::Private, needs.alignment);
     CHECK(vkBindImageMemory(device->handle, p.image, p.memory.memory, p.memory.offset) == VK_SUCCESS);
     const VkImageViewCreateInfo view = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = p.image, .viewType = VK_IMAGE_VIEW_TYPE_2D,
-                                        .format = format, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+                                        .format = format, .subresourceRange = {aspects(format), 0, 1, 0, 1}};
     CHECK(vkCreateImageView(device->handle, &view, nullptr, &p.view) == VK_SUCCESS);
     return p;
 }
@@ -211,7 +226,9 @@ static void destroy(const Picture &p) {
     free(device, p.memory);
 }
 
-static VkPipeline graphics(const char *fragment, bool blends = false, VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT) {
+// With a format for depth or stencil: tests and writes them, and draws to nothing else.
+static VkPipeline graphics(const char *fragment, bool blends = false, VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT,
+                           VkFormat depth = VK_FORMAT_UNDEFINED, VkFormat stencil = VK_FORMAT_UNDEFINED) {
     ShaderCode *stages[] = {loadShader(device, code("vertex")), loadShader(device, code(fragment))};
     CHECK(stages[0] && stages[1]);
     const ShaderLink links[] = {link(stages[0]), link(stages[1])};
@@ -229,18 +246,27 @@ static VkPipeline graphics(const char *fragment, bool blends = false, VkSampleCo
     const VkPipelineColorBlendAttachmentState attachment = {
         blends, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD,
         VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, 0xf};
+    const uint32_t colors = !depth && !stencil;
     const VkPipelineColorBlendStateCreateInfo blend = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-                                                       .logicOp = VK_LOGIC_OP_COPY, .attachmentCount = 1, .pAttachments = &attachment};
+                                                       .logicOp = VK_LOGIC_OP_COPY, .attachmentCount = colors, .pAttachments = &attachment};
+    const VkStencilOpState replaces = {.failOp = VK_STENCIL_OP_KEEP, .passOp = VK_STENCIL_OP_REPLACE, .depthFailOp = VK_STENCIL_OP_KEEP,
+                                       .compareOp = VK_COMPARE_OP_ALWAYS, .compareMask = 0xff, .writeMask = 0xff, .reference = 1};
+    const VkPipelineDepthStencilStateCreateInfo tests = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO, .depthTestEnable = depth != VK_FORMAT_UNDEFINED,
+        .depthWriteEnable = depth != VK_FORMAT_UNDEFINED, .depthCompareOp = VK_COMPARE_OP_LESS,
+        .stencilTestEnable = stencil != VK_FORMAT_UNDEFINED, .front = replaces, .back = replaces};
     const VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     const VkPipelineDynamicStateCreateInfo dynamic = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2,
                                                       .pDynamicStates = states};
     const VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
-    const VkPipelineRenderingCreateInfo rendering = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = 1,
-                                                     .pColorAttachmentFormats = &format};
+    const VkPipelineRenderingCreateInfo rendering = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = colors,
+                                                     .pColorAttachmentFormats = &format, .depthAttachmentFormat = depth,
+                                                     .stencilAttachmentFormat = stencil};
     const VkGraphicsPipelineCreateInfo info = {
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rendering, .flags = VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT,
         .stageCount = 2, .pStages = infos, .pVertexInputState = &input, .pInputAssemblyState = &assembly, .pViewportState = &viewport,
-        .pRasterizationState = &raster, .pMultisampleState = &multisample, .pColorBlendState = &blend, .pDynamicState = &dynamic,
+        .pRasterizationState = &raster, .pMultisampleState = &multisample, .pDepthStencilState = &tests, .pColorBlendState = &blend,
+        .pDynamicState = &dynamic,
         .layout = device->layout};
     VkPipeline pipeline;
     CHECK(vkCreateGraphicsPipelines(device->handle, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline) == VK_SUCCESS);
@@ -544,6 +570,205 @@ static void onlyTilesOfTheRenderAreaAreDrawn(Queue *queue) {
     destroy(target);
 }
 
+// ---- depth and stencil
+
+// Both of them, in one picture or in two, and a letter for the plane of each.
+struct DepthStencil {
+    struct Plane {
+        char letter;
+        uint64_t first, bytes;
+    };
+    Picture depth, stencil;                            // the same one for a format that has both
+    VkFormat formats[2];                               // VK_FORMAT_UNDEFINED: not there
+    std::vector<Plane> planes;
+};
+
+static DepthStencil depthStencil(VkExtent2D size, VkFormat depth, VkFormat stencil, VkSampleCountFlagBits samples, const char *letters) {
+    DepthStencil made = {.formats = {depth, stencil}};
+    if (depth) made.depth = picture(size.width, size.height, depth, false, samples);
+    if (stencil) made.stencil = depth == stencil ? made.depth : picture(size.width, size.height, stencil, false, samples);
+    const auto name = [&](char letter, const Picture &of, VkImageAspectFlags aspect) {
+        if (!of.image) return;
+        const VkImageSubresource subresource = {.aspectMask = aspect};
+        VkSubresourceLayout layout;
+        vkGetImageSubresourceLayout(device->handle, of.image, &subresource, &layout);
+        made.planes.push_back({letter, of.memory.address + layout.offset, layout.size});
+    };
+    name(letters[0], made.depth, VK_IMAGE_ASPECT_DEPTH_BIT);
+    name(letters[1], made.stencil, VK_IMAGE_ASPECT_STENCIL_BIT);
+    return made;
+}
+
+static void destroy(const DepthStencil &both) {
+    if (both.formats[0]) destroy(both.depth);
+    if (both.formats[1] && both.formats[1] != both.formats[0]) destroy(both.stencil);
+}
+
+struct Actions {
+    VkAttachmentLoadOp load = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    VkAttachmentStoreOp store = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    bool resolves = false;
+};
+
+// Everything that moves depth or stencil in a pass with one draw, a line for each and in order. An address is the letter of the plane it is in
+// and how far, an offset in tile memory follows an @, and the numbers are what else tells the GPU how to go about it.
+static std::string moves(Queue *queue, VkPipeline pipeline, const DepthStencil &target, const DepthStencil &resolved, VkExtent2D size,
+                         VkSampleCountFlagBits samples, Actions depth, Actions stencil) {
+    const auto attachment = [](const Picture &picture, const Picture &target, Actions actions, VkClearDepthStencilValue clear) {
+        VkRenderingAttachmentInfo info = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = picture.view,
+                                          .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = actions.load, .storeOp = actions.store,
+                                          .clearValue = {.depthStencil = clear}};
+        if (actions.resolves) {
+            info.resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+            info.resolveImageView = target.view;
+            info.resolveImageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        }
+        return info;
+    };
+    const VkCommandBufferInheritanceRenderingInfo inherited = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO, .depthAttachmentFormat = target.formats[0],
+        .stencilAttachmentFormat = target.formats[1], .rasterizationSamples = samples};
+    const VkCommandBufferInheritanceInfo inheritance = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO, .pNext = &inherited};
+    VkCommandBuffer child = begin(device, VK_COMMAND_BUFFER_LEVEL_SECONDARY, &inheritance);
+    draw(child, pipeline, size);
+    CHECK(vkEndCommandBuffer(child) == VK_SUCCESS);
+
+    const VkRenderingAttachmentInfo infos[] = {attachment(target.depth, resolved.depth, depth, {.depth = 0.75f}),
+                                               attachment(target.stencil, resolved.stencil, stencil, {.stencil = 5})};
+    const VkRenderingInfo info = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT,
+                                  .renderArea = {{0, 0}, size}, .layerCount = 1, .pDepthAttachment = target.formats[0] ? &infos[0] : nullptr,
+                                  .pStencilAttachment = target.formats[1] ? &infos[1] : nullptr};
+    VkCommandBuffer buffer = commands();
+    vkCmdBeginRendering(buffer, &info);
+    vkCmdExecuteCommands(buffer, 1, &child);
+    vkCmdEndRendering(buffer);
+    CHECK(run(queue, buffer));
+
+    std::string seen;
+    Streams streams([&](const Packet &packet) {
+        const auto word = [&](uint32_t reg) { return packet.registers.count(reg) ? packet.registers.at(reg) : 0; };
+        const auto line = [&](const char *what, std::initializer_list<uint32_t> registers, uint32_t address, uint32_t tileMemory = 0) {
+            seen += what;
+            for (uint32_t reg : registers) seen += " " + std::to_string(word(reg));
+            if (tileMemory) seen += " @" + std::to_string(word(tileMemory));
+            const uint64_t at = word(address) | uint64_t(word(address + 1)) << 32;
+            for (const auto &planes : {target.planes, resolved.planes})
+                for (const auto &[letter, first, bytes] : planes)
+                    if (address && at >= first && at < first + bytes) seen += std::string(" ") + letter + "+" + std::to_string(at - first);
+            seen += "\n";
+        };
+        if (packet.opcode == CP_DRAW_INDX_OFFSET || packet.opcode == CP_DRAW_AUTO) {
+            line("draw", {REG_A6XX_RB_DEPTH_CNTL, REG_A6XX_RB_STENCIL_CNTL, REG_A6XX_RB_DEPTH_PLANE_CNTL, REG_A8XX_GRAS_LRZ_CNTL}, 0);
+            line("depth", {REG_A7XX_RB_DEPTH_BUFFER_INFO, REG_A6XX_RB_DEPTH_BUFFER_PITCH}, REG_A6XX_RB_DEPTH_BUFFER_BASE,
+                 REG_A6XX_RB_DEPTH_GMEM_BASE);
+            line("stencil", {REG_A7XX_RB_STENCIL_BUFFER_INFO, REG_A6XX_RB_STENCIL_BUFFER_PITCH}, REG_A6XX_RB_STENCIL_BUFFER_BASE,
+                 REG_A6XX_RB_STENCIL_GMEM_BASE);
+            line("color", {REG_A6XX_RB_MRT(0) + 2, REG_A6XX_RB_MRT_PITCH(0)}, REG_A6XX_RB_MRT_BASE(0));      // to clear or to copy
+        } else if (packet.opcode == CP_EVENT_WRITE7 && (packet.payload[0] & CP_EVENT_WRITE7_0_EVENT__MASK) == CCU_RESOLVE) {
+            const uint32_t type = word(REG_A6XX_RB_RESOLVE_OPERATION) & A6XX_RB_RESOLVE_OPERATION_TYPE__MASK;
+            const bool clears = type == BLIT_EVENT_CLEAR || type == BLIT_EVENT_STORE_AND_CLEAR;
+            line("tile memory", {REG_A6XX_RB_RESOLVE_OPERATION, clears ? REG_A6XX_RB_RESOLVE_CLEAR_COLOR_DW0 : 0,
+                                 REG_A6XX_RB_RESOLVE_GMEM_BUFFER_INFO, REG_A6XX_RB_RESOLVE_SYSTEM_BUFFER_INFO,
+                                 REG_A6XX_RB_RESOLVE_SYSTEM_BUFFER_PITCH},
+                 REG_A6XX_RB_RESOLVE_SYSTEM_BUFFER_BASE, REG_A6XX_RB_RESOLVE_GMEM_BUFFER_BASE);
+        } else if (packet.opcode == CP_BLIT) {
+            line("from", {REG_A7XX_TPL1_A2D_SRC_TEXTURE_INFO, REG_A7XX_TPL1_A2D_SRC_TEXTURE_PITCH}, REG_A8XX_TPL1_A2D_SRC_TEXTURE_BASE);
+            const bool clears = word(REG_A6XX_RB_A2D_BLT_CNTL) & A6XX_RB_A2D_BLT_CNTL_SOLID_COLOR;
+            line("to", {REG_A6XX_RB_A2D_DEST_BUFFER_INFO, REG_A6XX_RB_A2D_DEST_BUFFER_PITCH, clears ? REG_A6XX_RB_A2D_CLEAR_COLOR_DW0 : 0},
+                 REG_A6XX_RB_A2D_DEST_BUFFER_BASE);
+        }
+    });
+    streams.run(fake::jobs.back());
+    recycle(device, buffer);
+    recycle(device, child);
+    return seen;
+}
+
+// The different lines about a plane, wherever in tile memory it is.
+static std::set<std::string> about(char letter, const std::string &seen) {
+    std::set<std::string> found;
+    std::istringstream lines(seen);
+    for (std::string line; std::getline(lines, line);)
+        if (line.find(std::string(" ") + letter + "+") != std::string::npos) found.insert(std::regex_replace(line, std::regex(" @[0-9]+"), ""));
+    return found;
+}
+
+constexpr uint64_t tileMemory = TU_DEBUG_GMEM, exactly = TU_DEBUG_GMEM | TU_DEBUG_UNALIGNED_STORE, noTileMemory = TU_DEBUG_SYSMEM;
+
+// The commands for two pictures are those for one that has both, but for the addresses.
+static void depthAndStencilMayBeTwoPictures(Queue *queue) {
+    constexpr VkFormat D32 = VK_FORMAT_D32_SFLOAT, S8 = VK_FORMAT_S8_UINT, D32S8 = VK_FORMAT_D32_SFLOAT_S8_UINT;
+    constexpr VkExtent2D size = {1000, 700};
+    const VkAttachmentLoadOp loads[] = {VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_DONT_CARE};
+    const VkAttachmentStoreOp stores[] = {VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_STORE_OP_DONT_CARE};
+    for (const VkSampleCountFlagBits samples : {VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_4_BIT}) {
+        VkPipeline draws = graphics("fragment0", false, samples, D32S8, D32S8), drawsToTwo = graphics("fragment0", false, samples, D32, S8);
+        const DepthStencil one = depthStencil(size, D32S8, D32S8, samples, "ds"), two = depthStencil(size, D32, S8, samples, "ds");
+        const DepthStencil other = depthStencil(size, D32S8, D32S8, samples, "xs");
+        DepthStencil mixed = one;                      // the depth of one and the stencil of the other
+        mixed.stencil = other.stencil;
+        mixed.planes[1] = other.planes[1];
+        const DepthStencil resolvedOne = depthStencil(size, D32S8, D32S8, VK_SAMPLE_COUNT_1_BIT, "DS");
+        const DepthStencil resolvedTwo = depthStencil(size, D32, S8, VK_SAMPLE_COUNT_1_BIT, "DS");
+        for (const uint64_t mode : {tileMemory, exactly, noTileMemory})
+            for (unsigned each = 0; each < 36 * (samples > 1 ? 4 : 1); each++) {
+                const Actions depth = {loads[each % 3], stores[each / 3 % 2], each / 36 % 2 == 1};
+                const Actions stencil = {loads[each / 6 % 3], stores[each / 18 % 2], each / 72 == 1};
+                tu_env.debug = mode;
+                const std::string expected = moves(queue, draws, one, resolvedOne, size, samples, depth, stencil);
+                CHECK(!about('d', expected).empty() && !about('s', expected).empty());
+                CHECK(about('D', expected).empty() != depth.resolves && about('S', expected).empty() != stencil.resolves);
+                CHECK(moves(queue, drawsToTwo, two, resolvedTwo, size, samples, depth, stencil) == expected);
+                CHECK(moves(queue, draws, mixed, resolvedTwo, size, samples, depth, stencil) == expected);
+            }
+        for (const DepthStencil &each : {one, two, other, resolvedOne, resolvedTwo}) destroy(each);
+        vkDestroyPipeline(device->handle, draws, nullptr);
+        vkDestroyPipeline(device->handle, drawsToTwo, nullptr);
+    }
+    tu_env.debug = 0;
+}
+
+// The edge of the smaller one is not that of the other, where a move of whole blocks would go too far.
+static void aLargerStencilKeepsItsEdges(Queue *queue) {
+    constexpr VkFormat D32 = VK_FORMAT_D32_SFLOAT, S8 = VK_FORMAT_S8_UINT;
+    constexpr VkExtent2D size = {1000, 700};
+    VkPipeline draws = graphics("fragment0", false, VK_SAMPLE_COUNT_1_BIT, D32, S8);
+    const Actions stored = {VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE};
+    tu_env.debug = tileMemory;
+    for (const bool larger : {false, true}) {
+        DepthStencil target = depthStencil(size, D32, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT, "ds");
+        const DepthStencil stencil = depthStencil(larger ? VkExtent2D{1024, 1024} : size, VK_FORMAT_UNDEFINED, S8, VK_SAMPLE_COUNT_1_BIT, "ds");
+        target.stencil = stencil.stencil;
+        target.formats[1] = S8;
+        target.planes.push_back(stencil.planes[0]);
+        bool blocks = false;
+        for (const std::string &line : about('s', moves(queue, draws, target, {}, size, VK_SAMPLE_COUNT_1_BIT, stored, stored)))
+            blocks |= line.starts_with("tile memory");
+        CHECK(blocks == !larger);
+        destroy(target);
+    }
+    tu_env.debug = 0;
+    vkDestroyPipeline(device->handle, draws, nullptr);
+}
+
+static void memorylessStencilTakesNoMemory(Queue *queue) {
+    constexpr VkFormat D32 = VK_FORMAT_D32_SFLOAT, S8 = VK_FORMAT_S8_UINT;
+    VkPipeline draws = graphics("fragment0", false, VK_SAMPLE_COUNT_4_BIT, D32, S8);
+    const Actions cleared = {VK_ATTACHMENT_LOAD_OP_CLEAR};
+    DepthStencil target = {.formats = {D32, S8}};
+    target.depth = picture(1024, 1024, D32, true, VK_SAMPLE_COUNT_4_BIT);
+    target.stencil = picture(1024, 1024, S8, true, VK_SAMPLE_COUNT_4_BIT);
+    for (const bool tiles : {true, false}) {
+        tu_env.debug = tiles ? tileMemory : noTileMemory;
+        moves(queue, draws, target, {}, {1024, 1024}, VK_SAMPLE_COUNT_4_BIT, cleared, cleared);
+        CHECK(fake::find(target.stencil.memory.address)->state == (tiles ? GpuBoEmpty : GpuBoKeep));
+    }
+    CHECK(fake::find(target.depth.memory.address)->state == GpuBoKeep);
+    tu_env.debug = 0;
+    destroy(target);
+    vkDestroyPipeline(device->handle, draws, nullptr);
+}
+
 // A picture of WIDTH x HEIGHT in the compression that the display reads too, as Texture.mm makes them: over a surface when LAYOUT places it
 // there.
 static VkImage compressedImage(uint32_t width, uint32_t height, const VkSubresourceLayout *layout) {
@@ -762,15 +987,16 @@ static void aJobEndsWhereACommandBufferDoes(Queue *queue) {
         const EventPoint waits[] = {{event, 0}}, signals[] = {{event, count}};
         const size_t before = fake::jobs.size();
         CHECK(submit(device, queue, buffers, {}, waits, signals) == fake::jobs.back().value);
-        size_t streams = 0;
+        size_t streams = 0, begins = 0;
         for (size_t i = before; i < fake::jobs.size(); i++) {
             const fake::Job &job = fake::jobs[i];
             streams += job.ibs.size();
             CHECK(job.waits.size() == (i == before) && job.signals.size() == (i == fake::jobs.size() - 1));
             const fake::Bo *bo = fake::find(job.ibs[0].iova);
             CHECK((*reinterpret_cast<uint32_t *>(bo->memory + (job.ibs[0].iova - bo->iova)) >> 16 & 0x7f) == CP_THREAD_CONTROL);
+            begins += std::ranges::count(job.ibs, uint32_t(GpuIbBegins), &GpuIb::flags);
         }
-        CHECK(streams > count && fake::jobs.size() - before == (streams + 2 > 255 ? 2 : 1));
+        CHECK(streams > count && begins == count && fake::jobs.size() - before == (streams + 2 > 255 ? 2 : 1));
         for (VkCommandBuffer buffer : buffers)
             recycle(device, buffer);
     }
@@ -943,6 +1169,9 @@ int main(int, char **arguments) {
     memorylessMemoryGetsItsPagesOnce(queue);
     aBarrierForVertexFunctionsLeavesTileMemory(queue);
     onlyTilesOfTheRenderAreaAreDrawn(queue);
+    depthAndStencilMayBeTwoPictures(queue);
+    aLargerStencilKeepsItsEdges(queue);
+    memorylessStencilTakesNoMemory(queue);
     aCompressedSurfaceIsDrawnAsTheDisplayReadsIt(queue);
     theDispatchSetsTheThreadgroup(queue);
     theShaderSeesTheThreadgroup(queue);

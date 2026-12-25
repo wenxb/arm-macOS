@@ -442,6 +442,41 @@ fragment float4 f(float4 position [[position]], constant float4 &color [[buffer(
     }
 }
 
+CASE("surface.drawing-over-what-is-there") {
+    // A pass that keeps the picture and draws over most of it many times over, which is worth a trip through the tile memory: what
+    // it does not touch comes back as it was. A height that is no multiple of 4 is loaded by a draw of its own. The shape leaves the
+    // right side out, not a scissor, which would leave it out of the pass.
+    id<MTLRenderPipelineState> blended = pipeline(@R"metal(
+vertex float4 v(uint id [[vertex_id]]) { return float4(id & 1 ? 0.8 : -1, id & 2 ? -1 : 1, 0, 1); }
+fragment float4 f() { return float4(0.02); }
+)metal", ^(MTLRenderPipelineDescriptor *descriptor) {
+        MTLRenderPipelineColorAttachmentDescriptor *color = descriptor.colorAttachments[0];
+        color.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        color.blendingEnabled = YES;
+        color.sourceRGBBlendFactor = MTLBlendFactorOne;
+        color.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    });
+    for (NSUInteger height : {510, 512}) {
+        IOSurfaceRef made = wordSurface(510, height);
+        id<MTLTexture> image = textureOf(made, MTLPixelFormatBGRA8Unorm);
+        for (uint32_t i = 0; i < 12; i++) {
+            submit(^(id<MTLCommandBuffer> commands) { paint(commands, image, numbered(i)); });
+            MTLRenderPassDescriptor *onto = passTo(image);
+            onto.colorAttachments[0].loadAction = MTLLoadActionLoad;
+            render(onto, ^(id<MTLRenderCommandEncoder> encoder) {
+                [encoder setRenderPipelineState:blended];
+                for (int draw = 0; draw < 16; draw++) [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+            });
+            Locked bytes(made);
+            for (size_t y : {size_t(0), size_t(height - 1)}) {
+                uint32_t got = bytes.at<uint32_t>(500, y);
+                require(got == numbered(i), @"height %lu, round %u, row %zu: %#x, not %#x", height, i, y, got, numbered(i));
+            }
+        }
+        CFRelease(made);
+    }
+}
+
 CASE("surface.two-textures-one-surface") {
     // Hazards are tracked by the surface: what one texture drew, another one of the same surface sees, in the next pass and buffer.
     IOSurfaceRef shared = wordSurface(256, 256);

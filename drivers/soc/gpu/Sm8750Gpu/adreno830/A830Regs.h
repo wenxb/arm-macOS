@@ -152,7 +152,7 @@
 #define A8XX_RBBM_INT_0_CP_AHB_ERROR    (1u << 1)
 #define A8XX_RBBM_INT_0_ATB_ASYNCFIFO_OVERFLOW (1u << 6)
 #define A8XX_RBBM_INT_0_GPC_ERROR       (1u << 7)
-#define A8XX_RBBM_INT_0_CP_SW           (1u << 8)
+#define A8XX_RBBM_INT_0_CP_SW           (1u << 8)      /* 换环完成 [LNX a8xx_irq][KGSL gen8_preemption_callback] */
 #define A8XX_RBBM_INT_0_CP_HW_ERROR     (1u << 9)
 #define A8XX_RBBM_INT_0_PM4CPINTERRUPT  (1u << 15)     /* 正常事件，只计数 */
 #define A8XX_RBBM_INT_0_CP_RB_DONE_TS   (1u << 17)     /* 正常事件，只计数 */
@@ -165,9 +165,8 @@
 #define A8XX_RBBM_INT_0_SW_FUSE_VIOLATION (1u << 29)
 /* A8XX_INT_MASK = Linux A8XX_INT_MASK = KGSL GEN8_INT_MASK（ARCH 4.8 第 16 步）：位 1,6,7,8,9,15,17,20,22,23,24,25,28,29 */
 #define A8XX_INT_MASK                   0x33D283C2u
-/* 错误位：INT_MASK 去掉 bit15、bit17 两个正常事件与 bit20 栅栏（ARCH 4.12.3 第 4 步，含 bit8 CP_SW；
- * docs/inputs/perf 的 A8XX_INT_ERRORS 漏了 bit8，以 ARCH 为准） */
-#define A8XX_INT_ERRORS                 0x33C003C2u
+/* 错误位：INT_MASK 去掉 bit8 换环完成、bit15、bit17 两个正常事件与 bit20 栅栏（ARCH 4.12.3 第 4 步） */
+#define A8XX_INT_ERRORS                 0x33C002C2u
 #define A8XX_INT_FATAL                  (A8XX_RBBM_INT_0_CP_HW_ERROR | A8XX_RBBM_INT_0_HANG_DETECT)  /* 上半部立即降掩码 */
 #define A830_INT_MASK_FENCE_ONLY        A8XX_RBBM_INT_0_CP_CACHE_FLUSH_TS   /* 致命错误后只留栅栏中断：0x00100000 */
 
@@ -240,6 +239,10 @@
 #define A8XX_CP_INTERRUPT_STATUS_MASK_PIPE 0x008B8u
 #define A8XX_CP_PIPE_STATUS_PIPE        0x008B9u
 #define A8XX_CP_SQE_STATUS_PIPE         0x008BBu
+/* 换环 [MESA a6xx.xml CP_CONTEXT_SWITCH_*，A8XX- 变体][KGSL gen8_reg.h 同值]；STOP 由主机置位，CP 换完清零再发 CP_SW */
+#define A8XX_CP_CONTEXT_SWITCH_CNTL     0x008C0u
+#define A8XX_CP_CONTEXT_SWITCH_SMMU_INFO 0x008C1u      /* reg64 */
+#define A8XX_CP_CONTEXT_SWITCH_PRIV_NON_SECURE_RESTORE_ADDR 0x008C3u   /* reg64 */
 #define A8XX_CP_PERFCTR_CP_SEL(i)       (0x008D0u + (uint32_t)(i))        /* 21 个 */
 #define A8XX_CP_PERFCTR_CP_SEL_COUNT    21u
 #define A8XX_CP_ALWAYS_ON_COUNTER       0x008E7u       /* reg64；S8 与 GMU AO 计数器比对（ARCH 1.3 第 5 条） */
@@ -252,6 +255,18 @@
 #define A8XX_CP_IB2_BASE                0x00904u       /* reg64，按管线 */
 #define A8XX_CP_IB2_BASE_HI             0x00905u
 #define A8XX_CP_IB2_REM_SIZE            0x00906u
+
+#define A8XX_CP_CONTEXT_SWITCH_CNTL_STOP (1u << 0)
+#define A8XX_CP_CONTEXT_SWITCH_CNTL_BUSY (1u << 4)      /* gen80000_sqe.fw：开始保存时写 0x10，恢复时写 0x11，全部恢复完写 0 */
+#define A8XX_CP_CONTEXT_SWITCH_CNTL_LEVEL(level) (((uint32_t)(level) & 3u) << 6)
+#define A8XX_CP_CONTEXT_SWITCH_CNTL_USES_GMEM (1u << 8)
+#define A8XX_CP_CONTEXT_SWITCH_CNTL_SKIP_SAVE_RESTORE (1u << 9)
+/* 级别 1、存 GMEM、跳过静态寄存器 [LNX a6xx_preempt_init][KGSL gen8_preemption_trigger] */
+#define A830_CP_CONTEXT_SWITCH_CNTL_VALUE 0x00000341u
+#define A830_PREEMPT_RECORD_BYTES       (13536u * 1024u)   /* [LNX a8xx_catalog.c A830 preempt_record_size][KGSL GEN8_CP_CTXRECORD_SIZE_IN_BYTES] */
+#define A830_PREEMPT_RECORD_MAGIC       0xAE399D6Eu    /* [LNX A6XX_PREEMPT_RECORD_MAGIC][KGSL GEN8_CP_CTXRECORD_MAGIC_REF] */
+#define A830_PREEMPT_SMMU_INFO_MAGIC    0x241350D5u    /* [LNX GEN7_CP_SMMU_INFO_MAGIC][KGSL GEN8_CP_SMMU_INFO_MAGIC_REF] */
+#define A830_PREEMPT_SMMU_INFO_ASID     0xDECAFBADu    /* CP 不看这一项 [LNX preempt_init_ring][KGSL gen8_preemption_start] */
 
 /* CP_RB_CNTL [MESA AXXX_CP_RB_CNTL]：BUFSZ = log2(环字节/8)，BLKSZ = log2(块字节/8) */
 #define A8XX_CP_RB_CNTL_BUFSZ(log2_qw)  ((uint32_t)(log2_qw) & 0x3Fu)
@@ -319,9 +334,18 @@
 #define A8XX_PM4_CP_EVENT_WRITE7        0x46u
 #define A8XX_PM4_CP_ME_INIT             0x48u
 #define A8XX_PM4_CP_SMMU_TABLE_UPDATE   0x53u          /* 按进程页表，M14 */
+#define A8XX_PM4_CP_SET_AMBLE           0x55u
+#define A8XX_PM4_CP_SET_PSEUDO_REG      0x56u
+#define A8XX_PM4_CP_SET_PROTECTED_MODE  0x5Fu
 #define A8XX_PM4_CP_SET_MARKER          0x65u
 #define A8XX_PM4_CP_SET_SECURE_MODE     0x66u
+#define A8XX_PM4_CP_CONTEXT_SWITCH_YIELD 0x6Bu
 #define A8XX_PM4_CP_MEM_TO_MEM          0x73u
+#define A8XX_PSEUDO_REG_SMMU_INFO       0u             /* [MESA adreno_pm4.xml pseudo_reg] */
+#define A8XX_PSEUDO_REG_NON_SECURE_SAVE_ADDR 1u
+#define A8XX_PSEUDO_REG_NON_PRIV_SAVE_ADDR 3u
+#define A8XX_PSEUDO_REG_COUNTER         4u
+#define A8XX_CP_SET_AMBLE_KMD(dwords)   ((uint32_t)(dwords) | 3u << 20)   /* 离开这个环时跑 [MESA KMD_AMBLE_TYPE] */
 #define A8XX_EVENT_CCU_INVALIDATE_DEPTH 0x18u
 #define A8XX_EVENT_CCU_INVALIDATE_COLOR 0x19u
 #define A8XX_EVENT_LRZ_CACHE_FLUSH      0x26u          /* A5XX/A6XX 的 LRZ_FLUSH_INVALIDATE 同号 */
@@ -339,6 +363,8 @@
 #define A8XX_CP_THREAD_SYNC             (1u << 31)
 #define A830_CP_SET_MARKER_IFPC_ENABLE  0x00000100u    /* 每次提交末尾（Linux a7xx_submit） */
 #define A830_CP_SET_MARKER_IFPC_DISABLE 0x00000101u
+#define A830_CP_SET_MARKER_IB1LIST_START 0x0000000Du   /* 之间的 IB 可以中途换走 [LNX a7xx_submit] */
+#define A830_CP_SET_MARKER_IB1LIST_END  0x0000000Eu
 #define A830_FENCE_EVENT                0x08000031u    /* CACHE_CLEAN|WRITE_ENABLED：BV 栅栏（ARCH 4.10） */
 #define A830_FENCE_EVENT_IRQ            0x88000031u    /* 再加 IRQ：BR 栅栏，完成后 RBBM_INT_0 bit20 */
 
@@ -1456,7 +1482,7 @@ A830_STATIC_ASSERT(A8XX_INT_MASK == (A8XX_RBBM_INT_0_CP_AHB_ERROR | A8XX_RBBM_IN
                    A8XX_RBBM_INT_0_HANG_DETECT | A8XX_RBBM_INT_0_UCHE_OOB_ACCESS | A8XX_RBBM_INT_0_UCHE_TRAP |
                    A8XX_RBBM_INT_0_TSB_WRITE_ERROR | A8XX_RBBM_INT_0_SW_FUSE_VIOLATION), "A8XX_INT_MASK 0x33D283C2");
 A830_STATIC_ASSERT(A8XX_INT_ERRORS == (A8XX_INT_MASK & ~(A8XX_RBBM_INT_0_PM4CPINTERRUPT | A8XX_RBBM_INT_0_CP_RB_DONE_TS |
-                   A8XX_RBBM_INT_0_CP_CACHE_FLUSH_TS)), "error bits = mask minus normal events and the fence");
+                   A8XX_RBBM_INT_0_CP_CACHE_FLUSH_TS | A8XX_RBBM_INT_0_CP_SW)), "error bits = mask minus normal events and the fence");
 A830_STATIC_ASSERT(A830_INT_MASK_FENCE_ONLY == 0x00100000u && (A8XX_INT_FATAL & A8XX_INT_ERRORS) == A8XX_INT_FATAL, "ARCH 4.12.3");
 A830_STATIC_ASSERT(A8XX_CP_GLOBAL_INT_HWFAULT(A8XX_PIPE_BR) == (1u << 0) && A8XX_CP_GLOBAL_INT_HWFAULT(A8XX_PIPE_DDE_BV) == (1u << 6) &&
                    A8XX_CP_GLOBAL_INT_SWFAULT(A8XX_PIPE_BR) == (1u << 16) && A8XX_CP_GLOBAL_INT_SWFAULT(A8XX_PIPE_DDE_BV) == (1u << 22) &&
@@ -1472,6 +1498,8 @@ A830_STATIC_ASSERT(A830_CP_PROTECT_CNTL_VALUE == (A8XX_CP_PROTECT_CNTL_ACCESS_PR
 A830_STATIC_ASSERT(A8XX_CP_PROTECT_REG(0x27C02u, 0u, 1) == A830_CP_PROTECT_LAST_VALUE, "last protect entry 0x80027C02");
 A830_STATIC_ASSERT(A8XX_CP_APERTURE_CNTL_HOST_PIPE(A8XX_PIPE_BR) == 0x1000u && A8XX_CP_APERTURE_CNTL_HOST_PIPE(A8XX_PIPE_DDE_BV) == 0x7000u,
                    "aperture = pipe << 12 (ARCH 4.8)");
+A830_STATIC_ASSERT(A830_CP_CONTEXT_SWITCH_CNTL_VALUE == (A8XX_CP_CONTEXT_SWITCH_CNTL_STOP | A8XX_CP_CONTEXT_SWITCH_CNTL_LEVEL(1) |
+                   A8XX_CP_CONTEXT_SWITCH_CNTL_USES_GMEM | A8XX_CP_CONTEXT_SWITCH_CNTL_SKIP_SAVE_RESTORE), "CP_CONTEXT_SWITCH_CNTL 0x341");
 A830_STATIC_ASSERT(A830_CP_RB_CNTL_VALUE == (A8XX_CP_RB_CNTL_BUFSZ(12) | A8XX_CP_RB_CNTL_BLKSZ(2)) &&
                    (1u << 12) * 8u == A830_RING_BYTES && (1u << 2) * 8u == A830_RING_BLOCK_BYTES, "CP_RB_CNTL 0x20C for 32 KiB");
 A830_STATIC_ASSERT(A830_CP_ME_INIT_FEATURES == (A830_CP_ME_INIT_MULTI_CONTEXT | A830_CP_ME_INIT_ERROR_DETECTION |

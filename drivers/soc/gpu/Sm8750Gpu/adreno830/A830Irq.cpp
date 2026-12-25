@@ -32,8 +32,10 @@ void directWrite(void *base,uint32_t offset,uint32_t value)
 template<typename T> T load(const T &value) {return __atomic_load_n(&value,__ATOMIC_RELAXED);}
 template<typename T> void bump(T &counter) {__atomic_fetch_add(&counter,1,__ATOMIC_RELAXED);}
 
-/* RBBM_INT_0 events that are not errors (ARCHITECTURE 4.12.3 step 4): PM4CPINTERRUPT, RB_DONE_TS, CACHE_FLUSH_TS. */
-constexpr uint32_t kNormal=A8XX_RBBM_INT_0_PM4CPINTERRUPT|A8XX_RBBM_INT_0_CP_RB_DONE_TS|A8XX_RBBM_INT_0_CP_CACHE_FLUSH_TS;
+/* RBBM_INT_0 events that are not errors (ARCHITECTURE 4.12.3 step 4): PM4CPINTERRUPT, RB_DONE_TS, CACHE_FLUSH_TS and CP_SW, the end of a
+ * ring switch. */
+constexpr uint32_t kNormal=A8XX_RBBM_INT_0_PM4CPINTERRUPT|A8XX_RBBM_INT_0_CP_RB_DONE_TS|A8XX_RBBM_INT_0_CP_CACHE_FLUSH_TS|
+    A8XX_RBBM_INT_0_CP_SW;
 static_assert((A8XX_INT_ERRORS&kNormal)==0 && (A8XX_INT_ERRORS|kNormal)==A8XX_INT_MASK,"error bits are the mask minus the events");
 }
 
@@ -346,7 +348,7 @@ void A830Irq::primary()
             bump(stats_.retire_calls);
             a830CallEnter(retire_call_);
         }
-    }
+    } else if(status&A8XX_RBBM_INT_0_CP_SW && config_.fence)config_.fence->signal();
     if(status&A8XX_RBBM_INT_0_CP_RB_DONE_TS)bump(stats_.rb_done);
     if(status&A8XX_RBBM_INT_0_PM4CPINTERRUPT)bump(stats_.pm4);
     /* 4. every other bit is recorded by faultWork (aperture reads happen there, under the MMIO lock). */

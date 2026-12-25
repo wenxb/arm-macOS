@@ -6,6 +6,7 @@
   "start": "_native_kext_start",
   "stop": "_native_kext_stop",
   "libraries": {
+    "org.erhai.driver.ARMPlatformStandIn": "1.0.0",
     "com.apple.iokit.IOGraphicsFamily": "1.0.0b1",
     "com.apple.iokit.IOSurface": "1.0",
     "com.apple.kpi.bsd": "18.0.0",

@@ -8,7 +8,7 @@ template<class T> static T read(const uint8_t *&at) {T v;memcpy(&v,at,sizeof v);
 IOReturn GpuDevice::start(const GpuDeviceConfig &config)
 {
     config_=config;
-    if(!pages_.init() || !lock_.init() || !scheduler_.init(config.ring) || !(sweeper_=a830CallAllocate(sweepCall,this)) ||
+    if(!pages_.init() || !lock_.init() || !scheduler_.init(config.rings) || !(sweeper_=a830CallAllocate(sweepCall,this)) ||
         !(worker_=a830CallAllocate(workCall,this)))
         return kIOReturnNoMemory;
     __atomic_store_n(&started_,true,__ATOMIC_RELEASE);
@@ -189,7 +189,7 @@ IOReturn GpuDevice::createEvent(GpuConnection *c,GpuTimeline *shared,uint64_t in
     *out={};
     GpuTimeline *t=shared;
     if(t)t->retain();
-    else if((t=new GpuTimeline))t->value=t->promised=initial;
+    else if((t=new GpuTimeline))t->value=initial;
     else return kIOReturnNoMemory;
     IOReturn status;
     {
@@ -276,7 +276,7 @@ IOReturn GpuDevice::resolveLocked(GpuConnection *c,GpuJob *job,const GpuSubmit &
     job->queue=queue->timeline;job->queue->retain();
     for(unsigned i=0;i<request.ibs;++i) {
         const auto ib=job->ib()[i]=read<GpuIb>(at);
-        if(ib.zero || !ib.dwords || ib.dwords>MaxIbDwords || ib.iova%4 || !config_.space->readable(c->id,ib.iova,ib.dwords*UINT64_C(4)))
+        if(ib.flags&~unsigned(GpuIbBegins) || !ib.dwords || ib.dwords>MaxIbDwords || ib.iova%4 || !config_.space->readable(c->id,ib.iova,ib.dwords*UINT64_C(4)))
             return kIOReturnBadArgument;
     }
     for(unsigned i=0,reads=0;i<request.surfaces;++i) {
@@ -330,7 +330,7 @@ GpuJob *GpuDevice::lineUpLocked(GpuJobList &released)
             }
             if(job->writes) {job->marking=true;job->next_marked=marked;marked=job;}
         }
-        scheduler_.add(job);
+        scheduler_.add(job,job->owner->render_server);
         const auto comes=[&](GpuTimeline *t,uint64_t value) {
             if(t->coming>=value)return;
             t->coming=value;
@@ -468,6 +468,7 @@ void GpuDevice::halt(bool halted)
 {
     if(!started_)return;
     GpuHeld held(lock_);
+    if(halted)config_.rings->stop();
     scheduler_.halt(halted);
 }
 uint32_t GpuDevice::rewind(bool blame,uint32_t *replayed)
@@ -556,6 +557,7 @@ size_t GpuDevice::describe(char *out,size_t size)
         static_cast<unsigned long long>(a830AbsToNs(a830Now()-clock_at_)/1000000),clock_drift_<0?"-":"",static_cast<unsigned long long>(drift),
         static_cast<unsigned long long>(a830AbsToNs(clock_span_)/1000000));
     times("surfaces' pages",arrivals_);
+    times("ring switches",config_.rings->switches());
     times("submissions",submits_);
     line("  of that %u for its place in the line, %u for the surfaces' marks, %u for the ring\n",longest_[0],longest_[1],longest_[2]);
     longest_[0]=longest_[1]=longest_[2]=0;

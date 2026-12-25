@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #ifndef GPU_TIMELINE_H
 #define GPU_TIMELINE_H
-#include "GpuPlatform.h"
+#include "A830Rings.h"
 #include "gpu_abi.h"
 
 /* A connection's shared page as the driver sees it. The slots are written under the completion lock. */
@@ -55,7 +55,7 @@ struct GpuRun {uint32_t seq;uint64_t since,done;};
 struct GpuTimeline {
     uint32_t references=1;
     uint64_t value=0;                                  /* written under the completion lock */
-    uint64_t promised=0;                               /* what the work already on the ring will bring it to */
+    uint64_t promised[A830Rings::Count]={};            /* what the work already on each ring will bring it to */
     uint64_t coming=0;                                 /* what the jobs in the line will bring it to */
     GpuJobList held;                                   /* jobs not in the line, for want of a value of this one */
     GpuView *views=nullptr;                            /* written under the device's and the completion lock */
@@ -63,12 +63,16 @@ struct GpuTimeline {
     /* Of a queue. */
     uint64_t submitted=0;                              /* the value of its newest job */
     uint32_t on_ring=0;
+    uint64_t served=0;                                 /* the number, among all, of its last job that went on the ring */
     GpuView faults{};                                  /* where the newest job skipped shows; under the completion lock */
     GpuRun run{};                                      /* of the job that brought it to value; under the completion lock */
 
     void retain() {__atomic_fetch_add(&references,1,__ATOMIC_RELAXED);}
     void release() {if(__atomic_sub_fetch(&references,1,__ATOMIC_ACQ_REL)==0)delete this;}
     uint64_t reached() const {return __atomic_load_n(&value,__ATOMIC_ACQUIRE);}
+    /* A ring runs its jobs in order, so what waits for one may follow it there. The other ring's have to be done. */
+    bool before(uint64_t to,unsigned ring) const {return promised[ring]>=to || reached()>=to;}
+    void forget() {for(uint64_t &p:promised)p=reached();}
     bool certain(uint64_t to) const {return coming>=to || reached()>=to;}
     /* Under the completion lock. */
     void advance(uint64_t to)

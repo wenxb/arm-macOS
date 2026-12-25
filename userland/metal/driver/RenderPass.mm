@@ -125,8 +125,8 @@ NSString *RenderPass::describe(MTLRenderPassDescriptor *descriptor) {
         height = std::min(height, size.height);
         samples = one.texture->_shape.samples;
     });
-    // Turnip renders to one image for both; two that are not the same texture would need a copy.
-    if (_depth.texture && _stencil.texture && _depth.texture->_image != _stencil.texture->_image) return @"depth and stencil in two textures";
+    // The GPU hangs in the first draw with them.
+    if (_depth.texture && _stencil.texture && _depth.texture->_format == VK_FORMAT_D16_UNORM) return @"Depth16Unorm with a stencil attachment";
     if (descriptor.rasterizationRateMap) return @"a rasterization rate map";
     if (descriptor.visibilityResultType == MTLVisibilityResultTypeAccumulate) return @"visibility results that accumulate";
 
@@ -165,13 +165,9 @@ bool RenderPass::onlyLoads() {
     return only;
 }
 
-// Turnip resolves depth and stencil together, by their first sample.
 NSString *RenderPass::problemWithResolves() const {
-    if (!_depth.texture) return nil;
-    const bool depth = resolves(_depth.store) && _depth.resolveTexture, stencil = resolves(_stencil.store) && _stencil.resolveTexture;
-    if (depth && !_depth.resolveMode) return @"a depth resolve filter other than the first sample";
-    if (stencil && !(depth && _depth.resolveTexture->_image == _stencil.resolveTexture->_image)) return @"resolving stencil apart from depth";
-    return nil;
+    const bool filtered = resolves(_depth.store) && _depth.resolveTexture && !_depth.resolveMode;
+    return filtered ? @"a depth resolve filter other than the first sample" : nil;
 }
 
 // Drops the colour attachments that no draw touches and the pass leaves as they were, or as nobody may read them: it would still find

@@ -51,6 +51,110 @@ MTLStencilDescriptor *stencilDescriptor(const expect::StencilState &state) {
     return descriptor;
 }
 
+// Of either plane of a format that has both.
+std::vector<double> depthsOf(id<MTLTexture> texture) {
+    const bool both = texture.pixelFormat == MTLPixelFormatDepth32Float_Stencil8;
+    std::vector<float> texels = read<float>(texture, 0, 0, both ? MTLBlitOptionDepthFromDepthStencil : MTLBlitOptionNone);
+    return {texels.begin(), texels.end()};
+}
+
+std::vector<double> stencilsOf(id<MTLTexture> texture, NSUInteger level = 0) {
+    const bool both = texture.pixelFormat == MTLPixelFormatDepth32Float_Stencil8;
+    std::vector<uint8_t> texels = read<uint8_t>(texture, level, 0, both ? MTLBlitOptionStencilFromDepthStencil : MTLBlitOptionNone);
+    return {texels.begin(), texels.end()};
+}
+
+id<MTLTexture> attachment(MTLPixelFormat format, NSUInteger width, NSUInteger height, NSUInteger samples = 1, bool memoryless = false) {
+    MTLTextureDescriptor *descriptor = textureDescriptor(format, width, height, MTLTextureUsageRenderTarget);
+    if (samples > 1) descriptor.textureType = MTLTextureType2DMultisample;
+    descriptor.sampleCount = samples;
+    if (memoryless) descriptor.storageMode = MTLStorageModeMemoryless;
+    return texture(descriptor);
+}
+
+MTLRenderPassDescriptor *withBoth(MTLRenderPassDescriptor *pass, id<MTLTexture> depth, id<MTLTexture> stencil, double clearDepth = 0.5,
+                                  uint32_t clearStencil = 3) {
+    withDepth(pass, depth, clearDepth);
+    pass.stencilAttachment.texture = stencil;
+    pass.stencilAttachment.loadAction = MTLLoadActionClear;
+    pass.stencilAttachment.storeAction = MTLStoreActionStore;
+    pass.stencilAttachment.clearStencil = clearStencil;
+    return pass;
+}
+
+void clear(id<MTLTexture> depth, id<MTLTexture> stencil, double clearDepth, uint32_t clearStencil) {
+    render(withBoth([MTLRenderPassDescriptor renderPassDescriptor], depth, stencil, clearDepth, clearStencil), ^(id<MTLRenderCommandEncoder>) {});
+}
+
+// Draws that make the quarters of a picture differ in depth, in stencil, or in both, so that neither can pass for the other. A pixel gets
+// the depth of the draw as its colour.
+using Four = std::array<double, 4>;                        // upper left, upper right, lower left, lower right
+
+struct Quarters {
+    static constexpr MTLPixelFormat colorFormat = MTLPixelFormatRGBA16Float;       // which every device takes several samples of
+    NSUInteger width, height;
+    id<MTLRenderPipelineState> state;
+
+    Quarters(NSUInteger width, NSUInteger height, MTLPixelFormat depth, MTLPixelFormat stencil, NSUInteger samples = 1, bool color = true)
+        : width(width), height(height), state(pipeline(@R"metal(
+vertex float4 v(uint id [[vertex_id]], constant float &depth [[buffer(0)]]) { return cover(id, depth); }
+fragment float4 f(float4 position [[position]]) { return position.z; }
+)metal", ^(MTLRenderPipelineDescriptor *descriptor) {
+              descriptor.depthAttachmentPixelFormat = depth;
+              descriptor.stencilAttachmentPixelFormat = stencil;
+              descriptor.rasterSampleCount = samples;
+              descriptor.colorAttachments[0].pixelFormat = color ? colorFormat : MTLPixelFormatInvalid;
+          })) {}
+
+    void draw(id<MTLRenderCommandEncoder> encoder, float z, uint32_t reference, MTLScissorRect area, id<MTLDepthStencilState> tests) const {
+        [encoder setRenderPipelineState:state];
+        [encoder setDepthStencilState:tests];
+        [encoder setStencilReferenceValue:reference];
+        [encoder setScissorRect:area];
+        [encoder setVertexBytes:&z length:4 atIndex:0];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }
+
+    // The left half gets a depth of 0.25, the upper half a stencil of 0x51.
+    void make(id<MTLRenderCommandEncoder> encoder) const {
+        MTLDepthStencilDescriptor *marks = [MTLDepthStencilDescriptor new];
+        marks.frontFaceStencil = marks.backFaceStencil = stencilDescriptor({7, 0, 0, 2, 0xff, 0xff});
+        draw(encoder, 0.25, 0, {0, 0, width / 2, height}, depthTest(MTLCompareFunctionAlways, true));
+        draw(encoder, 0.75, 0x51, {0, 0, width, height / 2}, [device newDepthStencilStateWithDescriptor:marks]);
+    }
+
+    // A depth of 0.4 where it is less and the stencil is 0x51, which it adds one to; where only the stencil is, that becomes zero.
+    void test(id<MTLRenderCommandEncoder> encoder) const {
+        MTLDepthStencilDescriptor *tests = [MTLDepthStencilDescriptor new];
+        tests.depthCompareFunction = MTLCompareFunctionLess;
+        tests.depthWriteEnabled = YES;
+        tests.frontFaceStencil = tests.backFaceStencil = stencilDescriptor({2, 0, 1, 3, 0xff, 0xff});
+        draw(encoder, 0.4, 0x51, {0, 0, width, height}, [device newDepthStencilStateWithDescriptor:tests]);
+    }
+
+    void expectIn(const std::vector<double> &got, NSUInteger rowLength, NSString *what, Four want, double tolerance = 1 / 65535.) const {
+        for (size_t y = 0; y < height; y++)
+            for (size_t x = 0; x < width; x++) {
+                const double is = got[y * rowLength + x], wanted = want[(y >= height / 2) * 2 + (x >= width / 2)];
+                if (fabs(is - wanted) <= tolerance) continue;
+                return mismatch(@"%@ at (%zu, %zu) of %lu x %lu is %g, not %g", what, x, y, width, height, is, wanted);
+            }
+    }
+    void expectDepth(id<MTLTexture> depth, NSString *what, Four want) const {
+        expectIn(depthsOf(depth), depth.width, [what stringByAppendingString:@": the depth"], want);
+    }
+    void expectStencil(id<MTLTexture> stencil, NSString *what, Four want) const {
+        expectIn(stencilsOf(stencil), stencil.width, [what stringByAppendingString:@": the stencil"], want);
+    }
+    void expectColor(id<MTLTexture> color, NSString *what, Four want) const {
+        std::vector<double> reds;
+        for (const Color &pixel : colors(color)) reds.push_back(pixel[0]);
+        expectIn(reds, color.width, [what stringByAppendingString:@": the colour"], want, 0.001);
+    }
+};
+
+const Four madeDepth = {0.25, 0.5, 0.25, 0.5}, madeStencil = {0x51, 0x51, 3, 3};
+
 }  // namespace
 
 CASE("depth.compare-functions") {
@@ -252,5 +356,146 @@ fragment float4 f() { return 1; }
         size_t i = spot.y * 64 + spot.x;
         expect(copied[i] == spot.want && seen[i] == spot.want, @"%s: a copy has %#x and a shader reads %#x, not %#x", spot.where, copied[i],
                seen[i], spot.want);
+    }
+}
+
+// ---- depth in one texture and stencil in another
+
+CASE("depth-stencil.two-textures") {
+    for (auto [width, height] : {std::pair<NSUInteger, NSUInteger>{20, 12}, {200, 136}, {1030, 770}}) {
+        const Quarters quarters(width, height, MTLPixelFormatDepth32Float, MTLPixelFormatStencil8);
+        id<MTLTexture> depth = target(width, height, MTLPixelFormatDepth32Float), stencil = target(width, height, MTLPixelFormatStencil8);
+        id<MTLTexture> color = target(width, height, Quarters::colorFormat);
+        render(withBoth(passTo(color), depth, stencil), ^(id<MTLRenderCommandEncoder> encoder) { quarters.make(encoder); });
+        quarters.expectDepth(depth, @"cleared", madeDepth);
+        quarters.expectStencil(stencil, @"cleared", madeStencil);
+
+        MTLRenderPassDescriptor *pass = withBoth(passTo(color), depth, stencil);
+        pass.depthAttachment.loadAction = pass.stencilAttachment.loadAction = MTLLoadActionLoad;
+        render(pass, ^(id<MTLRenderCommandEncoder> encoder) { quarters.test(encoder); });
+        quarters.expectColor(color, @"loaded", {0, 0.4, 0, 0});
+        quarters.expectDepth(depth, @"loaded", {0.25, 0.4, 0.25, 0.5});
+        quarters.expectStencil(stencil, @"loaded", {0, 0x52, 3, 3});
+    }
+}
+
+CASE("depth-stencil.one-loaded-one-cleared") {
+    const NSUInteger width = 400, height = 300;
+    for (bool loadsDepth : {true, false}) {
+        const Quarters quarters(width, height, MTLPixelFormatDepth32Float, MTLPixelFormatStencil8);
+        id<MTLTexture> color = target(width, height, Quarters::colorFormat), depth = target(width, height, MTLPixelFormatDepth32Float);
+        id<MTLTexture> stencil = target(width, height, MTLPixelFormatStencil8);
+        render(withBoth(passTo(color), depth, stencil), ^(id<MTLRenderCommandEncoder> encoder) { quarters.make(encoder); });
+        MTLRenderPassDescriptor *pass = withBoth(passTo(color), depth, stencil, 0.5, 0x51);
+        if (loadsDepth) pass.depthAttachment.loadAction = MTLLoadActionLoad;
+        else pass.stencilAttachment.loadAction = MTLLoadActionLoad;
+        render(pass, ^(id<MTLRenderCommandEncoder> encoder) { quarters.test(encoder); });
+        NSString *what = loadsDepth ? @"only depth loaded" : @"only stencil loaded";
+        quarters.expectColor(color, what, loadsDepth ? Four{0, 0.4, 0, 0.4} : Four{0.4, 0.4, 0, 0});
+        quarters.expectDepth(depth, what, loadsDepth ? Four{0.25, 0.4, 0.25, 0.4} : Four{0.4, 0.4, 0.5, 0.5});
+        quarters.expectStencil(stencil, what, loadsDepth ? Four{0, 0x52, 0, 0x52} : Four{0x52, 0x52, 3, 3});
+    }
+}
+
+CASE("depth-stencil.halves-of-two-textures") {
+    // The depth of one texture that has both and the stencil of another. The other half of each has to stay as it was.
+    constexpr MTLPixelFormat format = MTLPixelFormatDepth32Float_Stencil8;
+    const NSUInteger width = 400, height = 300;
+    const Quarters quarters(width, height, format, format);
+    id<MTLTexture> color = target(width, height, Quarters::colorFormat);
+    id<MTLTexture> depth = target(width, height, format), stencil = target(width, height, format);
+    clear(depth, depth, 0.125, 9);
+    clear(stencil, stencil, 0.875, 11);
+    render(withBoth(passTo(color), depth, stencil), ^(id<MTLRenderCommandEncoder> encoder) { quarters.make(encoder); });
+    MTLRenderPassDescriptor *pass = withBoth(passTo(color), depth, stencil);
+    pass.depthAttachment.loadAction = pass.stencilAttachment.loadAction = MTLLoadActionLoad;
+    render(pass, ^(id<MTLRenderCommandEncoder> encoder) { quarters.test(encoder); });
+    quarters.expectColor(color, @"drawn", {0, 0.4, 0, 0});
+    quarters.expectDepth(depth, @"used", {0.25, 0.4, 0.25, 0.5});
+    quarters.expectStencil(stencil, @"used", {0, 0x52, 3, 3});
+    quarters.expectStencil(depth, @"not attached", {9, 9, 9, 9});
+    quarters.expectDepth(stencil, @"not attached", {0.875, 0.875, 0.875, 0.875});
+}
+
+CASE("depth-stencil.resolves-apart") {
+    // Both, only one, or only the other, out of two textures or one. What is not resolved stays as it was, in a texture that has both too.
+    constexpr MTLPixelFormat both = MTLPixelFormatDepth32Float_Stencil8;
+    const NSUInteger width = 400, height = 300;
+    struct {
+        MTLPixelFormat depth, stencil;
+        NSString *name;
+    } sources[] = {{MTLPixelFormatDepth32Float, MTLPixelFormatStencil8, @"two textures"}, {both, both, @"one texture"}};
+    for (auto &[depthFormat, stencilFormat, name] : sources) {
+        const Quarters quarters(width, height, depthFormat, stencilFormat, 4, false);
+        id<MTLTexture> depth = attachment(depthFormat, width, height, 4);
+        id<MTLTexture> stencil = stencilFormat == both ? depth : attachment(stencilFormat, width, height, 4);
+        for (bool stores : {false, true})
+            for (unsigned resolves : {1, 2, 3}) {
+                id<MTLTexture> depthTo = target(width, height, depthFormat);
+                id<MTLTexture> stencilTo = stencilFormat == both ? depthTo : target(width, height, stencilFormat);
+                clear(depthTo, stencilTo, 0.125, 9);
+                MTLRenderPassDescriptor *pass = withBoth([MTLRenderPassDescriptor renderPassDescriptor], depth, stencil);
+                const MTLStoreAction kept = stores ? MTLStoreActionStore : MTLStoreActionDontCare;
+                const MTLStoreAction resolved = stores ? MTLStoreActionStoreAndMultisampleResolve : MTLStoreActionMultisampleResolve;
+                pass.depthAttachment.storeAction = resolves & 1 ? resolved : kept;
+                pass.stencilAttachment.storeAction = resolves & 2 ? resolved : kept;
+                if (resolves & 1) pass.depthAttachment.resolveTexture = depthTo;
+                if (resolves & 2) pass.stencilAttachment.resolveTexture = stencilTo;
+                render(pass, ^(id<MTLRenderCommandEncoder> encoder) { quarters.make(encoder); });
+                NSString *what = [NSString stringWithFormat:@"%@, %@ resolved%@", name, @[@"depth", @"stencil", @"both"][resolves - 1],
+                                                            stores ? @" and stored" : @""];
+                quarters.expectDepth(depthTo, what, resolves & 1 ? madeDepth : Four{0.125, 0.125, 0.125, 0.125});
+                quarters.expectStencil(stencilTo, what, resolves & 2 ? madeStencil : Four{9, 9, 9, 9});
+            }
+    }
+}
+
+CASE("depth-stencil.two-memoryless") {
+    if (![device supportsFamily:MTLGPUFamilyApple1] && !device.hasUnifiedMemory) refused(@"the GPU has memory of its own");
+    const NSUInteger width = 400, height = 300;
+    for (NSUInteger samples : {1, 4}) {
+        const Quarters quarters(width, height, MTLPixelFormatDepth32Float, MTLPixelFormatStencil8, samples);
+        id<MTLTexture> color = target(width, height, Quarters::colorFormat);
+        MTLRenderPassDescriptor *pass = withBoth(passTo(color), attachment(MTLPixelFormatDepth32Float, width, height, samples, true),
+                                                 attachment(MTLPixelFormatStencil8, width, height, samples, true));
+        pass.depthAttachment.storeAction = pass.stencilAttachment.storeAction = MTLStoreActionDontCare;
+        if (samples > 1) {
+            pass.colorAttachments[0].texture = attachment(Quarters::colorFormat, width, height, samples, true);
+            pass.colorAttachments[0].resolveTexture = color;
+            pass.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+        }
+        render(pass, ^(id<MTLRenderCommandEncoder> encoder) {
+            quarters.make(encoder);
+            quarters.test(encoder);
+        });
+        quarters.expectColor(color, [NSString stringWithFormat:@"%lu samples", samples], {0.75, 0.4, 0.25, 0});
+    }
+}
+
+CASE("depth-stencil.two-sizes") {
+    // The stencil is a level of a larger texture. A pass ends where the smaller one does.
+    const NSUInteger width = 250, height = 130, wide = 320, high = 200;
+    MTLTextureDescriptor *levels = textureDescriptor(MTLPixelFormatStencil8, wide * 2, high * 2);
+    levels.mipmapLevelCount = 2;
+    id<MTLTexture> depth = target(width, height, MTLPixelFormatDepth32Float), stencil = texture(levels);
+    MTLRenderPassDescriptor *all = [MTLRenderPassDescriptor renderPassDescriptor];
+    all.stencilAttachment.texture = stencil;
+    all.stencilAttachment.level = 1;
+    all.stencilAttachment.loadAction = MTLLoadActionClear;
+    all.stencilAttachment.storeAction = MTLStoreActionStore;
+    all.stencilAttachment.clearStencil = 3;
+    render(all, ^(id<MTLRenderCommandEncoder>) {});
+
+    const Quarters quarters(width, height, MTLPixelFormatDepth32Float, MTLPixelFormatStencil8, 1, false);
+    MTLRenderPassDescriptor *pass = withBoth([MTLRenderPassDescriptor renderPassDescriptor], depth, stencil);
+    pass.stencilAttachment.level = 1;
+    pass.stencilAttachment.loadAction = MTLLoadActionLoad;
+    render(pass, ^(id<MTLRenderCommandEncoder> encoder) { quarters.make(encoder); });
+    quarters.expectDepth(depth, @"the smaller one", madeDepth);
+    const std::vector<double> left = stencilsOf(stencil, 1);
+    quarters.expectIn(left, wide, @"the larger one", madeStencil);
+    for (size_t i = 0; i < left.size(); i++) {
+        const size_t x = i % wide, y = i / wide;
+        if (x >= width || y >= height) require(left[i] == 3, @"the stencil at (%zu, %zu), outside of the pass, is %g", x, y, left[i]);
     }
 }

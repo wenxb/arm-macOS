@@ -95,9 +95,8 @@ struct A830PowerOps {
     void (*oobClear)(void *context);                                  /* A830Gmu::oobClear (a reference with none held: no-op) */
     /* A830Hfi::send: one H2F command (payload without the header) and its acknowledgement. */
     IOReturn (*hfiSend)(void *context,uint8_t id,const uint32_t *payload,uint8_t dwords);
-    /* S6: A830Cp::hwInit + startCp. The ring restarts empty (software RPTR/WPTR 0, ring page cleared) and the memptrs
-     * fence word is `fence` once it returns (written after any memptrs clearing), so no waiter sees it go back. */
-    IOReturn (*cpStart)(void *context,uint32_t fence,uint16_t *step);
+    /* S6: A830Cp::hwInit + startCp. Both rings restart empty, and the CP with the desktop's; what they issued counts as retired. */
+    IOReturn (*cpStart)(void *context,uint16_t *step);
     /* S7 without PAS (the ZAP stays resident): CP_SET_SECURE_MODE 0, RB_GC_GMEM_PROTECT, pwrup list, HWCG,
      * OOB_GPU clear (A830Cp::exitSecure, resume form). */
     IOReturn (*secureResume)(void *context,uint16_t *step);

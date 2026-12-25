@@ -2,6 +2,7 @@
 #include "machine_code.h"
 
 #include <mutex>
+#include <utility>
 
 #include "tu_descriptor_set.h"
 #include "tu_shader.h"
@@ -69,6 +70,29 @@ bool useDescriptors(nir_builder *b, nir_instr *instruction, void *) {
     }
 }
 
+struct Compiled {
+    tu_shader *stages[MESA_SHADER_STAGES]{};
+    bool failed;
+
+    // Consumes the shaders. THREADS are the most that a threadgroup of variable size may have.
+    Compiled(tu_compiler &compiler, nir_shader **shaders, const tu_shader_key *keys, unsigned threads) {
+        tu_pipeline_layout layout{};
+        layout.push_constant_size = shader::pushConstantBytes;
+        VkPipelineCreationFeedback feedback[MESA_SHADER_STAGES]{};
+        compiler.ir3->max_variable_workgroup_size = threads;
+        failed = tu_compile_nir(&compiler, shaders, keys, &layout, nullptr, false, stages, nullptr, feedback) != VK_SUCCESS;
+    }
+    void free(tu_compiler &compiler) const {
+        for (auto *s : stages)
+            if (s) tu_shader_free(s, compiler.alloc);
+    }
+    // The accesses to private memory, for want of registers or not, of a compute function that a smaller threadgroup gives more registers.
+    unsigned spills() const {
+        const auto *variant = stages[MESA_SHADER_COMPUTE]->variant;
+        return variant->has_barrier ? variant->info.ldp_count + variant->info.stp_count : 0;
+    }
+};
+
 }  // namespace
 
 void CodeGenerator::generate(std::vector<nir_shader *> shaders, const shader::CompileKey &key, unsigned maxTotalThreads, shader::CompiledStage &stage, std::vector<uint8_t> &code) {
@@ -94,15 +118,26 @@ void CodeGenerator::generate(std::vector<nir_shader *> shaders, const shader::Co
         tu_preprocess_nir(&compiler, s, &k);
     }
 
-    tu_pipeline_layout layout{};
-    layout.push_constant_size = shader::pushConstantBytes;
-    tu_shader *compiled[MESA_SHADER_STAGES]{};
-    VkPipelineCreationFeedback feedback[MESA_SHADER_STAGES]{};
-    const VkResult result = tu_compile_nir(&compiler, nir, keys, &layout, nullptr, false, compiled, nullptr, feedback);
+    // All waves of a threadgroup that has barriers are on the core at once: with 1024 threads each has 12 registers, with 256 the 48 that code
+    // can name. What does not fit goes to private memory, which is many times slower. So a function that leaves the limit open and does not
+    // fit gets the registers it needs, and its limit is the threads that leaves room for. The driver compiles it again for a program that
+    // dispatches more all the same.
+    const unsigned most = maxTotalThreads ? std::min(maxTotalThreads, shader::mostThreads) : shader::mostThreads;
+    nir_shader *&compute = nir[MESA_SHADER_COMPUTE];
+    nir_shader *spare = compute && compute->info.workgroup_size_variable && !maxTotalThreads ? nir_shader_clone(nullptr, compute) : nullptr;
+    Compiled best(compiler, nir, keys, most);
+    if (spare && (best.failed || best.spills())) {
+        compute = std::exchange(spare, nullptr);
+        Compiled roomy(compiler, nir, keys, 256);
+        if (!roomy.failed && (best.failed || roomy.spills() < best.spills())) std::swap(best, roomy);
+        roomy.free(compiler);
+    }
+    ralloc_free(spare);
+
     unsigned written = 0;
-    for (auto *s : compiled) {
+    for (auto *s : best.stages) {
         if (!s) continue;
-        if (result == VK_SUCCESS) {
+        if (!best.failed) {
             blob bytes;
             blob_init(&bytes);
             tu_shader_write(s, &bytes);
@@ -110,11 +145,11 @@ void CodeGenerator::generate(std::vector<nir_shader *> shaders, const shader::Co
             code.insert(code.end(), bytes.data, bytes.data + bytes.size);
             blob_finish(&bytes);
             if (s->variant->type == MESA_SHADER_COMPUTE)
-                stage.maxTotalThreads = std::min<unsigned>(maxTotalThreads, s->variant->info.max_waves * s->variant->info.subgroup_size);
+                stage.maxTotalThreads = s->variant->has_barrier ? std::min<unsigned>(most, s->variant->info.max_waves * s->variant->info.subgroup_size) : most;
         }
-        tu_shader_free(s, compiler.alloc);
     }
-    if (result != VK_SUCCESS) throw Refusal("The GPU's compiler does not take this function");
+    best.free(compiler);
+    if (best.failed) throw Refusal("The GPU's compiler does not take this function");
 }
 
 }  // namespace compiler

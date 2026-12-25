@@ -105,6 +105,8 @@ private:
     static constexpr int below(uint64_t mask, unsigned n) { return std::popcount(n < 64 ? mask & ((uint64_t(1) << n) - 1) : mask); }
 };
 
+constexpr unsigned mostThreads = 1024;                 // of a threadgroup
+
 // Push constants: one record address per stage, so a graphics pipeline's stages never share one.
 constexpr uint32_t pushConstantBytes = 16;
 constexpr uint32_t recordAddressOffset(Stage stage) { return stage == Stage::Fragment ? 8 : 0; }

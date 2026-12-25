@@ -53,6 +53,7 @@ struct VertexBuffers {
                                  kernel:(AdrenoFunctionVariant *)kernel
                                   error:(NSString *_Nullable *_Nullable)error;
 - (nullable AdrenoComputePipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(AdrenoCommandBuffer *)commands;
+- (nullable AdrenoComputePipeline *)pipelineForThreadgroup:(MTLSize)size in:(AdrenoCommandBuffer *)commands;
 @end
 
 NS_ASSUME_NONNULL_END

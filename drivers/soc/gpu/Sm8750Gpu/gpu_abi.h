@@ -84,7 +84,8 @@ struct GpuEventCreated { uint64_t handle; uint32_t value_slot, zero; };
  * waits for a value nobody has promised yet: then once somebody signals it, or a job that is in line will. A job without IBs is a point in
  * the queue. NoResources: too many unfinished jobs. NotPermitted: the connection hung the GPU too often. */
 struct GpuSubmit { uint64_t queue; uint16_t ibs, surfaces, waits, signals; };
-struct GpuIb { uint64_t iova; uint32_t dwords, zero; };
+enum { GpuIbBegins = 1 };      /* it begins a command buffer: first of all it says which threads it runs on */
+struct GpuIb { uint64_t iova; uint32_t dwords, flags; };
 enum { GpuSurfaceRead = 1, GpuSurfaceWrite = 2 };
 struct GpuSurfaceUse { uint64_t bo; uint32_t access, zero; };
 struct GpuSubmitted { uint64_t value; };             /* the queue's value once this job is done: 1, 2, 3, ... */

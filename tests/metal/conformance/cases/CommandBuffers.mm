@@ -37,7 +37,7 @@ void spin(id<MTLCommandBuffer> commands, NSUInteger times = 1) {
         encode(measured, trial, 4096);
         finish(measured);
         double seconds = measured.GPUEndTime - measured.GPUStartTime;
-        if (seconds > 0.001) rounds = uint32_t(MIN(trial * 0.01 / seconds, 1e9));
+        if (seconds > 0.05) rounds = uint32_t(MIN(trial * 0.01 / seconds, 1e9));   // the clock is up by then
         require(trial < 1u << 28, @"the GPU takes no time for %u rounds", trial);
     }
     encode(commands, rounds, 4096 * times);

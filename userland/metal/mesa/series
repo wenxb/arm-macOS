@@ -19,3 +19,5 @@
 0017-ir3-Do-not-bring-back-64-bit-phis.patch
 0018-ir3-Take-a-compute-thread-s-lane-from-the-hardware.patch
 0019-ir3-Let-the-fibers-that-left-a-loop-first-catch-up.patch
+0020-tu-Keep-the-swap-of-a-color-image-when-loading-GMEM.patch
+0021-tu-Render-to-the-depth-and-stencil-of-two-images.patch

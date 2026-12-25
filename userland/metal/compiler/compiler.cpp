@@ -34,7 +34,7 @@ std::variant<std::vector<uint8_t>, std::string> Compiler::compile(std::span<cons
 
     auto [stages, stage] = Translator(entry, **module, key, state->generator.options()).run();
     std::vector<uint8_t> code;
-    state->generator.generate(std::move(stages), key, entry.maxTotalThreads ? entry.maxTotalThreads : 1024, stage, code);
+    state->generator.generate(std::move(stages), key, entry.maxTotalThreads, stage, code);
 
     std::vector<uint8_t> reply(sizeof stage + code.size());
     memcpy(reply.data(), &stage, sizeof stage);

@@ -174,7 +174,7 @@ Snapintosh 的 [SnapMetal](https://github.com/Snapintosh/SnapMetal) 介于后两
 
 ## 验证
 
-- **一致性测试**：201 个用例在平板上运行，覆盖资源、混合、多重采样、曲面细分、间接命令、参数缓冲、事件和故障恢复，结果与按规范独立算出的参考值比较，`tests/metal/conformance/`；
+- **一致性测试**：207 个用例在平板上运行，覆盖资源、混合、多重采样、曲面细分、间接命令、参数缓冲、事件和故障恢复，结果与按规范独立算出的参考值比较，`tests/metal/conformance/`；
 - **着色器**：macOS 27.3 系统卷里 186 个着色器库共 27,578 个顶点、片元和计算函数，编过 24,749 个（89.7%）；除去只为更新的 Apple GPU 写的指令和光线追踪，是 98.2%。拒绝的函数都写明原因；
 - **系统计算库**：MPSGraph、Metal Performance Shaders、Core Image、Vision 和 Core ML 的约 480 项运算，与 CPU 参考和上一版逐项比较；
 - **主机测试**：读写冲突、内存归还、后端录制的命令流和内核的调度各有不需要平板的测试，改动相关文件时由 `tools/pr-check` 运行；

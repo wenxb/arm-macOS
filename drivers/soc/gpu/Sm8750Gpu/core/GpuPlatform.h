@@ -46,4 +46,19 @@ public:
     GpuHeld(const GpuHeld &)=delete;
     GpuHeld &operator=(const GpuHeld &)=delete;
 };
+
+/* How long something took, for describe(). */
+struct GpuTimes {
+    static constexpr uint32_t Below[]={50,200,1000,5000,UINT32_MAX};   /* us */
+    uint32_t counts[5]={};                             /* since the start */
+    uint32_t longest=0;                                /* us, since the last describe() */
+    /* True when it is the longest yet. */
+    bool add(uint32_t us)
+    {
+        unsigned i=0;
+        while(us>=Below[i] && i<4)++i;
+        __atomic_fetch_add(&counts[i],1u,__ATOMIC_RELAXED);
+        return us>__atomic_load_n(&longest,__ATOMIC_RELAXED);
+    }
+};
 #endif

@@ -274,7 +274,7 @@ struct ColdHarness {
         pops.oobSet = [](void *) -> IOReturn { return kIOReturnSuccess; };
         pops.oobClear = [](void *) {};
         pops.hfiSend = [](void *, uint8_t, const uint32_t *, uint8_t) -> IOReturn { return kIOReturnSuccess; };
-        pops.cpStart = [](void *c, uint32_t, uint16_t *) -> IOReturn {
+        pops.cpStart = [](void *c, uint16_t *) -> IOReturn {
             static_cast<ColdHarness *>(c)->calls.push_back("cpStart");
             return kIOReturnSuccess;
         };

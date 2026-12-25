@@ -15,7 +15,8 @@
     MTLDispatchType _type;
 
     AdrenoComputePipeline *__unsafe_unretained _pipeline;
-    AdrenoComputePipeline *__unsafe_unretained _bound; // the pipeline for the coded textures of the last dispatch
+    AdrenoComputePipeline *__unsafe_unretained _coded; // the pipeline for the coded textures of the last dispatch
+    AdrenoComputePipeline *__unsafe_unretained _bound; // and for the size of its threadgroups
     StageArguments _arguments;
     shader::Grid _grid;                                // that the last record holds
 
@@ -116,18 +117,17 @@
 - (void)dispatch:(const adreno::Dispatch &)asked indirect:(AdrenoBuffer *)indirect __attribute__((objc_direct)) {
     if (!_pipeline) return [_owner fail:@"a dispatch without a compute pipeline"];
     Hazards &hazards = _owner->_hazards;
-    AdrenoComputePipeline *fitting = _bound;
-    if (_arguments.changed()) fitting = [_pipeline pipelineForCodedTextures:_arguments.coded(_pipeline->_kernel.arguments) in:_owner];
+    if (_arguments.changed()) _coded = [_pipeline pipelineForCodedTextures:_arguments.coded(_pipeline->_kernel.arguments) in:_owner];
+    const uint32_t *size = asked.threadsPerThreadgroup;
+    AdrenoComputePipeline *fitting = [_coded pipelineForThreadgroup:MTLSizeMake(size[0], size[1], size[2]) in:_owner];
     if (!fitting) return;
     const shader::Arguments &used = fitting->_kernel.arguments;
-    const uint64_t threads = uint64_t(asked.threadsPerThreadgroup[0]) * asked.threadsPerThreadgroup[1] * asked.threadsPerThreadgroup[2];
-    // One that does not fit on a core as a whole waits at its first barrier for ever.
-    if (!threads || threads > fitting.maxTotalThreadsPerThreadgroup)
-        return [_owner fail:[NSString stringWithFormat:@"a threadgroup of %llu threads, where the pipeline has at most %lu", threads,
-                                                       fitting.maxTotalThreadsPerThreadgroup]];
 
     _arguments.forEachCopy(used, [&](AdrenoTexture *__unsafe_unretained texture, bool written) { [self refresh:texture written:written]; });
-    if (fitting != _bound) vkCmdBindPipeline(_commands, VK_PIPELINE_BIND_POINT_COMPUTE, fitting->_pipeline);
+    if (fitting != _bound) {
+        vkCmdBindPipeline(_commands, VK_PIPELINE_BIND_POINT_COMPUTE, fitting->_pipeline);
+        _arguments.rewrite();
+    }
     _bound = fitting;
     if (_type == MTLDispatchTypeSerial) hazards.beginScope();
     _arguments.forEachMemory(used, [&](AdrenoMemory *__unsafe_unretained memory, bool written) {

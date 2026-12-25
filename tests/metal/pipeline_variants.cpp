@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Which pipelines the Metal driver makes again for coded textures, and what it remembers of those it could not make.
-#include "../../userland/metal/driver/CodedVariants.h"
+// Which pipelines the Metal driver makes again for coded textures or a larger threadgroup, and what it remembers of those it could not make.
+#include "../../userland/metal/driver/PipelineVariants.h"
 
 #include <cstdio>
 
@@ -16,11 +16,11 @@ void expect(const char *what, bool right) {
 }
 
 struct Maker {
-    CodedVariants<const Pipeline *> variants;
+    PipelineVariants<const Pipeline *> variants;
     int made = 0;
 
-    std::optional<const Pipeline *> find(uint64_t textures, std::optional<const Pipeline *> outcome) {
-        return variants.find(textures, [&] { made++; return outcome; });
+    std::optional<const Pipeline *> find(uint64_t wanted, std::optional<const Pipeline *> outcome) {
+        return variants.find(wanted, [&] { made++; return outcome; });
     }
 };
 

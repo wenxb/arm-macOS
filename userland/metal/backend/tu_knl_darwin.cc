@@ -94,32 +94,28 @@ static void sparse_vma_finish(struct tu_device *dev, struct tu_sparse_vma *vma) 
 
 // ---- submission
 
-struct Streams {
-    struct Group { size_t start; const uint32_t *words; };
-    std::vector<GpuIb> ibs;
-    std::vector<Group> groups;                         // of a command buffer, or of Turnip's own
-};
+using Streams = std::vector<GpuIb>;
 
 static void *submit_create(struct tu_device *) { return new Streams; }
 static void submit_finish(struct tu_device *, void *streams) { delete static_cast<Streams *>(streams); }
 
+// The entries are a command buffer, which begins by naming its thread and concurrent binning state, or Turnip's own.
 static void submit_add_entries(struct tu_device *, void *submit, struct tu_cs_entry *entries, unsigned count) {
     auto *streams = static_cast<Streams *>(submit);
-    if (count)
-        streams->groups.push_back({streams->ibs.size(), reinterpret_cast<uint32_t *>(static_cast<char *>(entries->bo->map) + entries->offset)});
+    const auto first = [&] { return *reinterpret_cast<uint32_t *>(static_cast<char *>(entries->bo->map) + entries->offset); };
     for (unsigned i = 0; i < count; i++)
-        streams->ibs.push_back({.iova = entries[i].bo->iova + entries[i].offset, .dwords = entries[i].size / 4});
+        streams->push_back({.iova = entries[i].bo->iova + entries[i].offset, .dwords = entries[i].size / 4,
+                            .flags = !i && first() == pm4_pkt7_hdr(CP_THREAD_CONTROL, 1) ? uint32_t(GpuIbBegins) : 0});
 }
 
-// Where the job that begins with stream FIRST ends. A command buffer begins by naming its thread and concurrent binning state; a job that
-// began anywhere else would run on the binning processor with nothing set up for it, and the GPU would hang.
+// Where the job that begins with stream FIRST ends. A job that began within a command buffer would run on the binning processor with nothing
+// set up for it, and the GPU would hang.
 static size_t end_of_job(const Streams &streams, size_t first, size_t room) {
-    if (streams.ibs.size() - first <= room)
-        return streams.ibs.size();
-    size_t end = first;
-    for (const Streams::Group &group : streams.groups)
-        if (group.start > first && group.start <= first + room && *group.words == pm4_pkt7_hdr(CP_THREAD_CONTROL, 1))
-            end = group.start;
+    if (streams.size() - first <= room)
+        return streams.size();
+    size_t end = first + room;
+    while (end > first && !(streams[end].flags & GpuIbBegins))
+        end--;
     return end;
 }
 
@@ -172,8 +168,8 @@ static VkResult submit_names(struct tu_darwin_queue *queue, std::span<const GpuS
 static VkResult queue_submit(struct tu_queue *tu, void *submit, struct vk_sync_wait *, uint32_t, struct vk_sync_signal *, uint32_t,
                              struct tu_u_trace_submission_data *) {
     auto *queue = container_of(tu, struct tu_darwin_queue, tu);
-    const auto *streams = static_cast<Streams *>(submit);
-    const std::span<const GpuIb> ibs = streams->ibs;
+    const Streams &streams = *static_cast<Streams *>(submit);
+    const std::span<const GpuIb> ibs = streams;
     std::span<const GpuSurfaceUse> surfaces = queue->surfaces;
     std::span<const GpuPoint> waits = queue->waits, signals = queue->signals;
 
@@ -192,7 +188,7 @@ static VkResult queue_submit(struct tu_queue *tu, void *submit, struct vk_sync_w
 
     size_t first = 0;
     do {
-        const size_t end = end_of_job(*streams, first, jobRoom - surfaces.size() - waits.size() - signals.size());
+        const size_t end = end_of_job(streams, first, jobRoom - surfaces.size() - waits.size() - signals.size());
         const bool last = end == ibs.size();
         if (end == first && !last)
             return vk_errorf(tu->device, VK_ERROR_UNKNOWN, "a command buffer among %zu streams is more than a job holds", ibs.size() - first);

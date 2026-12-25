@@ -136,7 +136,7 @@ void testSlumberCxMiscMaskAndRestore()
     pops.oobSet = [](void *) -> IOReturn { return kIOReturnSuccess; };
     pops.oobClear = [](void *) {};
     pops.hfiSend = [](void *, uint8_t, const uint32_t *, uint8_t) -> IOReturn { return kIOReturnSuccess; };
-    pops.cpStart = [](void *, uint32_t, uint16_t *) -> IOReturn { return kIOReturnSuccess; };
+    pops.cpStart = [](void *, uint16_t *) -> IOReturn { return kIOReturnSuccess; };
     pops.secureResume = [](void *, uint16_t *) -> IOReturn { return kIOReturnSuccess; };
     pops.irqEnable = [](void *c, uint32_t lines, bool enable) {
         auto *x = static_cast<CxRig *>(c);

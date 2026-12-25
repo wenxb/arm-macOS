@@ -24,7 +24,7 @@ extern "C" __attribute__((visibility("default"))) int64_t translate(const void *
     if (!module) throw compiler::Refusal(llvm::toString(module.takeError()));
     const auto entry = compiler::readEntryPoint(**module);
     auto result = compiler::Translator(entry, **module, *key, generator.options()).run();
-    *stage = result.stage;
+    memcpy(stage, std::get<0>(code).data(), sizeof *stage);
     auto *to = static_cast<uint8_t *>(nir);
     size_t written = 0;
     for (auto *s : result.stages) {

@@ -2,6 +2,7 @@
 /* What a program may rely on (Sm8750Gpu/gpu_abi.h), against a modelled SMMU and CP. */
 #include "GpuRig.h"
 #include "A830Clock.h"
+#include "AdrenoPM4.h"
 #include <atomic>
 #include <thread>
 
@@ -352,7 +353,7 @@ static void promises()
     CHECK(!settled(1) && !settled(2));
     server.submit(sq.handle,{{server.ib(8)},{{server1.handle,GpuSurfaceRead,0}}});
     rig.run();
-    CHECK(rig.ran.size()==8 && rig.ran.back()==8);
+    CHECK((rig.ran==Tags{2,3,1,7,4,6,8,5}));
     /* A program dies with such jobs, and another one waits for their events. */
     GpuTimeline *port=rig.device.copyEvent(app.c,next.handle);
     const auto theirs=server.event(0,port);
@@ -449,6 +450,124 @@ static void fairness()
     light.submit(lq.handle,{{light.ib(1)}});
     rig.run();
     CHECK(rig.ran.size()==11 && std::find(rig.ran.begin(),rig.ran.end(),1u)-rig.ran.begin()<=2);
+}
+
+/* While the desktop is at work, the others share one place on their ring and take turns at it. */
+static void desktop()
+{
+    using std::chrono::milliseconds;
+    Rig rig;
+    Client heavy(rig,"heavy"),server(rig,"server",true);
+    const auto sq=server.queue();
+    server.submit(sq.handle,{{server.ib(1)}});
+    std::vector<GpuQueueCreated> queues;
+    for(uint32_t i=0;i<3;++i)queues.push_back(heavy.queue());
+    for(uint32_t i=0;i<6;++i)heavy.submit(queues[i/2].handle,{{heavy.ib(100+i)}});
+    CHECK(rig.onRing(A830Rings::High)==1 && rig.onRing(A830Rings::Low)==1);
+    server.submit(sq.handle,{{server.ib(2)}});
+    CHECK(rig.onRing(A830Rings::High)==2);
+    /* The desktop never pauses. The others still get their turns, and a job of theirs is followed by the next. */
+    const uint64_t end=now()+UINT64_C(20000000000);
+    size_t others=0;
+    while(others<6 && now()<end) {
+        server.submit(sq.handle,{{server.ib(3)}});
+        CHECK(rig.step());
+        const bool other=rig.ran.back()>=100;
+        others+=other;
+        rig.interrupt();
+        if(other)CHECK(rig.onRing(A830Rings::Low)==(others<6));
+    }
+    Tags order;
+    std::copy_if(rig.ran.begin(),rig.ran.end(),std::back_inserter(order),[](uint32_t tag) {return tag>=100;});
+    CHECK((order==Tags{100,102,104,101,103,105}) && rig.ran[1]==2);
+    rig.run();
+    /* The desktop is idle again. */
+    std::this_thread::sleep_for(milliseconds(40));
+    for(uint32_t i=0;i<9;++i)heavy.submit(queues[i/3].handle,{{heavy.ib(200+i)}});
+    CHECK(rig.onRing()==6);
+    rig.run();
+    /* It was at work until its last job was done, however long that took. */
+    rig.pause_at=4;
+    server.submit(sq.handle,{{server.ib(4)}});
+    rig.run();
+    std::this_thread::sleep_for(milliseconds(40));
+    rig.run();
+    for(const auto &queue:queues)heavy.submit(queue.handle,{{heavy.ib(300)}});
+    CHECK(rig.ran.back()==4 && rig.onRing()==1);
+}
+
+/* What the desktop waits for goes with it: by a surface or an event, with its queue's earlier jobs and with what those wait for. */
+static void awaited()
+{
+    Rig rig;
+    Client heavy(rig,"heavy"),app(rig,"app"),server(rig,"server",true);
+    Rig::surface(1,Page,{&app.task,&server.task});
+    const auto written=app.import(1),read=server.import(1);
+    const auto hq=heavy.queue(),q=app.queue(),other=app.queue(),sq=server.queue();
+    const auto e=app.event();
+    rig.settle();
+    server.submit(sq.handle,{{server.ib(1)}});
+    for(uint32_t i=0;i<3;++i)heavy.submit(hq.handle,{{heavy.ib(100+i)}});
+    app.submit(other.handle,{{app.ib(10)}});
+    app.submit(other.handle,{{app.ib(11)},{},{},{{e.handle,1}}});
+    app.submit(q.handle,{{app.ib(12)},{},{{e.handle,1}}});
+    app.submit(q.handle,{{app.ib(13)},{{written.handle,GpuSurfaceWrite,0}}});
+    app.submit(q.handle,{{app.ib(14)}});
+    CHECK(rig.onRing()==2);
+    server.submit(sq.handle,{{server.ib(2)},{{read.handle,GpuSurfaceRead,0}}});
+    rig.run();
+    CHECK(rig.ran.size()==10 && (Tags(rig.ran.begin(),rig.ran.begin()+6)==Tags{1,10,11,12,13,2}));
+
+    /* What is on the others' ring already stays there, until a recovery brings it back. */
+    rig.pause_at=15;
+    app.submit(q.handle,{{app.ib(15)},{{written.handle,GpuSurfaceWrite,0}}});
+    rig.run();
+    server.submit(sq.handle,{{server.ib(3)},{{read.handle,GpuSurfaceRead,0}}});
+    CHECK(!rig.onRing(A830Rings::High) && rig.onRing(A830Rings::Low)==1);
+    rig.recover(false);
+    CHECK(rig.onRing(A830Rings::High)==2);
+    rig.run();
+    CHECK(rig.ran.size()==12 && rig.ran[10]==15 && rig.ran[11]==3);
+}
+
+/* The desktop's job goes in the middle of another's, unless it needs what that one makes. A queue's jobs stay in order on two rings, too. */
+static void across()
+{
+    Rig rig;
+    Client app(rig,"app"),server(rig,"server",true);
+    Rig::surface(1,Page,{&app.task,&server.task});
+    const auto written=app.import(1),read=server.import(1);
+    const auto q=app.queue(),sq=server.queue(),other=server.queue();
+    rig.settle();
+    rig.pause_at=10;
+    app.submit(q.handle,{{app.ib(10)},{{written.handle,GpuSurfaceWrite,0}}});
+    rig.run();
+    server.submit(sq.handle,{{server.ib(1)},{{read.handle,GpuSurfaceRead,0}}});
+    app.submit(q.handle,{{app.ib(11)},{{written.handle,GpuSurfaceWrite,0}}});
+    server.submit(sq.handle,{{server.ib(2)},{{read.handle,GpuSurfaceRead,0}}});
+    CHECK(!rig.onRing(A830Rings::High));
+    server.submit(other.handle,{{server.ib(3)}});
+    CHECK(rig.onRing(A830Rings::High)==1 && rig.step());
+    CHECK(rig.ran==Tags{3});
+    rig.interrupt();
+    CHECK(rig.step() && !rig.onRing(A830Rings::High));
+    rig.interrupt();
+    CHECK(rig.onRing(A830Rings::High)==3);             /* what follows one of its own ring's jobs need not wait for it */
+    rig.run();
+    CHECK((rig.ran==Tags{3,10,1,11,2}));
+
+    /* A job of several command buffers can be left in each of them. */
+    enum : uint32_t {More=Rig::Continued|20};
+    rig.ran.clear();
+    rig.pause_at=20;
+    app.submit(q.handle,{{app.ib(20),app.ib(More),app.ib(21),app.ib(22)}});
+    rig.run();
+    server.submit(other.handle,{{server.ib(4)}});
+    rig.pause_at=21;
+    while(rig.step())rig.interrupt();
+    server.submit(other.handle,{{server.ib(5)}});
+    rig.run();
+    CHECK((rig.ran==Tags{4,20,More,5,21,22}));
 }
 
 /* The governor hears of a job when the GPU gets it, whoever let it go. */
@@ -662,6 +781,35 @@ static void recovery()
     CHECK(status==kIOReturnAborted && good.page->lost && good.submit(gq.handle,{{}},&value)==kIOReturnNotResponding);
 }
 
+/* The GPU stops with work on both rings. The job it stood in pays for it, not the desktop's, which could not interrupt that. */
+static void recoveryOfBoth()
+{
+    enum : unsigned {High=A830Rings::High,Low=A830Rings::Low};
+    Rig rig;
+    Client bad(rig,"bad"),good(rig,"good"),server(rig,"server",true);
+    const auto bq=bad.queue(),gq=good.queue(),sq=server.queue();
+    bad.submit(bq.handle,{{bad.ib(10)}});
+    good.submit(gq.handle,{{good.ib(20)}});
+    rig.hang_at=10;
+    rig.run();
+    server.submit(sq.handle,{{server.ib(1)}});
+    CHECK(!rig.step() && rig.onRing(High)==1 && rig.rings.current()==Low && rig.rings.overdue(now()+A830Rings::SwitchNs));
+    rig.recover(true);
+    CHECK(rig.rings.current()==High && bad.slot(bq.fault_slot)==1);
+    rig.run();
+    CHECK((rig.ran==Tags{1,20}) && !server.slot(sq.fault_slot) && !good.slot(gq.fault_slot));
+
+    /* No job stands on the ring that the CP does not get away from. */
+    rig.slow_switch=true;
+    server.submit(sq.handle,{{server.ib(2)}});
+    CHECK(!rig.step() && !rig.onRing(Low) && rig.rings.current()==Low);
+    rig.slow_switch=false;
+    rig.recover(true);
+    good.submit(gq.handle,{{good.ib(21)}});
+    rig.run();
+    CHECK((rig.ran==Tags{1,20,2,21}) && server.slot(sq.value_slot)==2 && !server.slot(sq.fault_slot) && !good.slot(gq.fault_slot));
+}
+
 /* The GPU is lost while the kernel waits for a write that is no longer its surface's newest. */
 static void lostWriters()
 {
@@ -711,6 +859,16 @@ static void asleep()
     rig.interrupt();
     rig.run();
     CHECK((rig.ran==Tags{1,2}));
+    /* It left the rest's ring behind. Nobody touches either before it runs again, and then it begins with the desktop's. */
+    CHECK(rig.rings.current()==A830Rings::Low && rig.rings.retired()==rig.rings.submitted());
+    rig.asleep=true;
+    rig.interrupt();
+    CHECK(!rig.rings.failed());
+    rig.asleep=false;
+    rig.restart();
+    a.submit(q.handle,{{a.ib(3)}});
+    rig.run();
+    CHECK((rig.ran==Tags{1,2,3}) && !rig.rings.failed());
 }
 
 /* A recovery begins while the job that hung still runs: what it reaches stays until the GPU stopped, and no longer. */
@@ -744,7 +902,7 @@ static void refusals()
     uint64_t value=0;
     const auto refused=[&](uint64_t queue,const Client::Job &job) {return a.submit(queue,job,&value)==kIOReturnBadArgument;};
     CHECK(refused(e.handle,{{ib}}) && refused(q.handle+1,{{ib}}) && refused(0,{{ib}}));
-    CHECK(refused(q.handle,{{{ib.iova,0,0}}}) && refused(q.handle,{{{ib.iova+2,1,0}}}) && refused(q.handle,{{{ib.iova,16,1}}}));
+    CHECK(refused(q.handle,{{{ib.iova,0,0}}}) && refused(q.handle,{{{ib.iova+2,1,0}}}) && refused(q.handle,{{{ib.iova,16,2}}}));
     CHECK(refused(q.handle,{{{ib.iova,Page/4+1,0}}}) && refused(q.handle,{{{ib.iova+(UINT64_C(1)<<33),1,0}}}));
     CHECK(refused(q.handle,{{theirs}}));               /* another program's commands */
     CHECK(refused(q.handle,{{},{{s.handle,0,0}}}) && refused(q.handle,{{},{{s.handle,4,0}}}) && refused(q.handle,{{},{{bo.handle,1,0}}}));
@@ -766,7 +924,7 @@ static void refusals()
     CHECK(rig.device.signal(a.c,{q.handle,5})==kIOReturnBadArgument && rig.device.signal(b.c,{e.handle+(UINT64_C(7)<<32),5})==kIOReturnBadArgument);
     CHECK(a.wait({},0)==kIOReturnBadArgument && a.wait({{bo.handle,1}},0)==kIOReturnBadArgument && a.wait({{e.handle,0}},0,2)==kIOReturnBadArgument);
     rig.run();
-    CHECK(rig.ran==Tags{1} && rig.faults.empty() && rig.space.rangeCount()==2+4);
+    CHECK(rig.ran==Tags{1} && rig.faults.empty() && rig.space.rangeCount()==6+4);
 }
 
 static void clocks()
@@ -790,7 +948,7 @@ static void clocks()
         if(++looks%3==0)rig.step();                    /* the CP answers a while after it was asked */
         return now();
     };
-    CHECK(!a830PairClocks(rig.ring,slot,iova,1000000000,look,&pair));
+    CHECK(!a830PairClocks(rig.rings[A830Rings::High],slot,iova,1000000000,look,&pair));
     CHECK(pair.cpu>=before && pair.cpu<=now());
     /* The two run at different rates: a job a minute later is as well placed as one right away. */
     rig.device.setClock(pair.gpu,pair.cpu);
@@ -798,15 +956,99 @@ static void clocks()
         const int64_t off=int64_t(a.page->clock_zero+GpuTicksToNs(rig.counter(pair.cpu+later))-pair.cpu-later);
         CHECK(off<1000000 && off>-1000000);
     }
-    CHECK(a830PairClocks(rig.ring,slot,iova,1000,now,&pair)==kIOReturnTimeout);   /* a CP that stands still */
+    CHECK(a830PairClocks(rig.rings[A830Rings::High],slot,iova,1000,now,&pair)==kIOReturnTimeout);   /* a CP that stands still */
+}
+
+/* The CP between its two rings, without a scheduler: the machine checks who writes what and when. */
+static void switching()
+{
+    enum : unsigned {High=A830Rings::High,Low=A830Rings::Low};
+    Rig rig;
+    Client a(rig);
+    A830Rings &rings=rig.rings;
+    std::map<uint32_t,GpuIb> ibs;
+    const auto put=[&](unsigned ring,uint32_t tag) {
+        const GpuIb ib=ibs.try_emplace(tag,ibs.count(tag)?ibs[tag]:a.ib(tag)).first->second;
+        uint32_t words[4]={0,uint32_t(ib.iova),uint32_t(ib.iova>>32),ib.dwords},seq;
+        CHECK(AdrenoPM4Type7(A8XX_PM4_CP_INDIRECT_BUFFER,3,words)==AdrenoPM4Success);
+        return rings[ring].submitFramed(words,4,&seq);
+    };
+    const auto done=[&](Tags tags) {
+        const bool same=rig.ran==tags && !rig.onRing() && rings.retired()==rings.submitted();
+        rig.ran.clear();
+        return same;
+    };
+    CHECK(!put(High,1) && !put(Low,2) && rings.current()==High);
+    rig.run();
+    CHECK(done({1,2}) && rings.current()==Low && rig.changes==1);
+
+    /* High's jobs go in the middle of Low's. What comes during the switch waits for its end, and the GPU counts as busy until then. */
+    rig.pause_at=3;
+    CHECK(!put(Low,3) && !put(Low,4));
+    rig.run();
+    rig.slow_switch=true;
+    CHECK(!put(High,5) && !put(High,6) && !put(Low,7) && !rig.step());
+    rings.look();
+    CHECK(rig.ran.empty() && rings.current()==Low && rings.submitted()-rings.retired()==6);
+    rig.slow_switch=false;
+    rig.run();
+    CHECK(done({5,6,3,4,7}) && rig.changes==3);
+
+    /* A job ends while the CP is on its way out: nothing of it is lost. */
+    CHECK(!put(Low,8) && rig.step() && !put(High,9));
+    rig.run();
+    CHECK(done({8,9}));
+
+    /* High's jobs are never left in the middle, nor for Low before it has waited long enough. Its turn ends by itself, in the middle, too. */
+    rig.pause_at=10;
+    CHECK(!put(High,10));
+    rig.run();
+    CHECK(!put(Low,20) && !put(Low,21));
+    const unsigned changes=rig.changes;
+    const uint64_t began=now(),end=began+UINT64_C(10000000000);
+    while(rig.onRing(Low) && now()<end) {
+        if(rig.onRing(High)<2)CHECK(!put(High,11));
+        if(rig.changes<changes+2)rig.pause_at=20;     /* it takes longer than its turn */
+        if(rig.step())rig.interrupt();else rig.settle();
+    }
+    const auto at20=std::find(rig.ran.begin(),rig.ran.end(),20u);
+    CHECK(now()-began>=2*A830Rings::PatienceNs+A830Rings::TurnNs && rig.ran[0]==10 && at20[1]==21 && rig.changes>=changes+3);
+    rig.run();
+    CHECK(rings.current()==High && rig.ran.back()==11);
+    rig.ran.clear();
+
+    /* Writes the GMU's fence dropped are given again. */
+    CHECK(!put(Low,29));
+    rig.run();
+    CHECK(done({29}) && rings.current()==Low);
+    rig.drops=3;
+    CHECK(!put(High,30));
+    rig.drops=3;
+    rig.run();
+    CHECK(done({30}) && !rings.failed());
+
+    /* A switch that never ends, then a write that never arrives: only a recovery helps, and it starts with High. */
+    rig.slow_switch=true;
+    CHECK(!put(Low,40) && !rig.step() && !rings.overdue(now()) && rings.overdue(now()+A830Rings::SwitchNs) && !rings.failed());
+    rig.slow_switch=false;
+    rig.recover(false);
+    CHECK(rings.current()==High && !rings.overdue(UINT64_MAX) && !put(High,41));
+    rig.drops=~0u;
+    CHECK(put(High,42) && rings.failed());
+    rig.drops=0;
+    rig.recover(false);
+    rig.ran.clear();
+    CHECK(!put(Low,43) && !put(High,44));
+    rig.run();
+    CHECK(done({44,43}) && !rings.failed() && rig.faults.empty());
 }
 
 int main()
 {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     memory();closing();imports();budget();purgeable();purgeRace();surfaces();surfacePages();
-    order();surfaceOrder();promises();governor();limits();fairness();zeros();cpuLocks();surfacePurge();waiting();sharedEvents();dying();
-    recovery();lostWriters();asleep();recovering();refusals();clocks();
+    order();surfaceOrder();promises();governor();limits();fairness();desktop();awaited();across();zeros();cpuLocks();surfacePurge();waiting();sharedEvents();dying();
+    recovery();recoveryOfBoth();lostWriters();asleep();recovering();refusals();clocks();switching();
     a830HostShutdown();
     if(!failures)std::puts("gpu device: ok");
     return failures!=0;

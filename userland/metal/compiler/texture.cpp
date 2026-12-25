@@ -87,10 +87,13 @@ nir_def *emit(const Call &c, nir_texop op, const Shape &s, nir_alu_type number, 
     tex->is_new_style_shadow = compare && op != nir_texop_tg4;            // one component, not four
     tex->component = component;
     tex->dest_type = nir_alu_type(number | 32);
-    tex->texture_non_uniform = tex->sampler_non_uniform = true;           // until an analysis shows otherwise
     for (unsigned i = 0; i < sources.size(); ++i) {
         tex->src[i] = sources[i];
-        if (sources[i].src_type == nir_tex_src_coord) tex->coord_components = nir_src_num_components(sources[i].src);
+        const auto kind = sources[i].src_type;
+        if (kind == nir_tex_src_coord) tex->coord_components = nir_src_num_components(sources[i].src);
+        // Until an analysis of the slot shows otherwise: a mark without its slot would stay, and slow the instruction down.
+        if (kind == nir_tex_src_texture_heap_offset) tex->texture_non_uniform = true;
+        if (kind == nir_tex_src_sampler_heap_offset) tex->sampler_non_uniform = true;
     }
     nir_def_init(&tex->instr, &tex->def, nir_tex_instr_dest_size(tex), 32);
     nir_builder_instr_insert(b, &tex->instr);

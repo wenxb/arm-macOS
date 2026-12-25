@@ -53,6 +53,12 @@ size_t packet(uint32_t *words,size_t at,uint32_t opcode,const uint32_t *payload,
     for(uint32_t i=0;i<count;++i)words[at+1+i]=payload[i];
     return at+1+count;
 }
+/* No address to write to and no interrupt of its own; the 1 is the value that address would get (a6xx_flush_yield). */
+size_t yield(uint32_t *words,size_t at)
+{
+    static const uint32_t none[4]={0,0,1,0};
+    return packet(words,at,A8XX_PM4_CP_CONTEXT_SWITCH_YIELD,none,4);
+}
 size_t type4(uint32_t *words,size_t at,uint32_t reg,uint32_t value)
 {
     if(!at || AdrenoPM4Type4(reg,1,&words[at])!=AdrenoPM4Success)return 0;
@@ -64,19 +70,18 @@ IOReturn NativeAdrenoRing::poison()
 {
     __atomic_store_n(&poisoned_,true,__ATOMIC_RELEASE);return kIOReturnIOError;
 }
-/* KGSL gen8_fenced_write (ARCHITECTURE 4.13.2): CP_RB_WPTR is behind the GMU AHB fence; a write that arrives while the GX
- * domain is not ready is dropped and flagged in WRITEDROPPED0. The write is then given again after 10 us, at most 200 times;
- * more than 100 tries is recorded, the 200th failure is an error and poisons the ring (the device goes to recovery). The
- * status is not cleared between tries, as in KGSL and Linux. */
-IOReturn NativeAdrenoRing::writeWptr(uint32_t value)
+/* KGSL gen8_fenced_write (ARCHITECTURE 4.13.2): a write that arrives while the GX domain is not ready is dropped and flagged. It is
+ * then given again after 10 us, at most 200 times; more than 100 tries is recorded, the 200th failure is an error and poisons the
+ * ring (the device goes to recovery). The status is not cleared between tries, as in KGSL and Linux. */
+IOReturn NativeAdrenoRing::writeFenced(uint32_t reg,uint64_t value,unsigned words,uint32_t dropped)
 {
     ++wptr_.writes;
-    if(io_.write32(io_.cookie,regs_.wptr,value))return poison();
-    if(!io_.fence_status)return kIOReturnSuccess;
     for(uint32_t tries=0;;++tries) {
+        for(unsigned i=0;i<words;++i)if(io_.write32(io_.cookie,reg+i,uint32_t(value>>(32*i))))return poison();
+        if(!io_.fence_status)return kIOReturnSuccess;
         uint32_t status=0;
         if(io_.barrier(io_.cookie) || io_.fence_status(io_.fence_cookie,0,&status))return poison();
-        if(!(status&A830_AHB_FENCE_STATUS_WRITEDROPPED0)) {
+        if(!(status&dropped)) {
             if(tries)++wptr_.dropped;
             if(tries>NativeAdrenoRingWptrSlowAfter)++wptr_.slow;
             return kIOReturnSuccess;
@@ -88,8 +93,26 @@ IOReturn NativeAdrenoRing::writeWptr(uint32_t value)
         }
         if(io_.delay_us)io_.delay_us(io_.cookie,NativeAdrenoRingWptrDelayUs);
         ++wptr_.retries;
-        if(io_.write32(io_.cookie,regs_.wptr,value))return poison();
     }
+}
+IOReturn NativeAdrenoRing::catchUp()
+{
+    const uint32_t to=writeIndex();
+    if(to==given_)return kIOReturnSuccess;
+    const IOReturn status=writeFenced(regs_.wptr,to,1,A830_AHB_FENCE_STATUS_WRITEDROPPED0);
+    if(!status)given_=to;
+    return status;
+}
+/* a6xx_emit_set_pseudo_reg(): with every submission, for CP_RESET_CONTEXT_STATE forgets the addresses. The record's SMMU, unprivileged and
+ * counter parts are not used, as in Linux. */
+size_t NativeAdrenoRing::switchWords(uint32_t *words,size_t at) const
+{
+    const uint32_t save[12]={A8XX_PSEUDO_REG_SMMU_INFO,0,0,
+        A8XX_PSEUDO_REG_NON_SECURE_SAVE_ADDR,uint32_t(switch_.record),uint32_t(switch_.record>>32),
+        A8XX_PSEUDO_REG_NON_PRIV_SAVE_ADDR,0,0,A8XX_PSEUDO_REG_COUNTER,0,0};
+    const uint32_t amble[3]={uint32_t(switch_.postamble),uint32_t(switch_.postamble>>32),A8XX_CP_SET_AMBLE_KMD(switch_.postamble_words)};
+    at=packet(words,at,A8XX_PM4_CP_SET_PSEUDO_REG,save,12);
+    return at?packet(words,at,A8XX_PM4_CP_SET_AMBLE,amble,3):0;
 }
 /* The prologue of a framed submission, as a7xx_submit(): BR with synced threads, then (on a context change) the A8XX context
  * entry of a6xx_set_pagetable(): wait for the last fence, reset the BR/BV synchronization state between thread syncs, LRZ
@@ -100,10 +123,11 @@ IOReturn NativeAdrenoRing::writeWptr(uint32_t value)
 IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,uint32_t waitFor,uint32_t *end)
 {
     const uint32_t mask=(uint32_t)(ring_bytes_/4-1);
-    uint32_t words[NativeAdrenoRingPrologueWords+NativeAdrenoRingResetWords]={0};
+    uint32_t words[NativeAdrenoRingPrologueWords+NativeAdrenoRingResetWords+NativeAdrenoRingMarkerWords]={0};
     const uint32_t br=RingSyncThreads|RingThreadBr,syncBoth=RingSyncThreads|RingThreadBoth,both=RingThreadBoth,
-        marker=A830_CP_SET_MARKER_IFPC_DISABLE;
-    const uint32_t count=NativeAdrenoRingPrologueWords+(reset?uint32_t(NativeAdrenoRingResetWords):0u);
+        marker=A830_CP_SET_MARKER_IFPC_DISABLE,start=A830_CP_SET_MARKER_IB1LIST_START;
+    const uint32_t count=NativeAdrenoRingPrologueWords+(reset?uint32_t(NativeAdrenoRingResetWords):0u)+
+        (switch_.anywhere?uint32_t(NativeAdrenoRingMarkerWords):0u);
     size_t n=packet(words,0,RingThreadControl,&br,1);
     if(reset) {
         const uint64_t at4=fence_iova_+A830_MEMPTRS_FENCE;
@@ -123,11 +147,13 @@ IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,uint32_t waitFor,
         if(n)n=packet(words,n,RingWaitRegMem,sram,6);
     }
     const uint32_t flush=RingCacheFlush7,invalidate7=RingCacheInvalidate7;
+    if(n)n=switchWords(words,n);
     if(n)n=packet(words,n,RingFenceOpcode,&flush,1);
     if(n)n=packet(words,n,RingFenceOpcode,&invalidate7,1);
     if(n)n=packet(words,n,RingWaitForIdle,nullptr,0);
     if(n)n=packet(words,n,RingThreadControl,&both,1);
     if(n)n=packet(words,n,RingSetMarker,&marker,1);
+    if(n && switch_.anywhere)n=packet(words,n,RingSetMarker,&start,1);
     if(n!=count)return poison();
     for(uint32_t i=0;i<count;++i)ring_[(at+i)&mask]=words[i];
     *end=(at+count)&mask;return kIOReturnSuccess;
@@ -148,21 +174,25 @@ IOReturn NativeAdrenoRing::emitFence(uint32_t at,uint32_t seqno,uint32_t *end)
 }
 /* The fence of a framed submission (Linux a7xx_submit): CP_SCRATCH_GLOBAL[2]; BR invalidates the CCU depth and color caches;
  * BV writes its timestamp (CACHE_CLEAN) to memptrs+12; BR waits for it, so BR cannot report the submission while BV still
- * works on it; BR writes the ring timestamp with the interrupt to memptrs+4; both threads and IFPC back on. CACHE_CLEAN
+ * works on it; BR writes the ring timestamp with the interrupt to memptrs+4; both threads and IFPC back on, and the CP may go to the other
+ * ring. CACHE_CLEAN
  * writes UCHE/CCU dirty data back before the timestamp, so a CPU that sees fence == seqno sees the GPU's writes. */
 IOReturn NativeAdrenoRing::emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *end)
 {
     const uint32_t mask=(uint32_t)(ring_bytes_/4-1);
-    uint32_t words[NativeAdrenoRingFramedFenceWords]={0};
-    if(AdrenoPM4Type4(regs_.scratch,1,&words[0])!=AdrenoPM4Success)return poison();
-    words[1]=seqno;
+    uint32_t words[NativeAdrenoRingMarkerWords+NativeAdrenoRingFramedFenceWords]={0};
+    const uint32_t stop=A830_CP_SET_MARKER_IB1LIST_END;
+    size_t n=switch_.anywhere?packet(words,0,RingSetMarker,&stop,1):0;
+    const uint32_t count=uint32_t(n)+NativeAdrenoRingFramedFenceWords;
+    if(AdrenoPM4Type4(regs_.scratch,1,&words[n])!=AdrenoPM4Success)return poison();
+    words[n+1]=seqno;
     const uint64_t at4=fence_iova_+A830_MEMPTRS_FENCE,bv=fence_iova_+NativeAdrenoRingFenceBvOffset;
     const uint32_t br=RingThreadBr,bvThread=RingThreadBv,both=RingThreadBoth,depth=RingCcuInvalidateDepth,
         color=RingCcuInvalidateColor,marker=A830_CP_SET_MARKER_IFPC_ENABLE;
     const uint32_t bvWrite[4]={RingFenceEvent|RingFenceEnable,(uint32_t)bv,(uint32_t)(bv>>32),seqno};
     const uint32_t bvWait[4]={0,(uint32_t)bv,(uint32_t)(bv>>32),seqno};
     const uint32_t fence[4]={RingFenceEvent|RingFenceEnable|RingFenceIrq,(uint32_t)at4,(uint32_t)(at4>>32),seqno};
-    size_t n=packet(words,2,RingThreadControl,&br,1);
+    n=packet(words,n+2,RingThreadControl,&br,1);
     if(n)n=packet(words,n,RingFenceOpcode,&depth,1);
     if(n)n=packet(words,n,RingFenceOpcode,&color,1);
     if(n)n=packet(words,n,RingThreadControl,&bvThread,1);
@@ -172,24 +202,24 @@ IOReturn NativeAdrenoRing::emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *
     if(n)n=packet(words,n,RingFenceOpcode,fence,4);
     if(n)n=packet(words,n,RingThreadControl,&both,1);
     if(n)n=packet(words,n,RingSetMarker,&marker,1);
-    if(n!=NativeAdrenoRingFramedFenceWords)return poison();
-    for(uint32_t i=0;i<NativeAdrenoRingFramedFenceWords;++i)ring_[(at+i)&mask]=words[i];
-    *end=(at+NativeAdrenoRingFramedFenceWords)&mask;return kIOReturnSuccess;
+    if(n)n=yield(words,n);
+    if(n!=count)return poison();
+    for(uint32_t i=0;i<count;++i)ring_[(at+i)&mask]=words[i];
+    *end=(at+count)&mask;return kIOReturnSuccess;
 }
 IOReturn NativeAdrenoRing::attach(const NativeAdrenoRingIo *io,void *ring,size_t ring_bytes,uint64_t ring_iova,void *fence,
-    size_t fence_bytes,uint64_t fence_iova)
+    size_t fence_bytes,uint64_t fence_iova,const NativeAdrenoRingSwitch &switching)
 {
     if(attached_)return kIOReturnBusy;
-    if(!io || !io->write32 || !io->read32 || !io->barrier || !ring || !fence ||
+    if(!io || !io->write32 || !io->read32 || !io->barrier || !io->more || !ring || !fence ||
         ring_bytes<8192 || ring_bytes>(1u<<20) || (ring_bytes&(ring_bytes-1)) || (ring_iova&(ring_bytes-1)) ||
         fence_bytes<64 || (fence_iova&7) || fence_bytes>=(1u<<24))return kIOReturnBadArgument;
-    io_=*io;regs_=NativeAdrenoRingGen8Regs;
+    io_=*io;regs_=NativeAdrenoRingGen8Regs;switch_=switching;issued_=switching.first;
     ring_=static_cast<volatile uint32_t *>(ring);ring_bytes_=ring_bytes;ring_iova_=ring_iova;
     fence_=static_cast<volatile uint32_t *>(fence);fence_bytes_=fence_bytes;fence_iova_=fence_iova;
-    for(size_t i=0;i<ring_bytes_/4;++i)ring_[i]=0;
     for(size_t i=0;i<fence_bytes_/4;++i)fence_[i]=0;
-    reset_pending_=true;   /* the first user submission enters a fresh context */
-    attached_=true;return kIOReturnSuccess;
+    attached_=true;
+    return recover();
 }
 IOReturn NativeAdrenoRing::submit(const uint32_t *words,size_t word_count,uint32_t *fence)
 {
@@ -212,7 +242,8 @@ IOReturn NativeAdrenoRing::submitWords(const uint32_t *words,size_t word_count,u
     const uint32_t seq=issued_==UINT32_MAX?1:issued_+1;    /* 0 names no submission */
     const bool framed=kind==RingFenceFramed,reset=framed && reset_pending_;
     const uint32_t extra=kind==RingFenceNone?0:!framed?uint32_t(NativeAdrenoRingFenceWords):
-        NativeAdrenoRingPrologueWords+(reset?uint32_t(NativeAdrenoRingResetWords):0u)+NativeAdrenoRingFramedFenceWords;
+        NativeAdrenoRingPrologueWords+(reset?uint32_t(NativeAdrenoRingResetWords):0u)+NativeAdrenoRingFramedFenceWords+
+        (switch_.anywhere?2*uint32_t(NativeAdrenoRingMarkerWords):0u);
     /* A stream that cannot fit an empty ring is refused for good; one that does not fit now waits for space. */
     if(word_count>size_words-NativeAdrenoRingGapWords-extra)return kIOReturnNoResources;
     /* The BR read pointer as the CP last wrote it to memptrs+0 (CP_RB_RPTR_ADDR, RBRPWB privileged): no GX register is read, so the
@@ -230,15 +261,32 @@ IOReturn NativeAdrenoRing::submitWords(const uint32_t *words,size_t word_count,u
     else if(framed)status=emitFramedFence(at,seq,&end);
     if(status)return status;
     if(io_.barrier(io_.cookie))return poison();        /* dsb: every ring word lands before the CP sees WPTR */
-    if((status=writeWptr(end)))return status;
-    next_=end;
-    if(kind==RingFenceNone)*fence=end;
-    else {
-        __atomic_store_n(&issued_,seq,__ATOMIC_RELEASE);
-        *fence=seq;
-        if(reset)reset_pending_=false;
-    }
-    return kIOReturnSuccess;
+    if(reset)reset_pending_=false;
+    __atomic_store_n(&next_,end,__ATOMIC_RELEASE);     /* first: whoever sees the number finds its words */
+    if(kind!=RingFenceNone)__atomic_store_n(&issued_,seq,__ATOMIC_RELEASE);
+    *fence=kind==RingFenceNone?end:seq;
+    return io_.more(io_.more_cookie);
+}
+/* A command buffer of Turnip's turns concurrent binning on and off again, and BR and BV meet each time. BV gets there while BR still works on
+ * the command buffer before, and only while BV waits on the ring, not in an IB, does the SQE let BR leave (CP_THREAD_CONTROL in the BV half
+ * of gen80000_sqe.fw). So they meet here first, outside the list of IBs, as between two submissions. */
+size_t NativeAdrenoRing::between(uint32_t *words) const
+{
+    if(!switch_.anywhere)return 0;
+    const uint32_t stop=A830_CP_SET_MARKER_IB1LIST_END,br=RingSyncThreads|RingThreadBr,both=RingThreadBoth,start=A830_CP_SET_MARKER_IB1LIST_START;
+    size_t n=packet(words,0,RingSetMarker,&stop,1);
+    if(n)n=packet(words,n,RingThreadControl,&br,1);
+    if(n)n=packet(words,n,RingThreadControl,&both,1);
+    return n?packet(words,n,RingSetMarker,&start,1):0;
+}
+IOReturn NativeAdrenoRing::begin()
+{
+    uint32_t words[2+NativeAdrenoRingSwitchWords+NativeAdrenoRingYieldWords],wptr;
+    const uint32_t off=0;
+    size_t n=packet(words,0,A8XX_PM4_CP_SET_PROTECTED_MODE,&off,1);
+    if(n)n=switchWords(words,n);
+    if(n)n=yield(words,n);
+    return n?submitRaw(words,n,&wptr):poison();
 }
 IOReturn NativeAdrenoRing::recover()
 {
@@ -249,7 +297,7 @@ IOReturn NativeAdrenoRing::recover()
     __atomic_store_n(&fence_[A830_MEMPTRS_BV_RPTR/4],0u,__ATOMIC_RELAXED);
     __atomic_store_n(&fence_[NativeAdrenoRingFenceBvOffset/4],issued_,__ATOMIC_RELAXED);
     __atomic_store_n(&fence_[A830_MEMPTRS_FENCE/4],issued_,__ATOMIC_RELEASE);
-    next_=0;reset_pending_=true;
+    next_=given_=0;reset_pending_=true;
     __atomic_store_n(&poisoned_,false,__ATOMIC_RELEASE);
     return kIOReturnSuccess;
 }

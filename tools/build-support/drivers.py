@@ -187,7 +187,7 @@ def compile_graphics(root):
     sources = [*sorted(core.glob('*.cpp')), *(a / ('NativeAdreno' + n + '.cpp') for n in units)]
     sources += [a / 'Adreno830Status.cpp']
     sources += [a / ('A830' + n + '.cpp') for n in
-                'Smmu GmuFirmware Gmu Votes Hfi Cp Zap Irq Fence SelfTest PowerState Recovery Dcvs'.split()]
+                'Smmu GmuFirmware Gmu Votes Hfi Rings Cp Zap Irq Fence SelfTest PowerState Recovery Dcvs'.split()]
     sources += [a / 'Adreno830Start.cpp']
     sources += [soc / ('Sm8750' + n + '.c') for n in 'GpuPower Rpmh SocInfo AossQmp Llcc Tsens'.split()]
     sources += [soc / 'Sm8750BandwidthVotes.cpp']

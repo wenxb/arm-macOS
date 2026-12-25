@@ -479,7 +479,7 @@ IOReturn A830PowerState::bringUp(uint8_t level,uint8_t bus,bool powerOn,uint16_t
     if(ops_.gxSupply && (result=ops_.gxSupply(ops_.context,false))!=kIOReturnSuccess)return result;
     __atomic_store_n(&ifpcActive_,ifpcWanted_,__ATOMIC_RELEASE);
     at(A830WakeStepCp);
-    result=ops_.cpStart(ops_.context,ops_.lastSubmitted(ops_.context),subStep);
+    result=ops_.cpStart(ops_.context,subStep);
     if(result!=kIOReturnSuccess)return result;
     at(A830WakeStepSecure);
     result=ops_.secureResume(ops_.context,subStep);
