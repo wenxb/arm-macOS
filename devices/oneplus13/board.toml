@@ -464,20 +464,21 @@ connectors = [
 ]
 # Thermal envelope (Sm8750Thermal, generated into ErhaiThermalTrips.h).
 # At normal temperatures both CPU clusters run unrestricted (3.5328 / 4.3200 GHz), matching stock OPLUS
-# sys_thermal_control_config.xml tempGear 0..2 (cpu="-1"). Cooling is split into two smooth table-policy layers
-# (direct temperature-to-state with hysteresis, no derivative prediction; GPU and XO keep Linux step_wise):
-# - CPU junction (TSENS0/1, 100 ms poll): starts at 95 C, 1 C/state, 5 C hysteresis (10 C below the 105 C
-#   hardware LMH trip; leaves normal single-thread 4.32 GHz bursts unthrottled while holding sustained 8-core
-#   junction cleanly below the hardware clamp without limit-cycle oscillation).
-# - Board/skin NTC (pm8550_skin_therm, reg 0x144, 1 s poll): sits next to PM8550 and reads ~5-15 C above the
-#   outer glass under load (short 40 s bursts stay <44 C while cool to touch; unconstrained multi-minute builds
-#   reached 67.5 C). Starts at 46 C, 1 C/state, 3 C hysteresis, reaching minimum state at 60 C (matching the
-#   live DT sys-therm2-config0 60 C trip and Qualcomm sun_specific CRITICAL 60 C).
+# sys_thermal_control_config.xml tempGear 0..2 (cpu="-1"). Cooling splits across two time constants
+# (GPU and XO keep Linux step_wise):
+# - CPU junction (TSENS0/1, 100 ms poll, deadband integrator): deadband [88 C, 96 C), +1 state/poll above
+#   96 C (+2 above 100 C = 96 + 4 C), hold inside [88, 96), -1 state/poll below 88 C. Leaves 9 C margin below
+#   the 105 C hardware LMh clamp; single-core bursts stay at state 0 while heavy rustc/all-core loads lock
+#   smoothly onto their sustainable OPP (~3.07 GHz) without bang-bang limit cycling.
+# - Board/skin NTC (pm8550_skin_therm, reg 0x144, 1 s poll, hysteresis table): sits beside PM8550 on the PCB
+#   (tracks within ~3 C of XO and reads ~10-15 C above the outer glass/battery under 10-15 W load; 3-min rustc
+#   hits ~53 C while battery is ~30 C, unconstrained builds hit 67.5 C). Starts at 52 C, 2 C/state, 3 C
+#   hysteresis: 54 C = 3.07/3.80 GHz, 58 C = 2.75/3.32 GHz, 60 C (live DT sys-therm2-config0) = 2.40/3.07 GHz.
 tsens_hot_c = 120
 tsens_hot_hyst_c = 5
-cpu_passive_c = 95
-cpu_passive_hyst_c = 5
-cpu_step_c = 1
+cpu_passive_c = 96
+cpu_passive_hyst_c = 8
+cpu_step_c = 4
 gpu_passive_c = 85
 gpu_passive_hyst_c = 5
 xo_passive0_c = 88
@@ -486,9 +487,9 @@ xo_passive1_c = 90
 xo_passive1_hyst_c = 10
 xo_hot_c = 100
 xo_hot_hyst_c = 0
-skin_passive_c = 46
+skin_passive_c = 52
 skin_passive_hyst_c = 3
-skin_step_c = 1
+skin_step_c = 2
 critical_c = 125
 cpu_poll_ms = 100
 gpu_poll_ms = 4

@@ -72,8 +72,8 @@ void testCpuFullSpeedBelowPassiveTrip()
     const scmi::Domain prime = makeDomain(kPrimeOpps);
     Zones z = boardZones();
     uint64_t ms = 0;
-    // Ten minutes from 25 C up to 94.9 C, then ten at 92 C, sampled every 100 ms as the driver does.
-    for (int t = 25000; t <= 94900; t += 10, ms += 100) sampleCluster(z, 1, t, ms);
+    // Ten minutes from 25 C up to 95.9 C, then ten at 92 C, sampled every 100 ms as the driver does.
+    for (int t = 25000; t <= 95900; t += 10, ms += 100) sampleCluster(z, 1, t, ms);
     for (unsigned i = 0; i < 6000; ++i, ms += 100) sampleCluster(z, 1, 92000, ms);
     CHECK(z.cdev[kCpu1].state == 0 && z.cdev[kCpu0].state == 0);
     CHECK(prime.levels[cpuCeilingLevel(prime, z.cdev[kCpu1].state)].khz == 4320000u);
@@ -87,38 +87,39 @@ void testCpuStepsAtPassiveTrip()
     Zones z = boardZones();
     Zone &zone = z.tsens[0][3];
     uint64_t ms = 0;
-    for (; ms < 1000; ms += 100) z.sample(zone, 94900, ms);
+    for (; ms < 1000; ms += 100) z.sample(zone, 95900, ms);
     CHECK(z.cdev[kCpu0].state == 0);
-    // Crossing 95 C is the sensor's threshold interrupt: state 1 at once.
-    CHECK(z.sample(zone, 95000, ms) && z.cdev[kCpu0].state == 1);
-    // A fast jump across several 1 C thresholds lands on the exact table state without extrapolating past it.
+    // Crossing 96 C is the sensor's threshold interrupt: +1 state at once.
+    CHECK(z.sample(zone, 96000, ms) && z.cdev[kCpu0].state == 1);
+    // An overshoot >= 4 C above trip (>= 100 C) steps +2 per poll without slamming to the floor.
     ms += 100;
-    CHECK(z.sample(zone, 99000, ms) && z.cdev[kCpu0].state == 5);   // 95 + (5-1)*1 = 99 C
+    CHECK(z.sample(zone, 103000, ms) && z.cdev[kCpu0].state == 3);
     CHECK(z.cdev[kCpu1].state == 0 && z.cdev[kGpu].state == 0);
     CHECK(z.stage() == Stage::Fair);
-    // A steady temperature holds the state; noise inside the 5 C hysteresis band does not move it.
+    // Inside the [88 C, 96 C) deadband, the state holds rock steady with zero chatter.
     for (unsigned i = 0; i < 50; ++i) {
         ms += 100;
-        z.sample(zone, 94500 + int(i % 2) * 100, ms);   // 94.5-94.6 C, above state 5's 94 C release
-        CHECK(z.cdev[kCpu0].state == 5);
+        z.sample(zone, 91500 + int(i % 2) * 100, ms);
+        CHECK(z.cdev[kCpu0].state == 3);
     }
-    // Release from state 5 happens below 99 - 5 = 94 C, one state per threshold as it falls.
+    // Below 88 C (96 - 8), release is strictly 1 state per 100 ms poll — never jumping 3 -> 0 in one step.
     ms += 100;
-    z.sample(zone, 93900, ms);
-    CHECK(z.cdev[kCpu0].state == 4);
+    z.sample(zone, 85000, ms);
+    CHECK(z.cdev[kCpu0].state == 2 && z.stage() == Stage::Fair);
+    // Returning into the deadband [88, 96) while still recovering holds state 2 instead of climbing to state 0.
+    for (unsigned i = 0; i < 10; ++i) {
+        ms += 100;
+        z.sample(zone, 92000, ms);
+        CHECK(z.cdev[kCpu0].state == 2);
+    }
+    // Sustained cooling below 88 C drains the remaining states one per poll back to Nominal.
     ms += 100;
-    z.sample(zone, 92900, ms);   // below 98 - 5 = 93 C
-    CHECK(z.cdev[kCpu0].state == 3);
+    z.sample(zone, 84000, ms);
+    CHECK(z.cdev[kCpu0].state == 1 && z.stage() == Stage::Fair);
     ms += 100;
-    z.sample(zone, 91900, ms);   // below 97 - 5 = 92 C
-    CHECK(z.cdev[kCpu0].state == 2);
-    ms += 100;
-    z.sample(zone, 90900, ms);   // below 96 - 5 = 91 C
-    CHECK(z.cdev[kCpu0].state == 1);
-    ms += 100;
-    z.sample(zone, 89900, ms);   // below 95 - 5 = 90 C: trip left, fastest level
+    z.sample(zone, 84000, ms);
     CHECK(z.cdev[kCpu0].state == 0 && z.stage() == Stage::Nominal);
-    // Inside the band below the trip: nothing happens until 95 C again.
+    // Inside the band below the trip while at state 0: nothing happens until 96 C again.
     for (unsigned i = 0; i < 50; ++i) {
         ms += 100;
         z.sample(zone, 91000 + int(i), ms);
@@ -126,25 +127,59 @@ void testCpuStepsAtPassiveTrip()
     CHECK(z.cdev[kCpu0].state == 0);
 }
 
+// Closed-loop fast silicon plant (tau < 100 ms): high-IPC workload hits 103 C at state 0, 99 C at state 1,
+// 93 C at state 2, and 85 C at state 3+. The deadband integrator must converge to state 2 with zero oscillation.
+void testCpuIntegralLocksWithoutOscillation()
+{
+    Zones z = boardZones();
+    auto plantTemp = [](unsigned state) {
+        if (state == 0) return 103000;
+        if (state == 1) return 99000;
+        if (state == 2) return 93000;
+        return 85000;
+    };
+    uint64_t ms = 0;
+    for (unsigned i = 0; i < 50; ++i, ms += 100) {
+        const int t = plantTemp(z.cdev[kCpu0].state);
+        sampleCluster(z, 0, t, ms);
+    }
+    CHECK(z.cdev[kCpu0].state == 2 && z.stage() == Stage::Fair);
+    for (unsigned i = 0; i < 50; ++i, ms += 100) {
+        const int t = plantTemp(z.cdev[kCpu0].state);
+        sampleCluster(z, 0, t, ms);
+        CHECK(z.cdev[kCpu0].state == 2);
+    }
+}
+
 void testCpuZonesShareTheCluster()
 {
     Zones z = boardZones();
     uint64_t ms = 0;
-    z.sample(z.tsens[1][1], 99000, ms);   // 95 + (5-1)*1 = 99 C -> state 5
-    CHECK(z.cdev[kCpu1].state == 5);
-    z.sample(z.tsens[1][2], 97000, ms);   // 95 + (3-1)*1 = 97 C -> state 3
-    // The cluster keeps the deepest state any sensor holds.
-    CHECK(z.cdev[kCpu1].state == 5);
+    // Multiple hot sensors in one poll do not multiply steps: both at 97 C advance the cluster by +1, not +2.
+    z.sample(z.tsens[1][1], 97000, ms);
+    z.sample(z.tsens[1][2], 97000, ms);
+    CHECK(z.cdev[kCpu1].state == 1);
+    // Order-independent within a tick: +1 on s1 and +2 on s2 lands at state 3 (1 + 2), not 4.
     ms += 100;
-    z.sample(z.tsens[1][1], 89900, ms);    // below state 1's 90 C release: state 0
+    z.sample(z.tsens[1][1], 97000, ms);
+    z.sample(z.tsens[1][2], 101000, ms);
     CHECK(z.cdev[kCpu1].state == 3);
-    // A hotter sensor raises the state immediately on its next poll.
+    // s1 cools below 88 C while s2 stays in the deadband: s1 steps down 1, s2 holds the cluster at 3.
     ms += 100;
-    z.sample(z.tsens[1][2], 103000, ms);   // 95 + (9-1)*1 = 103 C -> state 9
-    CHECK(z.cdev[kCpu1].state == 9);
-    // The slowest level with a passive trip still reached is the end of the hardware's steps.
+    z.sample(z.tsens[1][1], 84000, ms);
+    z.sample(z.tsens[1][2], 92000, ms);
+    CHECK(z.cdev[kCpu1].state == 3);
+    // A previously cool sensor (s3, target 0) hitting 97 C catches up to the cluster's state 3, then raises on the next poll.
+    z.sample(z.tsens[1][3], 97000, ms);
+    CHECK(z.cdev[kCpu1].state == 3);
     ms += 100;
-    z.sample(z.tsens[1][2], 109000, ms);   // 95 + (15-1)*1 = 109 C -> state 15
+    z.sample(z.tsens[1][3], 97000, ms);
+    CHECK(z.cdev[kCpu1].state == 4);
+    // Sustained overheat reaches maxState (15) and reports Stage::Serious while passive trip is reached.
+    for (unsigned i = 0; i < 10; ++i) {
+        ms += 100;
+        z.sample(z.tsens[1][2], 102000, ms);
+    }
     CHECK(z.cdev[kCpu1].state == 15 && z.cdev[kCpu0].state == 0);
     const scmi::Domain prime = makeDomain(kPrimeOpps);
     CHECK(cpuCeilingLevel(prime, z.cdev[kCpu1].state) == 0u);
@@ -175,9 +210,9 @@ void testGpuStepsAtPassiveTrip()
     CHECK(z.cdev[kGpu].state == 1);
     z.sample(zone, 79900, ms);
     CHECK(z.cdev[kGpu].state == 0 && z.stage() == Stage::Nominal);
-    // The GPU zones carry no hot trip; a CPU cluster below its 95 C passive trip does nothing.
+    // The GPU zones carry no hot trip; a CPU cluster below its 96 C passive trip does nothing.
     CHECK(!z.tsens[2][1].hasHot && !z.tsens[2][8].hasHot);
-    sampleCluster(z, 0, 94000, ms);
+    sampleCluster(z, 0, 95000, ms);
     CHECK(z.cdev[kCpu0].state == 0);
 }
 
@@ -231,52 +266,52 @@ void testXoTrips()
     CHECK(z.stage() == Stage::Nominal);
 }
 
-// The PM8550 skin NTC limits sustained board heat: 46 C starts, 1 C per state, 3 C hysteresis, deepest at 60 C.
+// The PM8550 skin NTC limits sustained board heat: 52 C starts, 2 C per state, 3 C hysteresis, deepest at 80 C.
 void testSkinStepsAtPassiveTrip()
 {
     Zones z = boardZones();
     uint64_t ms = 0;
-    for (; ms < 60000; ms += 1000) z.sample(z.skin, 45900, ms);
+    for (; ms < 60000; ms += 1000) z.sample(z.skin, 51900, ms);
     CHECK(z.cdev[kCpu0].state == 0 && z.cdev[kCpu1].state == 0 && z.cdev[kGpu].state == 0);
-    z.sample(z.skin, 46000, ms);
+    z.sample(z.skin, 52000, ms);
     CHECK(z.cdev[kCpu0].state == 1 && z.cdev[kCpu1].state == 1 && z.cdev[kGpu].state == 1);
     CHECK(z.stage() == Stage::Fair);
-    // 46.9 C still holds state 1; 47.0 C is the next threshold, sampled on the 1 s passive poll.
+    // 53.9 C still holds state 1; 54.0 C is the next threshold, sampled on the 1 s passive poll.
     ms += 1000;
-    z.sample(z.skin, 46900, ms);
+    z.sample(z.skin, 53900, ms);
     CHECK(z.cdev[kCpu0].state == 1);
     ms += 1000;
-    z.sample(z.skin, 47000, ms);
+    z.sample(z.skin, 54000, ms);
     CHECK(z.cdev[kCpu0].state == 2 && z.cdev[kCpu1].state == 2 && z.cdev[kGpu].state == 2);
-    // Steady 47.0 C holds state 2; noise inside the 3 C hysteresis band does not move it.
+    // Steady 54.0 C holds state 2; noise inside the 3 C hysteresis band does not move it.
     for (unsigned i = 0; i < 5; ++i) {
         ms += 1000;
-        z.sample(z.skin, 47000 + int(i % 2) * 100, ms);
+        z.sample(z.skin, 54000 + int(i % 2) * 100, ms);
     }
     CHECK(z.cdev[kCpu0].state == 2);
-    // 49.0 C: state 4; 56.0 C: state 11 (prime 1.96 GHz, perf 1.15 GHz).
-    ms += 1000;
-    z.sample(z.skin, 49000, ms);
-    CHECK(z.cdev[kCpu0].state == 4);
+    // 56.0 C: state 3; 60.0 C (live DT sys-therm2-config0): state 5 (perf 2.40 GHz, prime 3.07 GHz).
     ms += 1000;
     z.sample(z.skin, 56000, ms);
-    CHECK(z.cdev[kCpu0].state == 11 && z.cdev[kCpu1].state == 11);
+    CHECK(z.cdev[kCpu0].state == 3);
+    ms += 1000;
+    z.sample(z.skin, 60000, ms);
+    CHECK(z.cdev[kCpu0].state == 5 && z.cdev[kCpu1].state == 5);
     const scmi::Domain perf = makeDomain(kPerfOpps), prime = makeDomain(kPrimeOpps);
-    CHECK(perf.levels[cpuCeilingLevel(perf, z.cdev[kCpu0].state)].khz == 1152000u);
-    CHECK(prime.levels[cpuCeilingLevel(prime, z.cdev[kCpu1].state)].khz == 1958400u);
-    // Release from state 11 is below 56 - 3 = 53 C, one state per threshold as it falls.
+    CHECK(perf.levels[cpuCeilingLevel(perf, z.cdev[kCpu0].state)].khz == 2400000u);
+    CHECK(prime.levels[cpuCeilingLevel(prime, z.cdev[kCpu1].state)].khz == 3072000u);
+    // Release from state 5 is below 60 - 3 = 57 C, one state per 2 C threshold as it falls.
     ms += 1000;
-    z.sample(z.skin, 52900, ms);
-    CHECK(z.cdev[kCpu0].state == 10);
+    z.sample(z.skin, 56900, ms);
+    CHECK(z.cdev[kCpu0].state == 4);
     ms += 1000;
-    z.sample(z.skin, 51900, ms);
-    CHECK(z.cdev[kCpu0].state == 9);
+    z.sample(z.skin, 54900, ms);
+    CHECK(z.cdev[kCpu0].state == 3);
     ms += 1000;
-    z.sample(z.skin, 42900, ms);
+    z.sample(z.skin, 48900, ms);
     CHECK(z.cdev[kCpu0].state == 0 && z.cdev[kCpu1].state == 0 && z.cdev[kGpu].state == 0);
     CHECK(z.stage() == Stage::Nominal);
-    // A 60.0 C skin (live DT sys-therm2-config0 / HAL CRITICAL) is the deepest state, the lowest CPU levels.
-    for (ms += 1000; ms < 120000; ms += 1000) z.sample(z.skin, 60000, ms);
+    // Sustained 80.0 C reaches the deepest state, the lowest CPU levels.
+    for (ms += 1000; ms < 120000; ms += 1000) z.sample(z.skin, 80000, ms);
     CHECK(z.cdev[kCpu0].state == 15 && z.cdev[kCpu1].state == 15);
     CHECK(perf.levels[cpuCeilingLevel(perf, z.cdev[kCpu0].state)].khz == 384000u);
     CHECK(prime.levels[cpuCeilingLevel(prime, z.cdev[kCpu1].state)].khz == 1017600u);
@@ -343,10 +378,10 @@ void testZoneBindings()
     CHECK(z.tsens[0][13].hasHot && !z.tsens[0][13].passiveCount);      // cpuss-0-0
     CHECK(z.tsens[1][1].passiveCount == 1 && z.tsens[1][1].instances[0][0].cdev == kCpu1);
     CHECK(z.tsens[1][4].passiveCount == 1 && z.tsens[1][5].passiveCount == 0);
-    CHECK(z.tsens[0][1].passive[0].milliC == 95000 && z.tsens[0][1].passive[0].hystMilliC == 5000);
+    CHECK(z.tsens[0][1].passive[0].milliC == 96000 && z.tsens[0][1].passive[0].hystMilliC == 8000);
     CHECK(z.tsens[0][1].pollMs == 100 && z.tsens[1][4].pollMs == 100);
-    CHECK(z.tsens[0][1].policy == Zone::Policy::table && z.tsens[0][1].stepMilliC == 1000);
-    CHECK(z.tsens[1][4].policy == Zone::Policy::table && z.tsens[1][4].stepMilliC == 1000);
+    CHECK(z.tsens[0][1].policy == Zone::Policy::integral && z.tsens[0][1].stepMilliC == 4000);
+    CHECK(z.tsens[1][4].policy == Zone::Policy::integral && z.tsens[1][4].stepMilliC == 4000);
     CHECK(!z.tsens[2][1].hasHot && !z.tsens[2][8].hasHot);              // gpuss0, gpuss7
     CHECK(z.tsens[2][1].instances[0][0].cdev == kGpu && z.tsens[2][8].instances[0][0].cdev == kGpu);
     CHECK(z.tsens[2][1].passive[0].milliC == 85000 && z.tsens[2][1].passive[0].hystMilliC == 5000);
@@ -360,8 +395,8 @@ void testZoneBindings()
     CHECK(z.xo.instances[1][2].cdev == kCdevs);
     CHECK(z.xo.hasHot && z.xo.hot.milliC == 100000 && z.xo.hot.hystMilliC == 0);
     CHECK(z.skin.passiveCount == 1 && z.skin.pollMs == 1000 && !z.skin.hasHot);
-    CHECK(z.skin.passive[0].milliC == 46000 && z.skin.passive[0].hystMilliC == 3000);
-    CHECK(z.skin.policy == Zone::Policy::table && z.skin.stepMilliC == 1000);
+    CHECK(z.skin.passive[0].milliC == 52000 && z.skin.passive[0].hystMilliC == 3000);
+    CHECK(z.skin.policy == Zone::Policy::table && z.skin.stepMilliC == 2000);
     CHECK(z.skin.instances[0][0].cdev == kCpu0 && z.skin.instances[0][1].cdev == kCpu1 &&
           z.skin.instances[0][2].cdev == kGpu);
 }
@@ -393,11 +428,11 @@ void testMissingReadings()
     Zones z = boardZones();
     CHECK(z.stage() == Stage::Nominal && !z.tsens[0][1].seen);
     z.sample(z.tsens[0][1], 99000, 0);
-    CHECK(z.cdev[kCpu0].state == 5);
+    CHECK(z.cdev[kCpu0].state == 1);
     for (uint64_t ms = 100; ms < 10000; ms += 100) z.sample(z.tsens[0][2], 60000, ms);
-    CHECK(z.cdev[kCpu0].state == 5 && z.tsens[0][1].passiveState[0].reached);
+    CHECK(z.cdev[kCpu0].state == 1 && z.tsens[0][1].passiveState[0].reached);
     z.sample(z.tsens[0][1], 107000, 10000);
-    CHECK(z.cdev[kCpu0].state == 13);
+    CHECK(z.cdev[kCpu0].state == 3);
 }
 
 void testGpuVoteFailures()
@@ -707,6 +742,7 @@ int main()
 {
     testCpuFullSpeedBelowPassiveTrip();
     testCpuStepsAtPassiveTrip();
+    testCpuIntegralLocksWithoutOscillation();
     testCpuZonesShareTheCluster();
     testGpuStepsAtPassiveTrip();
     testGpuLevels();

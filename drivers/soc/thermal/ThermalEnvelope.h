@@ -2,9 +2,9 @@
 // Thermal zones and cooling devices as Linux runs them (linux-sm8750 e87020348141, erhai-v1.0.2): trip lists
 // (thermal_core.c thermal_zone_handle_trips), passive polling (monitor_thermal_zone), step_wise (gov_step_wise.c),
 // deepest instance wins (thermal_helpers.c __thermal_cdev_update). Cooling state n is n levels below the fastest.
-// CPU and skin zones use a direct temperature-to-state table with hysteresis instead of step_wise: step_wise
-// stepped one level per poll (overshooting on fast CPU heat-ups) and dithered on small temperature fluctuations.
-// GPU and XO keep step_wise.
+// CPU junction zones (tau ~30-50 ms < 100 ms poll) use a hysteresis-deadband step integrator so fast high-IPC
+// loads lock onto their sustainable OPP instead of bang-bang oscillating between max clock and deep throttle.
+// Skin NTC (tau ~60 s >> 1 s poll) uses a direct temperature-to-state table with hysteresis. GPU and XO keep step_wise.
 #pragma once
 
 #include <stdint.h>
@@ -67,11 +67,36 @@ inline int tableTarget(Instance &in, const erhai::Trip &trip, int stepMilliC, in
     return target;
 }
 
+// Hysteresis-deadband step integrator for fast-response silicon junction sensors (tau < pollMs).
+// Above passive.milliC, step deeper (+1, or +2 when >= stepMilliC above trip); multi-sensor zones take
+// max(target + delta, cur) so simultaneous hot cores do not multiply steps in one poll yet a newly hot
+// sensor catches up to an already-throttled cluster in one poll. Inside [passive - hyst, passive), hold
+// the current state steady. Below passive - hyst, release at most one state per poll so recovery never
+// jumps straight to state 0 and restarts a limit cycle.
+inline int integralTarget(Instance &in, unsigned cur, const erhai::Trip &trip, int stepMilliC, int milliC, unsigned maxState)
+{
+    const int maxS = int(maxState);
+    int target = (in.initialized && in.target > 0) ? in.target : 0;
+    if (target > maxS) target = maxS;
+    const int release = trip.milliC - trip.hystMilliC;
+    if (milliC >= trip.milliC) {
+        const int delta = (stepMilliC > 0 && milliC >= trip.milliC + stepMilliC) ? 2 : 1;
+        const int next = target + delta;
+        target = next > int(cur) ? next : int(cur);
+        if (target > maxS) target = maxS;
+    } else if (milliC < release) {
+        if (target > 0) --target;
+    }
+    in.target = target;
+    in.initialized = true;
+    return target;
+}
+
 struct Zone {
     static constexpr unsigned kMaxPassive = 2, kMaxInstances = 3;
-    enum class Policy : uint8_t { stepWise, table };
+    enum class Policy : uint8_t { stepWise, table, integral };
     Policy policy = Policy::stepWise;
-    int stepMilliC = 0;     // table policy: degrees per cooling state above the passive trip
+    int stepMilliC = 0;     // table: degrees per state; integral: overshoot above trip for +2 step
     erhai::Trip passive[kMaxPassive]{};
     Instance instances[kMaxPassive][kMaxInstances]{};
     unsigned passiveCount = 0;
@@ -88,6 +113,13 @@ struct Zone {
     {
         for (unsigned i = 0; i < passiveCount; ++i)
             if (passiveState[i].reached) return true;
+        return false;
+    }
+    bool anyTargetActive() const
+    {
+        for (unsigned i = 0; i < passiveCount; ++i)
+            for (const Instance &in : instances[i])
+                if (in.cdev < kCdevs && in.target > 0) return true;
         return false;
     }
     bool crossing(int milliC) const
@@ -118,7 +150,7 @@ public:
                 if (passive && c < 2) {
                     bindPassive(z, erhai::cpuPassive, c == 0 ? kCpu0 : kCpu1);
                     z.pollMs = erhai::cpuPollMs;
-                    z.policy = Zone::Policy::table;
+                    z.policy = Zone::Policy::integral;
                     z.stepMilliC = erhai::cpuStepMilliC;
                 } else if (passive && c == 2) {
                     bindPassive(z, erhai::gpuPassive, kGpu);
@@ -147,7 +179,8 @@ public:
     // a reading is not sampled and keeps its state, as thermal_zone_recheck does.
     bool sample(Zone &zone, int milliC, uint64_t nowMs)
     {
-        const bool polled = zone.anyPassiveReached() && nowMs >= zone.nextPollMs;
+        const bool active = zone.anyPassiveReached() || zone.anyTargetActive();
+        const bool polled = active && nowMs >= zone.nextPollMs;
         if (zone.seen && !polled && !zone.crossing(milliC)) return false;
         zone.lastTemperature = zone.seen ? zone.temperature : INT32_MIN;   // THERMAL_TEMP_INIT
         zone.temperature = milliC;
@@ -161,7 +194,9 @@ public:
             for (Instance &in : zone.instances[i]) {
                 if (in.cdev >= kCdevs) continue;
                 const CoolingDevice &d = cdev[in.cdev];
-                if (zone.policy == Zone::Policy::table) {
+                if (zone.policy == Zone::Policy::integral) {
+                    integralTarget(in, d.state, zone.passive[i], zone.stepMilliC, milliC, d.maxState);
+                } else if (zone.policy == Zone::Policy::table) {
                     tableTarget(in, zone.passive[i], zone.stepMilliC, milliC, d.maxState);
                 } else {
                     in.target = stepWiseTarget(in, d.state, d.maxState, trend, throttle);
@@ -170,7 +205,7 @@ public:
             }
         }
         for (unsigned d = 0; d < kCdevs; ++d) update(d);
-        if (zone.anyPassiveReached())
+        if (zone.anyPassiveReached() || zone.anyTargetActive())
             zone.nextPollMs = polled && zone.nextPollMs + zone.pollMs > nowMs ? zone.nextPollMs + zone.pollMs
                                                                               : nowMs + zone.pollMs;
         return true;

@@ -623,3 +623,20 @@ ssh -o BindInterface="$ncm" erhai@fe80::XXXX%${ncm}
 - **其他设备参数审计遗留（未改，供后续决定）**：
   - 视频固件 `vpu35_4v.mbn`（`4fbe0a97…` vs 原厂 `0594a8e1…`）与 GPU `gen80000_zap.mbn`（`06ae284f…` vs 原厂 `3b1fd4e2…`）当前 pin 来自 OPD2413（4K 编解码与 206/206 GPU 一致性均通过）。
   - `board.toml` 仍含平板 `[[variants]]`（受 `tests/build/`、`tests/installer/` 引用）及 `[boot.stage0]` 旧 `charger/recovery` bootargs。
+
+## 2026-12-26 高 IPC 编译温控修复：CPU 死区积分器 + skin 标定（实机验证通过）
+- **当前实机 BOOT**：sha256 `0907e59fe6f2e4b7700dbe47f7b1eef7059ebddbbfdd4c3d2c0bd6a1be46ed0b`（138,205,268 B，15,414 Mach-O slices，0 missing），经 `scripts/deploy-esp.sh` 写入 `/EFI/DARWIN/BOOT.BIN` 与 `/EFI/UniXNU/BOOT.BIN`，备份 `710cc0fa…` 至 `BOOT.PREV.BIN`，校验 `erhai-sensors.pack` 未变（`4b94cb6e…`），清零 `macos_nvram` 前 8192 B。
+- **问题根因（`~/Code/atel` `just dev` 真实 `rustc --jobs 6` 编译复现）**：
+  1. 旧 CPU 结温无记忆 `tableTarget`（`95°C` 起、`1°C/档`）在高 IPC `rustc`（15–16 W，结温 `<50 ms` 冲 `104°C`）下产生 **5 Hz 方波极限环**：100 ms 内 `104°C → state 8–10 (1.79/2.25 GHz) → 84°C < 90°C → state 0 (3.53/4.32 GHz)`，`dmesg` 32 秒内 `thermal-state` 0↔1 跳变 **261 次**。
+  2. `pm8550_skin_therm`（`0x144`）贴在 PM8550 PMIC 旁，负载下紧跟 `XO` 且比外壳/电池高 10–15°C；旧 `46°C` 起 + `1°C/档` 在 `skin ≈ 53°C`（`XO 50.3°C`、电池仅 ~30°C）时将双簇锁死在 `states 8/8`，6 颗性能核被压到 **`1.7856 GHz`**（半速），此时 CPU0 结温仅 `76.8°C`。
+- **修复方案**：
+  - `drivers/soc/thermal/ThermalEnvelope.h`：CPU 结温改为带死区步进积分器 `integralTarget`（`Zone::Policy::integral`）：`>= trip` 每次轮询 `+1` 档（超 `trip + step` 时 `+2` 档，同 tick 多传感器取 `max(target+delta, cur)` 不叠加），死区 `[trip-hyst, trip)` 锁死不动，`< trip-hyst` 每次 `-1` 档平滑释放；`Zone::anyTargetActive()` 保证状态未归零前持续轮询。`skin` 保持带回差查表 `tableTarget`；GPU/XO 保持 `step_wise`。
+  - `devices/oneplus13/board.toml [thermal]`：CPU `cpu_passive_c = 96`、`cpu_passive_hyst_c = 8`（死区 `[88°C, 96°C)`）、`cpu_step_c = 4`、`cpu_poll_ms = 100`；`skin` `skin_passive_c = 52`、`skin_passive_hyst_c = 3`、`skin_step_c = 2`（`54°C` 仍有 `3.07/3.80 GHz`，`58°C` 仍有 `2.75/3.32 GHz`，`60°C` 对齐 live DT `sys-therm2-config0` 收至 `2.40/3.07 GHz`）。
+  - 宿主机单测：`thermal-channels`、`thermal-envelope-governor`（含闭环防震荡回归 `testCpuIntegralLocksWithoutOscillation` 与 `governor-model`，ASan+UBSan）、`gpu-opp-policy` 全部 PASS。
+- **实机实测（BOOT `0907e59f`）**：
+  - **真实 `cargo build -p atel-app --jobs 6`（56 s 持续编译 + 100 ms 采样）**：
+    - **6E 性能核**：96.6% 时间运行在 **`2.75–3.53 GHz`**（`2.75 GHz` 53.7%、`2.92 GHz` 35.2%、`3.07 GHz` 5.4%），加权均值 **`2796 MHz`**（修复前锁死 `1.79 GHz`，+56%）；
+    - **2P 超大核**：97.8% 时间运行在 **`2.44–3.07 GHz`**，加权均值 **`2610 MHz`**；
+    - **稳定性**：100 ms 采样连续 23 tick 死锁 `3072/3072 MHz` 不抖动；结温稳控 **`88–95°C`**（零 104°C 撞墙）；编译期间 `dmesg` `thermal-state` 跳变 **`0` 次**（修复前 261 次）；整机负载 `11.5–14.2 W`，`skin 42.0 → 51.0°C`，电池仅 `26.4 → 28.7°C`。
+  - **停载恢复**：停载 **+5 s** 即完全恢复 `thermal-state = 0 / cpu-speed-limit = 100% / 3532 / 4320 MHz`。
+  - **恢复后 `erhai-bench cpu 10 8`**：1T **467.57 Miter/s**、8T **3213.11 Miter/s**（满血无回归）。
