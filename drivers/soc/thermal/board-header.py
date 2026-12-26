@@ -29,6 +29,8 @@ rows = [f'    {{{json.dumps(c["name"])}, {json.dumps(c["label"])}, "", {c["reg"]
 def trip(name):
     return f'{{{int(round(thermal[f"{name}_c"] * 1000))}, {int(round(thermal[f"{name}_hyst_c"] * 1000))}}}'
 
+assert thermal["cpu_step_c"] > 0 and thermal["skin_step_c"] > 0, "table step_c must be positive"
+
 
 trips = [
     f'constexpr Trip tsensHot{trip("tsens_hot")};',
@@ -41,6 +43,8 @@ trips = [
     f'constexpr int criticalMilliC = {int(round(thermal["critical_c"] * 1000))};',
     f'constexpr unsigned cpuPollMs = {int(thermal["cpu_poll_ms"])}, gpuPollMs = {int(thermal["gpu_poll_ms"])}, '
     f'xoPollMs = {int(thermal["xo_poll_ms"])}, skinPollMs = {int(thermal["skin_poll_ms"])};',
+    f'constexpr int cpuStepMilliC = {int(round(thermal["cpu_step_c"] * 1000))}, '
+    f'skinStepMilliC = {int(round(thermal["skin_step_c"] * 1000))};',
     f'constexpr unsigned xoGpuLowerState = {int(thermal["xo_gpu_lower_state"])};',
 ]
 (out / 'ErhaiThermalTrips.h').write_text('\n'.join([

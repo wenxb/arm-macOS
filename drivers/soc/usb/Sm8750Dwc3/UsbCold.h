@@ -144,9 +144,9 @@ struct RailRead {
 // The set point voted: the PMIC's own when it is within the DT's range, else the DT minimum (never above the maximum).
 inline uint16_t voteMv(const Rail &r, const RailRead &s) { return s.read && s.mv >= r.minMv && s.mv <= r.maxMv ? s.mv : r.minMv; }
 
-// The repeater's board tuning: piano's DT phy@fd00 (qcom,tune-usb2-amplitude 0x0e, qcom,tune-res-fsdif 1, qcom,tune-usb2-disc-thres
-// 7, qcom,tune-usb2-preem 6, qcom,squelch-detector-bp -3000 = code 3 of the -6000..+1000 bp scale in steps of 1000), into the
-// registers Linux's repeater driver names for those properties. Board facts, the same on every unit (no calibration).
+// The repeater's board tuning: OnePlus 13 live DT eusb2-repeater@fd00 qcom,host-param-override-seq
+// <0x0e 0x51 0x07 0x53 0x04 0x54 0x03 0x55 0x04 0x57> (value, reg pairs), into the registers Linux's repeater driver
+// names. Device mode restores the hardware's own values (0x55=0x02). Board facts, the same on every unit (no calibration).
 struct RegByte { uint8_t reg, value; };
 constexpr RegByte kRptTune[] = {
 #include "ErhaiUsbRepeater.inc"
@@ -838,7 +838,7 @@ template <class H> void stepRepeater(H &h, uint32_t steps, Result &res)
     ready = h.spmiRead(p, kRepeaterStatus, &v) == 0 && (v & kRptOk);
     if (!ready) h.udelay(100);
   }
-  constexpr uint8_t reportRegs[] = {0x51, 0x52, 0x53, 0x54, 0x57};
+  constexpr uint8_t reportRegs[] = {0x51, 0x52, 0x53, 0x54, 0x55, 0x57};
   uint8_t st2 = 0, en2 = 0, fe2 = 0, fv2 = 0, t[sizeof reportRegs] = {};
   (void)(h.spmiRead(p, kRepeaterStatus, &st2) || h.spmiRead(p, kRepeaterEnable, &en2) || h.spmiRead(p, kRptForceEn5, &fe2) ||
          h.spmiRead(p, kRptForceVal5, &fv2));

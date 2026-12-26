@@ -601,3 +601,25 @@ ssh -o BindInterface="$ncm" erhai@fe80::XXXX%${ncm}
   - `skin-mC` 稳定在 **42.7–43.6°C**（修复前 67.5°C）；CPU 结温峰值 **97.7°C**（修复前持续 105–107°C），`cpu0/cpu1-temp` 被拉回 88°C 阈值附近。
   - 卸载/唤醒后恢复：`thermal-state=0`、`cpu-speed-limit=100`、`cpu0/1-ceiling-khz` 回到 3532800/4320000；skin 38.9°C、cpu0 47.3°C、cpu1 67.5°C 回落中。
   - 注意：登录窗无 HID 活动时 macOS 空闲约 10 分钟进入 s2idle，期间 USB NCM/SSH 断开，需物理电源键唤醒（本次测试中途 02:55 入睡、03:04 电源键唤醒，`uptime` 连续、无 panic/crash dump，非温控导致）。
+
+## 2026-12-26 温控双层查表重做 + 构建缓存与 USB repeater 修复（实机验证通过）
+- **当前实机 BOOT**：sha256 `710cc0fa25bdfee9ab099e58f4ce9a7ddb7d06e6dfa615ed76936330bbf82764`（138,205,268 B，15,414 Mach-O slices，0 missing），经 `scripts/deploy-esp.sh` 写入 `/EFI/DARWIN/BOOT.BIN` 与 `/EFI/UniXNU/BOOT.BIN`，保留 `BOOT.PREV.BIN` 与 `erhai-sensors.pack`（`4b94cb6e…`），清零 `macos_nvram` 前 8192 B。
+- **传感器与原厂行为核对**：
+  - TSENS0–3（`0xc228000..0xc22b000`，15/7/16/9 传感器）与 `pm8550_skin_therm`（`0x144`）读数均正常：冷机空闲 `skin` 25.97°C / `xo` 25.92°C / `usb-conn` 25.15°C / `batt-conn` 26.36°C / 电池 23.1°C，一致准确。
+  - 原厂 `/odm/etc/temperature_profile/sys_thermal_control_config.xml` `<globalPolicy>` 中 `tempGear 0..2` 均为 `cpu="-1"`（常温不锁频，满血 3.5328 / 4.3200 GHz）；`thermal_cpulevel` level 0（3.072 / 3.5136 GHz）是 `tempGear="3"` 才启动的第一档温控。
+  - `pm8550_skin_therm`（`0x144`）靠近 PM8550 PMIC，负载下比机身外壳高 ~5–15°C（40s 满载仅 ~42°C 时机身仍凉；此前 40°C 阈值误杀凉手机，无控长时编译则飙到 67.5°C）。
+- **修复方案**：
+  - `drivers/soc/thermal/Sm8750Thermal.cpp`：保持公共驱动零机型硬编码（`kThermalPeriodMs = 100`，`cap0 = 0 / cap1 = 0`，不永久锁频）。
+  - `drivers/soc/thermal/ThermalEnvelope.h` & `board-header.py`：CPU 与 skin zone 采用带回差的直接查表策略 `tableTarget`（去除导数预测，避免 10ms 高频唤醒与瞬时砸底 384 MHz / limit-cycle 振荡）；GPU 与 XO 保持 `step_wise`。
+  - `devices/oneplus13/board.toml [thermal]`：CPU 结温 **95°C** 起、**1°C/档**、**5°C 回差**（100 ms 轮询，留 10°C 余量于 105°C 硬件 LMH trip，不误伤单核 4.32 GHz 爆发）；`skin`（`pm8550_skin_therm`）**46°C** 起、**1°C/档**、**3°C 回差**（1 s 轮询，60°C 达最低档，对齐 live DT `sys-therm2-config0` 60°C）。
+  - `image/trust_gate.py`：`root_matches()` 忽略 `st_dev`（避免 `/mnt/hdd` 重挂设备号变化导致每次重扫 8 分钟 qemu `macho-inventory`），缓存命中重编 collection ~69 s、纯打包 ~6.7 s。
+  - `devices/oneplus13/board.toml [usb.repeater]` & `UsbCold.h`：对齐 OnePlus 13 live DT `eusb2-repeater@fd00` host 覆盖序列 `[0x51,0x0e],[0x53,0x07],[0x54,0x04],[0x55,0x03],[0x57,0x04]`。
+  - 宿主机单测：`thermal-channels`、`thermal-envelope-governor`、`gpu-opp-policy`（及此前 `usb_cold_host`）全部 PASS。
+- **实机实测（BOOT `710cc0fa`）**：
+  - **空闲**：`cpu0/1-cap-khz = 0`，`cpu0/1-ceiling-khz = 3532800 / 4320000`，`thermal-state = 0`，`cpu-speed-limit = 100`，`cpu0 37.2°C / cpu1 42.0°C / skin 34.85°C`。
+  - **1T + 8T `erhai-bench cpu 20 8`**：1T **468.45 Miter/s**（满血 4.32 GHz，最高 65.2°C，skin 33.6°C）、8T **3172.53 Miter/s**（满血 3.53/4.32 GHz，最高 87.6°C，skin 38.91°C），全程 `thermal-state = 0 / speed-limit = 100%`。
+  - **8×`yes` 持续全核满载（120s 连续采样 + 延伸至 ~3 分钟）**：前 18s 满血 3.53 / 4.32 GHz 爆发 → 结温到 95°C 后平滑降档 → 45s 后 `skin` 过 46–48°C 稳定锁在 **`2.918 / 3.802 GHz`（`limit=83%`, `state=1`）**，120s 均值 **3.184 / 3.915 GHz**、峰值结温 **98.8°C**（稳态回落到 79 / 88°C）、`skin` **48.45°C**、电池仅从 **25.0°C 升到 29.6°C**；跑满 ~3 分钟停机瞬间仍维持 `2.92 / 2.84 GHz`（`66%`、`skin 48.77°C`、结温 `101.1°C`），全程零振荡、零 384 MHz 猛砸。
+  - **停载恢复**：10s 内结温回落至 49°C，30s 内 `skin` 降至 41.2°C，完全恢复 `thermal-state = 0 / speed-limit = 100% / 3532800 / 4320000`。
+- **其他设备参数审计遗留（未改，供后续决定）**：
+  - 视频固件 `vpu35_4v.mbn`（`4fbe0a97…` vs 原厂 `0594a8e1…`）与 GPU `gen80000_zap.mbn`（`06ae284f…` vs 原厂 `3b1fd4e2…`）当前 pin 来自 OPD2413（4K 编解码与 206/206 GPU 一致性均通过）。
+  - `board.toml` 仍含平板 `[[variants]]`（受 `tests/build/`、`tests/installer/` 引用）及 `[boot.stage0]` 旧 `charger/recovery` bootargs。

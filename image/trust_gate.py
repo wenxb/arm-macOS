@@ -98,7 +98,13 @@ def root_stat(path):
 
 def root_matches(inventory, root_image, *, binding=None):
     current = binding['root_stat'] if binding else root_stat(root_image)
-    return inventory['root_stat'] == current
+    stored = inventory['root_stat']
+    # st_dev is not a property of the image: it changes when the filesystem is remounted or the host reboots, and
+    # keying the cache on it forces a multi-minute macho-inventory rescan for every build. Inode, size and mtime
+    # still identify the same image; input_stamp keeps st_dev for the concurrent-change guard.
+    if len(stored) == 4 and len(current) == 4:
+        return stored[1:] == current[1:]
+    return stored == current
 
 
 def disk_volumes(path, layout=None):

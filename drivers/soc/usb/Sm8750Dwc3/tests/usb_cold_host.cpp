@@ -592,7 +592,8 @@ static void testColdFromFastboot()
   CHECK(m.voteWordWrites == 0);                  // GPLL0 was voted already
   Model t;
   const Result rt = coldStart(t, kStepsDefault | kStepTuneAlways);
-  CHECK(rt.ok() && rt.tuned && t.pmic[kRepeaterPpid][0x51] == 0x0b && t.pmic[kRepeaterPpid][0x57] == 0x03);
+  CHECK(rt.ok() && rt.tuned && t.pmic[kRepeaterPpid][0x51] == 0x0e && t.pmic[kRepeaterPpid][0x55] == 0x03 &&
+        t.pmic[kRepeaterPpid][0x57] == 0x04);
   checkReady(t, "with the tuning always");
 }
 
@@ -921,7 +922,8 @@ static void testArguments()
   s.mv = 3000;
   CHECK(voteMv(kRailTable[kRailL5b], s) == 3100);
   // The board tuning is the device tree for this board.
-  CHECK(kRptTuneCount == 4 && kRptTune[0].reg == 0x51 && kRptTune[0].value == 0x0b && kRptTune[2].reg == 0x54 && kRptTune[2].value == 4);
+  CHECK(kRptTuneCount == 5 && kRptTune[0].reg == 0x51 && kRptTune[0].value == 0x0e &&
+        kRptTune[3].reg == 0x55 && kRptTune[3].value == 0x03 && kRptTune[4].reg == 0x57 && kRptTune[4].value == 0x04);
 }
 
 static void testSharedIdentityBoot()

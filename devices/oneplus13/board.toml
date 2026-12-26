@@ -66,9 +66,9 @@ fdr-product-type = "Mac17,11"
 sub-product-type = "Mac17,11"
 
 [usb.repeater]
-# Linux sm8750-erhai.dts: amplitude, disconnect threshold, squelch, pre-emphasis.
-# RES_FSDIF (0x52) has no board override and retains its inherited value.
-tuning = [[0x51, 0x0b], [0x53, 0x07], [0x54, 0x04], [0x57, 0x03]]
+# OnePlus 13 live DT eusb2-repeater@fd00 qcom,host-param-override-seq <0x0e 0x51 0x07 0x53 0x04 0x54 0x03 0x55 0x04 0x57>
+# (value, reg pairs). Device mode restores the hardware's own 0x55=0x02 value; 0x52 keeps its inherited value.
+tuning = [[0x51, 0x0e], [0x53, 0x07], [0x54, 0x04], [0x55, 0x03], [0x57, 0x04]]
 
 [usb.host]
 # SBU switch on i2c3, supplied by L15B. Orientation comes from PMIC GLINK.
@@ -462,16 +462,22 @@ connectors = [
     { name = "usb-connector", label = "usb_con_therm_adc", reg = 0x747, gen = 4, settle_us = 200, decimation = 340 },
     { name = "battery-connector", label = "batt_con_therm_adc", reg = 0x744, gen = 4, settle_us = 200, decimation = 340 },
 ]
-# Thermal envelope (Sm8750Thermal, generated into ErhaiThermalTrips.h). OnePlus 13 is a phone, not the erhai tablet:
-# on this device the SCMI firmware/hardware already clamps the CPU below the requested level while hot (measured:
-# Prime drops below 4.32 GHz at ~92 C, both clusters fall to ~2.2 GHz at 105-107 C) and the stock thermal HAL holds
-# the PM8550 skin NTC (pm8550_skin_therm, reg 0x144) near 43 C. The OS must therefore cool first: CPU passive 88 C
-# (erhai's 118 C let the junction reach 105 C with thermal-state 0), GPU passive 85 C, and the skin NTC bound to
-# CPU0/CPU1/GPU at 43 C. Trips are degrees Celsius; the generator converts them to millidegrees.
+# Thermal envelope (Sm8750Thermal, generated into ErhaiThermalTrips.h).
+# At normal temperatures both CPU clusters run unrestricted (3.5328 / 4.3200 GHz), matching stock OPLUS
+# sys_thermal_control_config.xml tempGear 0..2 (cpu="-1"). Cooling is split into two smooth table-policy layers
+# (direct temperature-to-state with hysteresis, no derivative prediction; GPU and XO keep Linux step_wise):
+# - CPU junction (TSENS0/1, 100 ms poll): starts at 95 C, 1 C/state, 5 C hysteresis (10 C below the 105 C
+#   hardware LMH trip; leaves normal single-thread 4.32 GHz bursts unthrottled while holding sustained 8-core
+#   junction cleanly below the hardware clamp without limit-cycle oscillation).
+# - Board/skin NTC (pm8550_skin_therm, reg 0x144, 1 s poll): sits next to PM8550 and reads ~5-15 C above the
+#   outer glass under load (short 40 s bursts stay <44 C while cool to touch; unconstrained multi-minute builds
+#   reached 67.5 C). Starts at 46 C, 1 C/state, 3 C hysteresis, reaching minimum state at 60 C (matching the
+#   live DT sys-therm2-config0 60 C trip and Qualcomm sun_specific CRITICAL 60 C).
 tsens_hot_c = 120
 tsens_hot_hyst_c = 5
-cpu_passive_c = 88
+cpu_passive_c = 95
 cpu_passive_hyst_c = 5
+cpu_step_c = 1
 gpu_passive_c = 85
 gpu_passive_hyst_c = 5
 xo_passive0_c = 88
@@ -480,10 +486,11 @@ xo_passive1_c = 90
 xo_passive1_hyst_c = 10
 xo_hot_c = 100
 xo_hot_hyst_c = 0
-skin_passive_c = 43
+skin_passive_c = 46
 skin_passive_hyst_c = 3
+skin_step_c = 1
 critical_c = 125
-cpu_poll_ms = 250
+cpu_poll_ms = 100
 gpu_poll_ms = 4
 xo_poll_ms = 5000
 skin_poll_ms = 1000

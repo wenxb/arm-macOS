@@ -2,6 +2,9 @@
 // Thermal zones and cooling devices as Linux runs them (linux-sm8750 e87020348141, erhai-v1.0.2): trip lists
 // (thermal_core.c thermal_zone_handle_trips), passive polling (monitor_thermal_zone), step_wise (gov_step_wise.c),
 // deepest instance wins (thermal_helpers.c __thermal_cdev_update). Cooling state n is n levels below the fastest.
+// CPU and skin zones use a direct temperature-to-state table with hysteresis instead of step_wise: step_wise
+// stepped one level per poll (overshooting on fast CPU heat-ups) and dithered on small temperature fluctuations.
+// GPU and XO keep step_wise.
 #pragma once
 
 #include <stdint.h>
@@ -48,8 +51,27 @@ inline int stepWiseTarget(const Instance &in, unsigned cur, unsigned maxState, T
     return in.target;
 }
 
+// Direct temperature-to-state mapping with hysteresis. State n is entered at passive.milliC + (n-1)*stepMilliC
+// and released once the sensor falls passive.hystMilliC below that threshold, so noise inside the band cannot
+// dither the clock. A jump across several thresholds takes the whole step on one poll without derivative overshoot.
+inline int tableTarget(Instance &in, const erhai::Trip &trip, int stepMilliC, int milliC, unsigned maxState)
+{
+    const int maxS = int(maxState);
+    const int step = stepMilliC > 0 ? stepMilliC : 1;
+    int target = (in.initialized && in.target > 0) ? in.target : 0;
+    if (target > maxS) target = maxS;
+    while (target < maxS && milliC >= trip.milliC + target * step) ++target;
+    while (target > 0 && milliC < trip.milliC + (target - 1) * step - trip.hystMilliC) --target;
+    in.target = target;
+    in.initialized = true;
+    return target;
+}
+
 struct Zone {
     static constexpr unsigned kMaxPassive = 2, kMaxInstances = 3;
+    enum class Policy : uint8_t { stepWise, table };
+    Policy policy = Policy::stepWise;
+    int stepMilliC = 0;     // table policy: degrees per cooling state above the passive trip
     erhai::Trip passive[kMaxPassive]{};
     Instance instances[kMaxPassive][kMaxInstances]{};
     unsigned passiveCount = 0;
@@ -96,6 +118,8 @@ public:
                 if (passive && c < 2) {
                     bindPassive(z, erhai::cpuPassive, c == 0 ? kCpu0 : kCpu1);
                     z.pollMs = erhai::cpuPollMs;
+                    z.policy = Zone::Policy::table;
+                    z.stepMilliC = erhai::cpuStepMilliC;
                 } else if (passive && c == 2) {
                     bindPassive(z, erhai::gpuPassive, kGpu);
                     z.pollMs = erhai::gpuPollMs;
@@ -115,6 +139,8 @@ public:
         xo.pollMs = erhai::xoPollMs;
         bindPassive(skin, erhai::skinPassive, kCpu0, kCpu1, kGpu);
         skin.pollMs = erhai::skinPollMs;
+        skin.policy = Zone::Policy::table;
+        skin.stepMilliC = erhai::skinStepMilliC;
     }
 
     // Evaluates the zone on a trip crossing (the threshold interrupt) or when its passive poll is due. A sensor without
@@ -135,8 +161,12 @@ public:
             for (Instance &in : zone.instances[i]) {
                 if (in.cdev >= kCdevs) continue;
                 const CoolingDevice &d = cdev[in.cdev];
-                in.target = stepWiseTarget(in, d.state, d.maxState, trend, throttle);
-                in.initialized = true;
+                if (zone.policy == Zone::Policy::table) {
+                    tableTarget(in, zone.passive[i], zone.stepMilliC, milliC, d.maxState);
+                } else {
+                    in.target = stepWiseTarget(in, d.state, d.maxState, trend, throttle);
+                    in.initialized = true;
+                }
             }
         }
         for (unsigned d = 0; d < kCdevs; ++d) update(d);
